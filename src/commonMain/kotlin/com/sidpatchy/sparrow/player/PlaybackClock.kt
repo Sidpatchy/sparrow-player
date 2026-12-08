@@ -1,0 +1,56 @@
+package com.sidpatchy.sparrow.player
+
+import androidx.compose.runtime.*
+import kotlin.math.abs
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
+
+/** The confirmed audio position and the instant at which it was sampled. */
+internal data class PlaybackClock(
+    val positionMs: Long = 0,
+    val running: Boolean = false,
+    val revision: Long = 0,
+    val sampledAt: TimeMark = TimeSource.Monotonic.markNow(),
+) {
+    fun projectedPosition(): Double =
+        positionMs.toDouble() +
+            if (running) sampledAt.elapsedNow().inWholeMicroseconds.coerceIn(0, 1_000_000) / 1000.0
+            else 0.0
+}
+
+/** Advance on Compose's display frame clock, independently of audio and network polling. */
+@Composable
+internal fun rememberPlaybackPosition(controller: PlayerController): State<Double> {
+    val clock = controller.playbackClock
+    val display =
+        remember(controller, clock.revision, clock.running) {
+            mutableDoubleStateOf(clock.projectedPosition())
+        }
+    LaunchedEffect(controller, clock.revision, clock.running) {
+        if (!clock.running) return@LaunchedEffect
+        var lastFrame = withFrameNanos { it }
+        while (true) {
+            withFrameNanos { frame ->
+                val sample = controller.playbackClock
+                val target = sample.projectedPosition()
+                val elapsed = (frame - lastFrame).coerceAtLeast(0) / 1_000_000.0
+                lastFrame = frame
+                val predicted = display.doubleValue + elapsed
+                val error = target - predicted
+                // Small clock corrections change the speed slightly instead of jerking the thumb.
+                display.doubleValue =
+                    if (!sample.running || sample.revision != clock.revision || abs(error) > 1000)
+                        target
+                    else
+                        (predicted + error.coerceIn(-elapsed * .25, elapsed * .25)).coerceAtMost(
+                            maxOf(display.doubleValue, target + 100)
+                        )
+            }
+        }
+    }
+    return if (clock.running) display
+    else
+        remember(clock.positionMs) {
+            mutableDoubleStateOf(clock.positionMs.toDouble())
+        }
+}

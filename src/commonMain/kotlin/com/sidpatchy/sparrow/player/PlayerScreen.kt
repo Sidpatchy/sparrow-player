@@ -1,5 +1,7 @@
 package com.sidpatchy.sparrow.player
 
+import androidx.compose.animation.*
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -8,110 +10,105 @@ import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.input.key.*
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sidpatchy.sparrow.extensions.*
 import com.sidpatchy.sparrow.opensubsonic.*
 import com.sidpatchy.sparrow.sparrow_player.generated.resources.*
+import kotlin.math.roundToLong
 import kotlin.time.Clock
 import kotlinx.coroutines.*
 import org.jetbrains.compose.resources.DrawableResource
+import org.jetbrains.compose.resources.Font
 import org.jetbrains.compose.resources.decodeToImageBitmap
 import org.jetbrains.compose.resources.painterResource
 
-private val TextPrimary = Color(0xFFF5F5F1)
-private val Muted = Color(0xFFB8B9AE)
-private val DefaultAccent = Color(0xFF769C4E)
-private val DefaultBackground = Color(0xFF202821)
-private val Shape = RoundedCornerShape(12.dp)
-
-private data class Palette(val top: Color, val bottom: Color, val accent: Color, val mini: Color)
-
-private val LocalPalette = staticCompositionLocalOf {
-    Palette(DefaultBackground, Color(0xFF24221F), DefaultAccent, Color(0xFF344A2D))
-}
-private val LocalArtCache = staticCompositionLocalOf {
+internal val LocalArtCache = staticCompositionLocalOf {
     mutableMapOf<Pair<String, Int>, ImageBitmap>()
 }
 
-@Composable
-private fun artwork(client: OpenSubsonicClient, id: String?, size: Int): ImageBitmap? {
-    val cache = LocalArtCache.current
-    val bitmap by
-        produceState<ImageBitmap?>(id?.let { cache[it to size] }, client, id, size) {
-            value = id?.let { cache[it to size] }
-            if (id != null && value == null)
-                try {
-                    val decoded = client.coverArt(id, size).decodeToImageBitmap()
-                    if (cache.size >= 100) cache.remove(cache.keys.first())
-                    cache[id to size] = decoded
-                    value = decoded
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {}
-        }
-    return bitmap
-}
+internal val LocalThemes = staticCompositionLocalOf { mutableMapOf<String, ArtworkTheme>() }
 
-private fun palette(bitmap: ImageBitmap?): Palette {
-    if (bitmap == null)
-        return Palette(DefaultBackground, Color(0xFF2D2721), DefaultAccent, Color(0xFF344A2D))
-    return try {
-        val pixels = bitmap.toPixelMap()
-        fun average(from: Int, to: Int): Color {
-            var r = 0f
-            var g = 0f
-            var b = 0f
-            var count = 0
-            val step = (bitmap.width / 16).coerceAtLeast(1)
-            for (y in from until to step step) for (x in 0 until bitmap.width step step) {
-                val c = pixels[x, y]
-                r += c.red
-                g += c.green
-                b += c.blue
-                count++
+internal expect fun reducedMotion(): Boolean
+
+@Composable
+internal fun artwork(client: OpenSubsonicClient, id: String?, size: Int): ImageBitmap? {
+    val cache = LocalArtCache.current
+    return key(client, id, size) {
+        val bitmap by
+            produceState(id?.let { cache[it to size] }) {
+                if (id != null && value == null)
+                    try {
+                        val decoded = client.coverArt(id, size).decodeToImageBitmap()
+                        if (cache.size >= 100) cache.remove(cache.keys.first())
+                        cache[id to size] = decoded
+                        value = decoded
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {}
             }
-            return if (count == 0) DefaultAccent else Color(r / count, g / count, b / count)
-        }
-        val upper = average(0, bitmap.height / 2)
-        val lower = average(bitmap.height / 2, bitmap.height)
-        val accent = lerp(upper, Color.White, .22f)
-        Palette(
-            lerp(lerp(upper, Color.White, .09f), Color.Black, .20f),
-            lerp(lerp(lower, Color.White, .06f), Color.Black, .23f),
-            accent,
-            lerp(upper, Color.Black, .09f),
-        )
-    } catch (_: Exception) {
-        Palette(DefaultBackground, Color(0xFF2D2721), DefaultAccent, Color(0xFF344A2D))
+        bitmap
     }
 }
 
 @Composable
-private fun Art(
+internal fun Art(
     client: OpenSubsonicClient,
     id: String?,
     modifier: Modifier,
     person: Boolean = false,
     size: Int = 320,
 ) {
-    val bitmap = artwork(client, id, size)
+    val cache = LocalArtCache.current
+    val bitmap =
+        artwork(client, id, size)
+            ?: cache.entries.filter { it.key.first == id }.maxByOrNull { it.key.second }?.value
+    val themes = LocalThemes.current
+    LaunchedEffect(person, bitmap, id) {
+        if (person && id != null && bitmap != null && id !in themes) {
+            if (themes.size >= 100) themes.remove(themes.keys.first())
+            themes[id] = artworkTheme(bitmap)
+        }
+    }
     if (bitmap != null) Image(bitmap, null, modifier, contentScale = ContentScale.Crop)
     else
         Box(
@@ -128,7 +125,7 @@ private fun Art(
 }
 
 @Composable
-private fun Symbol(
+internal fun Symbol(
     resource: DrawableResource,
     label: String?,
     modifier: Modifier = Modifier,
@@ -138,24 +135,33 @@ private fun Symbol(
 }
 
 @Composable
-private fun Control(
+internal fun Control(
     resource: DrawableResource,
     label: String,
     enabled: Boolean = true,
     selected: Boolean = false,
+    iconSize: Dp = 24.dp,
+    hitSize: Dp = 44.dp,
     onClick: () -> Unit,
 ) {
-    IconButton(onClick, enabled = enabled, modifier = Modifier.size(48.dp)) {
-        Symbol(
-            resource,
+    Box(
+        Modifier.size(hitSize)
+            .clip(RoundedCornerShape(4.dp))
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            painterResource(resource),
             label,
+            Modifier.size(iconSize),
             tint =
-                if (!enabled) Muted.copy(alpha = .45f)
+                if (!enabled) TextPrimary.copy(alpha = .25f)
                 else if (selected) LocalPalette.current.accent else TextPrimary,
         )
     }
 }
 
+@OptIn(ExperimentalSharedTransitionApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun PlayerScreen(
     controller: PlayerController,
@@ -164,83 +170,217 @@ fun PlayerScreen(
 ) {
     val connection = controller.client
     val current = controller.current
-    var expanded by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(connection) { if (connection == null) expanded = false }
+    val inter =
+        FontFamily(
+            Font(Res.font.inter_regular, FontWeight.Normal),
+            Font(Res.font.inter_medium, FontWeight.Medium),
+            Font(Res.font.inter_semibold, FontWeight.SemiBold),
+            Font(Res.font.inter_bold, FontWeight.Bold),
+        )
+    val typography =
+        remember(inter) {
+            Typography(
+                fontFamily = inter,
+                bodyLarge = TextStyle(fontFamily = inter, fontSize = 17.sp, lineHeight = 22.sp),
+                bodyMedium = TextStyle(fontFamily = inter, fontSize = 15.sp, lineHeight = 20.sp),
+                bodySmall = TextStyle(fontFamily = inter, fontSize = 11.sp, lineHeight = 14.sp),
+            )
+        }
+    var expanded by controller::expanded
+    val sheets = remember { ContextSheetState() }
+    val sheetOpen = sheets.request != null
+    val playerFocus = remember { FocusRequester() }
+    LaunchedEffect(connection, controller.restoring, sheetOpen) {
+        if (connection != null && !controller.restoring && !sheetOpen) playerFocus.requestFocus()
+    }
+    SideEffect { controller.shortcutBlocked = sheetOpen || controller.error != null }
+    BrowserPlaybackShortcut(controller)
+    LaunchedEffect(connection, current == null, controller.restoring) {
+        if (!controller.restoring && (connection == null || current == null)) expanded = false
+    }
     val holder = rememberSaveableStateHolder()
     val cache = remember(connection) { linkedMapOf<Pair<String, Int>, ImageBitmap>() }
-    CompositionLocalProvider(LocalArtCache provides cache) {
-        val cover = if (connection != null) artwork(connection, current?.coverArt, 64) else null
-        val colors = remember(cover) { palette(cover) }
-        val back: () -> Unit = { if (expanded) expanded = false else controller.back() }
-        val navigationDepth = controller.navigationDepth + if (expanded) 1 else 0
+    val themes = remember(connection) { linkedMapOf<String, ArtworkTheme>() }
+    val reduceMotion = reducedMotion()
+    val moveCover = controller.music.preferences.coverMotion && !reduceMotion
+    CompositionLocalProvider(LocalArtCache provides cache, LocalThemes provides themes) {
+        val theme = rememberArtworkTheme(connection, current?.coverArt)
+        val detailCover = controller.selectedAlbum?.coverArt ?: controller.selectedArtist?.coverArt
+        val detailTheme =
+            if (detailCover == current?.coverArt) theme
+            else rememberArtworkTheme(connection, detailCover)
+        val accent by animateColorAsState(theme.accent, tween(650))
+        val mini by animateColorAsState(theme.mini, tween(650))
+        val colors = theme.copy(accent = accent, mini = mini)
+        val back: () -> Unit = {
+            val sheet = sheets.request
+            if (sheet != null) sheet.dismiss()
+            else if (expanded) expanded = false else controller.back()
+        }
+        val navigationDepth =
+            controller.navigationDepth + (if (expanded) 1 else 0) + (if (sheetOpen) 1 else 0)
         SideEffect {
-            onNavigationChanged?.invoke(navigationDepth, back)
+            if (!controller.restoring) onNavigationChanged?.invoke(navigationDepth, back)
         }
         CompositionLocalProvider(
             LocalPalette provides colors,
             LocalContentColor provides TextPrimary,
         ) {
             MaterialTheme(
+                typography = typography,
+                shapes =
+                    Shapes(
+                        extraSmall = RoundedCornerShape(3.dp),
+                        small = RoundedCornerShape(5.dp),
+                        medium = RoundedCornerShape(6.dp),
+                        large = RoundedCornerShape(8.dp),
+                        extraLarge = RoundedCornerShape(10.dp),
+                    ),
                 colorScheme =
                     darkColorScheme(
                         primary = colors.accent,
                         onPrimary = Color.Black,
-                        background = colors.top,
-                        surface = Color(0xFF292C27),
+                        background = Color(0xFF111111),
+                        surface = Color(0xFF222222),
                         onSurface = TextPrimary,
                         onSurfaceVariant = Muted,
                         secondary = colors.accent,
-                    )
+                    ),
             ) {
-                Box(
-                    Modifier.fillMaxSize()
-                        .background(Brush.verticalGradient(listOf(colors.top, colors.bottom)))
+                CompositionLocalProvider(
+                    LocalIndication provides DesktopIndication,
+                    LocalRippleConfiguration provides null,
+                    LocalContextSheetState provides sheets,
                 ) {
-                    if (connection == null) Login(controller, initialServer)
-                    else {
-                        Column(
-                            Modifier.fillMaxSize()
-                                .then(if (expanded) Modifier.clearAndSetSemantics {} else Modifier)
+                    Box(
+                        Modifier.fillMaxSize().focusRequester(playerFocus).focusable().pointerInput(
+                            controller
                         ) {
-                            Header(controller)
-                            if (controller.busy)
-                                LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
-                            Box(Modifier.weight(1f).fillMaxWidth()) {
-                                holder.SaveableStateProvider(
-                                    controller.page +
-                                        ":" +
-                                        (controller.selectedAlbum?.id
-                                            ?: controller.selectedPlaylist?.id
-                                            ?: "")
-                                ) {
-                                    Content(controller, connection)
+                            awaitPointerEventScope {
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                    if (event.changes.any { it.changedToDownIgnoreConsumed() })
+                                        controller.keyboardNavigation = false
                                 }
                             }
-                            if (current != null)
-                                MiniPlayer(controller, connection) { expanded = true }
-                            BottomNavigation(controller)
                         }
-                        if (expanded && current != null) {
-                            Box(
-                                Modifier.fillMaxSize()
-                                    .background(
-                                        Brush.verticalGradient(listOf(colors.top, colors.bottom))
-                                    )
-                                    .pointerInput(Unit) {
-                                        awaitPointerEventScope { while (true) awaitPointerEvent() }
+                    ) {
+                        ArtworkBackdrop(
+                            if (!expanded && detailCover != null) detailTheme else theme,
+                            saturation = controller.music.preferences.backgroundSaturation,
+                        )
+                        if (controller.restoring) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator(Modifier.size(30.dp))
+                            }
+                        } else if (connection == null) Login(controller, initialServer)
+                        else {
+                            SharedTransitionLayout(Modifier.fillMaxSize()) {
+                                AnimatedVisibility(
+                                    visible = !expanded || current == null,
+                                    enter = fadeIn(tween(300)),
+                                    exit = fadeOut(tween(250)),
+                                    modifier = Modifier.fillMaxSize(),
+                                ) {
+                                    val visibility = this
+                                    Column(
+                                        Modifier.fillMaxSize()
+                                            .then(
+                                                if (expanded || sheetOpen)
+                                                    Modifier.clearAndSetSemantics {}
+                                                else Modifier
+                                            )
+                                    ) {
+                                        val pageKey =
+                                            controller.page +
+                                                ":" +
+                                                (controller.selectedAlbum?.id
+                                                    ?: controller.selectedPlaylist?.id
+                                                    ?: controller.selectedArtist?.id
+                                                    ?: "")
+                                        BrowsePageCrossfade(
+                                            pageKey,
+                                            reduceMotion,
+                                            Modifier.weight(1f).fillMaxWidth(),
+                                        ) {
+                                            Column(Modifier.fillMaxSize()) {
+                                                Header(controller)
+                                                if (controller.busy)
+                                                    LinearProgressIndicator(
+                                                        Modifier.fillMaxWidth().height(2.dp)
+                                                    )
+                                                Box(Modifier.weight(1f).fillMaxWidth()) {
+                                                    holder.SaveableStateProvider(pageKey) {
+                                                        Content(controller, connection)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if (current != null)
+                                            MiniPlayer(
+                                                controller,
+                                                connection,
+                                                if (moveCover)
+                                                    Modifier.sharedElement(
+                                                        rememberSharedContentState("playing-cover"),
+                                                        visibility,
+                                                    )
+                                                else Modifier,
+                                            ) {
+                                                expanded = true
+                                            }
+                                        BottomNavigation(controller)
                                     }
-                            ) {
-                                NowPlaying(controller, connection, current) { expanded = false }
+                                }
+                                AnimatedVisibility(
+                                    visible = expanded && current != null,
+                                    enter = fadeIn(tween(300)),
+                                    exit = fadeOut(tween(250)),
+                                    modifier = Modifier.fillMaxSize(),
+                                ) {
+                                    val visibility = this
+                                    Box(
+                                        Modifier.fillMaxSize()
+                                            .then(
+                                                if (!expanded || sheetOpen)
+                                                    Modifier.clearAndSetSemantics {}
+                                                else Modifier
+                                            )
+                                            .pointerInput(Unit) {
+                                                awaitPointerEventScope {
+                                                    while (true) awaitPointerEvent()
+                                                }
+                                            }
+                                    ) {
+                                        if (current != null)
+                                            NowPlaying(
+                                                controller,
+                                                connection,
+                                                current,
+                                                if (moveCover)
+                                                    Modifier.sharedElement(
+                                                        rememberSharedContentState("playing-cover"),
+                                                        visibility,
+                                                    )
+                                                else Modifier,
+                                            ) {
+                                                expanded = false
+                                            }
+                                    }
+                                }
                             }
                         }
-                    }
-                    controller.error?.let {
-                        AlertDialog(
-                            onDismissRequest = controller::clearError,
-                            title = { Text("Sparrow") },
-                            text = { Text(it) },
-                            confirmButton = { TextButton(controller::clearError) { Text("OK") } },
-                        )
+                        controller.error?.let {
+                            AlertDialog(
+                                onDismissRequest = controller::clearError,
+                                title = { Text("Sparrow") },
+                                text = { Text(it) },
+                                confirmButton = {
+                                    TextButton(controller::clearError) { Text("OK") }
+                                },
+                            )
+                        }
+                        ContextSheetOverlay(sheets)
                     }
                 }
             }
@@ -250,10 +390,21 @@ fun PlayerScreen(
 
 @Composable
 private fun Login(c: PlayerController, initialServer: String) {
-    var server by remember { mutableStateOf(initialServer) }
-    var user by remember { mutableStateOf("") }
+    var server by remember { mutableStateOf(c.savedConnection?.server ?: initialServer) }
+    var user by remember { mutableStateOf(c.savedConnection?.username.orEmpty()) }
     var password by remember { mutableStateOf("") }
-    var apiKey by remember { mutableStateOf(false) }
+    var apiKey by remember { mutableStateOf(c.savedConnection?.credentialKind == "apiKey") }
+    var passwordFocused by remember { mutableStateOf(false) }
+    val focus = LocalFocusManager.current
+    val canSignIn =
+        !c.busy && server.isNotBlank() && password.isNotBlank() && (apiKey || user.isNotBlank())
+    val signIn = {
+        if (
+            !c.busy && server.isNotBlank() && password.isNotBlank() && (apiKey || user.isNotBlank())
+        )
+            c.login(server, user, password, apiKey)
+    }
+    BrowserLoginEnterHandler(passwordFocused, signIn)
     Box(Modifier.fillMaxSize().padding(20.dp), contentAlignment = Alignment.Center) {
         Column(
             Modifier.widthIn(max = 380.dp).fillMaxWidth().verticalScroll(rememberScrollState()),
@@ -274,6 +425,13 @@ private fun Login(c: PlayerController, initialServer: String) {
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
                 enabled = !c.busy,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                keyboardActions =
+                    KeyboardActions(
+                        onNext = {
+                            focus.moveFocus(androidx.compose.ui.focus.FocusDirection.Next)
+                        }
+                    ),
             )
             OutlinedTextField(
                 user,
@@ -282,6 +440,13 @@ private fun Login(c: PlayerController, initialServer: String) {
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
                 enabled = !c.busy,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                keyboardActions =
+                    KeyboardActions(
+                        onNext = {
+                            focus.moveFocus(androidx.compose.ui.focus.FocusDirection.Next)
+                        }
+                    ),
             )
             OutlinedTextField(
                 password,
@@ -289,27 +454,43 @@ private fun Login(c: PlayerController, initialServer: String) {
                 label = { Text(if (apiKey) "API key" else "Password") },
                 singleLine = true,
                 visualTransformation = PasswordVisualTransformation(),
-                modifier = Modifier.fillMaxWidth(),
+                modifier =
+                    Modifier.fillMaxWidth()
+                        .onFocusChanged { passwordFocused = it.hasFocus }
+                        .onPreviewKeyEvent { event ->
+                            if (
+                                event.type == KeyEventType.KeyDown &&
+                                    (event.key == Key.Enter || event.key == Key.NumPadEnter)
+                            ) {
+                                signIn()
+                                true
+                            } else false
+                        },
                 enabled = !c.busy,
+                keyboardOptions =
+                    KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        imeAction = ImeAction.Done,
+                    ),
+                keyboardActions = KeyboardActions(onDone = { signIn() }),
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(apiKey, { apiKey = it })
                 Text("Use API key")
             }
-            Button(
-                { c.login(server, user, password, apiKey) },
+            FlatButton(
+                "Sign in",
+                signIn,
                 modifier = Modifier.fillMaxWidth(),
-                enabled = !c.busy && password.isNotBlank() && (apiKey || user.isNotBlank()),
-            ) {
-                Text("Sign in")
-            }
-            OutlinedButton(
+                enabled = canSignIn,
+                primary = true,
+            )
+            FlatButton(
+                "Sign in with Authentik",
                 { c.loginOidc(server) },
                 modifier = Modifier.fillMaxWidth(),
                 enabled = !c.busy,
-            ) {
-                Text("Sign in with Authentik")
-            }
+            )
             c.deviceCode?.let {
                 Text("Enter code $it in your browser", fontWeight = FontWeight.Bold)
                 Button(c::openDeviceVerification) { Text("Open Authentik") }
@@ -322,35 +503,74 @@ private fun Login(c: PlayerController, initialServer: String) {
     }
 }
 
+@Composable internal expect fun BrowserLoginEnterHandler(enabled: Boolean, submit: () -> Unit)
+
+@Composable
+private fun BrowsePageCrossfade(
+    pageKey: String,
+    reduceMotion: Boolean,
+    modifier: Modifier,
+    content: @Composable () -> Unit,
+) {
+    if (reduceMotion) {
+        Box(modifier) { content() }
+        return
+    }
+    Crossfade(pageKey, modifier, animationSpec = tween(160), label = "Browse page") { page ->
+        // Pages read live controller state. Fade the last drawing of the departing page so
+        // its controls, scroll observers and requests are gone as soon as navigation commits.
+        val layer = rememberGraphicsLayer()
+        if (page == pageKey) {
+            Box(
+                Modifier.fillMaxSize().drawWithContent {
+                    layer.record { this@drawWithContent.drawContent() }
+                    drawLayer(layer)
+                }
+            ) {
+                content()
+            }
+        } else Canvas(Modifier.fillMaxSize()) { drawLayer(layer) }
+    }
+}
+
+@Composable internal expect fun BrowserPlaybackShortcut(controller: PlayerController)
+
 @Composable
 private fun Header(c: PlayerController) {
-    Row(
-        Modifier.fillMaxWidth().height(49.dp).padding(horizontal = 16.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    Box(
+        Modifier.fillMaxWidth().height(50.dp).padding(horizontal = 8.dp),
+        contentAlignment = Alignment.Center,
     ) {
-        if (c.canGoBack) {
-            Control(Res.drawable.ic_arrow_back, "Back", onClick = c::back)
-            Spacer(Modifier.width(4.dp))
-        }
-        Column(Modifier.weight(1f)) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 48.dp),
+            horizontalAlignment =
+                if (c.selectedAlbum != null) Alignment.Start else Alignment.CenterHorizontally,
+        ) {
             val title =
                 if (c.page == "Home") "Music"
                 else c.selectedAlbum?.name ?: c.selectedPlaylist?.name ?: c.page
             Text(
                 title,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.SemiBold,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.Bold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             if (c.page == "Home")
                 Text(
                     "on ${c.client?.baseUrl?.substringAfter("://")?.substringBefore('/')}",
-                    fontSize = 11.sp,
+                    fontSize = 12.sp,
                     color = Muted,
                 )
         }
-        Control(Res.drawable.ic_cast, "Casting unavailable", enabled = false) {}
+        if (c.canGoBack)
+            Box(Modifier.align(Alignment.CenterStart)) {
+                Control(Res.drawable.ic_chevron_left, "Back", iconSize = 23.dp, onClick = c::back)
+            }
+        if (c.activeTab !in listOf("Settings", "Downloads"))
+            Box(Modifier.align(Alignment.CenterEnd)) {
+                Control(Res.drawable.ic_cast, "Casting unavailable", enabled = false) {}
+            }
     }
 }
 
@@ -364,23 +584,60 @@ private fun BottomNavigation(c: PlayerController) {
             "Downloads" to Res.drawable.ic_download,
             "Settings" to Res.drawable.ic_settings,
         )
-    Row(
-        Modifier.fillMaxWidth().height(51.dp).background(Color(0xFF22221F).copy(alpha = .93f)),
-        horizontalArrangement = Arrangement.SpaceEvenly,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        tabs.forEach { (name, icon) ->
-            Box(
-                Modifier.weight(1f).fillMaxHeight().clickable(enabled = !c.busy) {
-                    c.navigate(name)
-                },
-                contentAlignment = Alignment.Center,
-            ) {
-                Symbol(
-                    icon,
-                    name,
-                    tint = if (c.activeTab == name) TextPrimary else Muted.copy(alpha = .65f),
-                )
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val showLabels = c.music.preferences.tabLabels
+        val stackLabels = showLabels && maxWidth < 640.dp
+        Row(
+            Modifier.fillMaxWidth().height(50.dp).background(Color(0xFF1B1B1B).copy(alpha = .76f)),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            tabs.forEach { (name, icon) ->
+                Box(
+                    Modifier.weight(1f).fillMaxHeight().clickable(
+                        enabled = !c.busy,
+                        role = Role.Button,
+                    ) {
+                        c.navigate(name)
+                    },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    val tint =
+                        if (c.activeTab == name) TextPrimary else TextPrimary.copy(alpha = .40f)
+                    val contents: @Composable () -> Unit = {
+                        Icon(
+                            painterResource(icon),
+                            if (showLabels) null else name,
+                            Modifier.size(
+                                if (stackLabels) 23.dp else if (name == "Search") 27.dp else 26.dp
+                            ),
+                            tint = tint,
+                        )
+                        if (showLabels)
+                            Text(
+                                name,
+                                fontSize = if (stackLabels) 10.sp else 16.sp,
+                                color = tint,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                    }
+                    if (stackLabels) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            contents()
+                        }
+                    } else {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            contents()
+                        }
+                    }
+                }
             }
         }
     }
@@ -390,12 +647,19 @@ private fun BottomNavigation(c: PlayerController) {
 private fun Content(c: PlayerController, client: OpenSubsonicClient) {
     when {
         c.selectedAlbum != null -> AlbumDetail(c, client, c.selectedAlbum!!)
-        c.selectedPlaylist != null -> TrackList(c, client, c.selectedPlaylist!!.entry)
+        c.selectedArtist != null -> ArtistDetail(c, client, c.selectedArtist!!)
+        c.selectedPlaylist != null ->
+            c.selectedPlaylist?.let { list ->
+                Column {
+                    DownloadButton(c, "playlist:${list.id}", list.name, list.entry)
+                    TrackList(c, client, list.entry)
+                }
+            }
         c.page == "Home" -> Home(c, client)
         c.page == "Library" -> Library(c)
         c.page == "Artists" -> Artists(c, client)
         c.page == "Playlists" ->
-            LazyColumn {
+            LazyColumn(state = rememberSessionList(c, c.scrollKey("main"))) {
                 items(c.playlists) { list ->
                     Entry(
                         list.name,
@@ -406,17 +670,20 @@ private fun Content(c: PlayerController, client: OpenSubsonicClient) {
                 }
             }
         c.page == "Search" -> Search(c, client)
-        c.page == "Downloads" ->
-            EmptyState(
-                Res.drawable.ic_download,
-                "Downloads",
-                "Offline downloads are not available in this build.",
-            )
-        c.page == "Settings" -> Settings(c)
-        c.page == "Server" ->
-            Box(Modifier.fillMaxSize().padding(horizontal = 15.dp)) { Management(c) }
+        c.page == "Downloads" -> DownloadsPage(c)
+        c.page in
+            setOf(
+                "Settings",
+                "Account",
+                "Source",
+                "Playback",
+                "About",
+                "Appearance",
+                "Downloads & Cache",
+            ) -> Settings(c)
+        c.page == "Server" -> Management(c)
         c.page in listOf("Artist Genres", "Album Genres") ->
-            LazyColumn {
+            LazyColumn(state = rememberSessionList(c, c.scrollKey("main"))) {
                 items(c.genres) { genre ->
                     Entry(genre.value, "${genre.songCount} tracks", { c.openGenre(genre) })
                 }
@@ -429,40 +696,43 @@ private fun Content(c: PlayerController, client: OpenSubsonicClient) {
 @Composable
 private fun Section(title: String, action: (() -> Unit)? = null) {
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = 15.dp).padding(top = 12.dp, bottom = 7.dp),
+        Modifier.fillMaxWidth()
+            .then(if (action != null) Modifier.clickable(onClick = action) else Modifier)
+            .padding(horizontal = 15.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             title,
             fontSize = 16.sp,
-            fontWeight = FontWeight.SemiBold,
+            fontWeight = FontWeight.Bold,
             modifier = Modifier.weight(1f),
         )
-        if (action != null) Control(Res.drawable.ic_chevron_right, title, onClick = action)
+        if (action != null)
+            Symbol(Res.drawable.ic_chevron_right, title, Modifier.size(18.dp), tint = Muted)
     }
     HorizontalDivider(Modifier.padding(horizontal = 15.dp), color = Color.White.copy(alpha = .14f))
 }
 
 @Composable
 private fun Home(c: PlayerController, client: OpenSubsonicClient) {
-    LazyColumn(Modifier.fillMaxSize()) {
+    LazyColumn(Modifier.fillMaxSize(), state = rememberSessionList(c, c.scrollKey("main"))) {
         item { Section("MIXES FOR YOU") }
         item {
             if (c.mixes.isEmpty())
                 Text("Play music to discover mixes.", Modifier.padding(15.dp), color = Muted)
             else
                 LazyRow(
+                    state = rememberSessionList(c, c.scrollKey("mixes")),
                     contentPadding = PaddingValues(15.dp, 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(15.dp),
                 ) {
                     items(c.mixes) { album ->
-                        Column(
-                            Modifier.width(230.dp)
-                                .clip(RoundedCornerShape(15.dp))
-                                .background(LocalPalette.current.mini.copy(alpha = .8f))
-                                .clickable { c.playMix(album) }
-                        ) {
-                            Box(Modifier.height(144.dp).fillMaxWidth()) {
+                        Column(Modifier.width(230.dp).clickable { c.playMix(album) }) {
+                            Box(
+                                Modifier.height(144.dp)
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(4.dp))
+                            ) {
                                 Art(client, album.coverArt, Modifier.fillMaxSize())
                                 Box(
                                     Modifier.fillMaxSize()
@@ -488,7 +758,7 @@ private fun Home(c: PlayerController, client: OpenSubsonicClient) {
                                 "${album.artist}, ${album.name}",
                                 fontSize = 14.sp,
                                 color = TextPrimary.copy(alpha = .86f),
-                                modifier = Modifier.fillMaxWidth().height(64.dp).padding(12.dp),
+                                modifier = Modifier.fillMaxWidth().padding(top = 7.dp),
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -513,32 +783,36 @@ private fun Home(c: PlayerController, client: OpenSubsonicClient) {
             Row(
                 Modifier.fillMaxWidth()
                     .clickable(enabled = track != null) { track?.let { c.play(listOf(it)) } }
-                    .padding(horizontal = 15.dp, vertical = 10.dp),
+                    .heightIn(min = 59.dp)
+                    .padding(horizontal = 15.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 Art(
                     client,
                     track?.coverArt,
-                    Modifier.size(48.dp).clip(RoundedCornerShape(4.dp)),
+                    Modifier.size(46.dp).clip(RoundedCornerShape(3.dp)),
                     size = 128,
                 )
                 Column(Modifier.weight(1f)) {
                     Text(
                         play.title ?: track?.title ?: "Unknown track",
                         fontSize = 16.sp,
+                        lineHeight = 19.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                         play.artist ?: track?.artist.orEmpty(),
                         fontSize = 14.sp,
+                        lineHeight = 17.sp,
                         color = Muted,
                         maxLines = 1,
                     )
                     Text(
                         relativeTime(play.playedAt),
                         fontSize = 13.sp,
+                        lineHeight = 15.sp,
                         color = Muted.copy(alpha = .7f),
                     )
                 }
@@ -554,11 +828,12 @@ private fun Home(c: PlayerController, client: OpenSubsonicClient) {
         }
         item {
             LazyRow(
+                state = rememberSessionList(c, c.scrollKey("recently-added")),
                 contentPadding = PaddingValues(15.dp, 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                horizontalArrangement = Arrangement.spacedBy(15.dp),
             ) {
                 items(c.albums.distinctBy { it.sparrowAlbumGroupId ?: it.id }) { album ->
-                    AlbumTile(c, client, album, Modifier.width(145.dp))
+                    AlbumTile(c, client, album, Modifier.width(150.dp))
                 }
             }
         }
@@ -584,7 +859,7 @@ private fun Entry(
 ) {
     Row(
         Modifier.fillMaxWidth()
-            .clickable(enabled = action != null) { action?.invoke() }
+            .clickable(enabled = action != null, role = Role.Button) { action?.invoke() }
             .heightIn(min = 59.dp)
             .padding(horizontal = 15.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -592,8 +867,8 @@ private fun Entry(
     ) {
         if (icon != null) Symbol(icon, null)
         Column(Modifier.weight(1f)) {
-            Text(title, fontSize = 16.sp, lineHeight = 20.sp)
-            subtitle?.let { Text(it, fontSize = 14.sp, lineHeight = 18.sp, color = Muted) }
+            Text(title, fontSize = 17.sp, lineHeight = 22.sp)
+            subtitle?.let { Text(it, fontSize = 15.sp, lineHeight = 20.sp, color = Muted) }
         }
         if (action != null) Symbol(Res.drawable.ic_chevron_right, null, Modifier.size(20.dp))
     }
@@ -602,7 +877,7 @@ private fun Entry(
 @Composable
 private fun Library(c: PlayerController) {
     val o = c.overview
-    LazyColumn(Modifier.fillMaxSize()) {
+    LazyColumn(Modifier.fillMaxSize(), state = rememberSessionList(c, c.scrollKey("main"))) {
         item { Entry("Artists", o?.let { "${it.artists} artists" }, { c.navigate("Artists") }) }
         item { Entry("Albums", o?.let { "${it.albums} albums" }, { c.navigate("Albums") }) }
         item { Entry("Compilations", null, { c.navigate("Compilations") }) }
@@ -650,7 +925,7 @@ private fun Artists(c: PlayerController, client: OpenSubsonicClient) {
             if (c.descending) c.artists.sortedByDescending { it.name.lowercase() }
             else c.artists.sortedBy { it.name.lowercase() }
         }
-    val grid = rememberLazyGridState()
+    val grid = rememberSessionGrid(c, c.scrollKey("main"))
     val scope = rememberCoroutineScope()
     Column(Modifier.fillMaxSize()) {
         Toolbar(
@@ -661,11 +936,11 @@ private fun Artists(c: PlayerController, client: OpenSubsonicClient) {
         )
         Row(Modifier.weight(1f).fillMaxWidth()) {
             LazyVerticalGrid(
-                GridCells.Adaptive(116.dp),
+                GridCells.Adaptive(120.dp),
                 Modifier.weight(1f),
                 state = grid,
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 15.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(horizontal = 15.dp, vertical = 15.dp),
+                horizontalArrangement = Arrangement.spacedBy(15.dp),
                 verticalArrangement = Arrangement.spacedBy(20.dp),
             ) {
                 items(artists, key = { it.id }) { artist ->
@@ -689,15 +964,6 @@ private fun Artists(c: PlayerController, client: OpenSubsonicClient) {
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        artist.genre?.let {
-                            Text(
-                                it,
-                                fontSize = 13.sp,
-                                color = Muted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
                     }
                 }
             }
@@ -748,7 +1014,8 @@ private fun Albums(c: PlayerController, client: OpenSubsonicClient) {
             EmptyState(Res.drawable.ic_album, "No albums", "This section is empty.")
         else
             LazyVerticalGrid(
-                GridCells.Adaptive(140.dp),
+                GridCells.Adaptive(120.dp),
+                state = rememberSessionGrid(c, c.scrollKey("main")),
                 contentPadding = PaddingValues(15.dp),
                 horizontalArrangement = Arrangement.spacedBy(15.dp),
                 verticalArrangement = Arrangement.spacedBy(18.dp),
@@ -773,7 +1040,7 @@ private fun AlbumTile(
         Art(
             client,
             album.coverArt,
-            Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(8.dp)),
+            Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(4.dp)),
         )
         Text(
             album.name,
@@ -793,66 +1060,257 @@ private fun AlbumTile(
 }
 
 @Composable
+private fun ArtistDetail(c: PlayerController, client: OpenSubsonicClient, artist: Artist) {
+    val albums = c.albums.distinctBy { it.sparrowAlbumGroupId ?: it.id }
+    LazyVerticalGrid(
+        GridCells.Adaptive(120.dp),
+        Modifier.fillMaxSize(),
+        state = rememberSessionGrid(c, c.scrollKey("main")),
+        contentPadding = PaddingValues(15.dp),
+        horizontalArrangement = Arrangement.spacedBy(15.dp),
+        verticalArrangement = Arrangement.spacedBy(15.dp),
+    ) {
+        item(span = { GridItemSpan(maxLineSpan) }) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(15.dp),
+            ) {
+                Art(client, artist.coverArt, Modifier.size(142.dp).clip(CircleShape), person = true)
+                Column(
+                    Modifier.weight(1f).heightIn(min = 142.dp),
+                    verticalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column {
+                        Text(
+                            artist.name,
+                            fontSize = 17.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            "${albums.size} ${if (albums.size == 1) "album" else "albums"}",
+                            fontSize = 15.sp,
+                            color = Muted,
+                        )
+                    }
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(Modifier.clip(CircleShape).background(Color.Black.copy(alpha = .32f))) {
+                            Control(
+                                Res.drawable.ic_play_arrow,
+                                "Play artist",
+                                hitSize = 50.dp,
+                                iconSize = 34.dp,
+                            ) {
+                                c.playArtists(listOf(artist), true)
+                            }
+                        }
+                        Control(Res.drawable.ic_playlist_add, "Add artist to queue") {
+                            c.playArtists(listOf(artist), enqueue = true)
+                        }
+                    }
+                }
+            }
+        }
+        item(span = { GridItemSpan(maxLineSpan) }) { Section("ALBUMS") }
+        items(albums, key = { it.id }) { AlbumTile(c, client, it, Modifier.fillMaxWidth()) }
+    }
+}
+
+@Composable
 private fun AlbumDetail(c: PlayerController, client: OpenSubsonicClient, album: Album) {
+    var menuOpen by remember(album.id) { mutableStateOf(false) }
     LazyColumn(
         Modifier.fillMaxSize(),
+        state = rememberSessionList(c, c.scrollKey("main")),
         contentPadding = PaddingValues(15.dp),
         verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         item {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(18.dp),
+                horizontalArrangement = Arrangement.spacedBy(15.dp),
             ) {
-                Art(client, album.coverArt, Modifier.size(144.dp).clip(Shape))
-                Column(Modifier.weight(1f)) {
-                    Text(album.name, fontSize = 23.sp, fontWeight = FontWeight.Bold)
-                    Text(album.artist, color = Muted, fontSize = 15.sp)
-                    Text(
-                        "${album.year?:""}  ·  ${album.songCount} tracks",
-                        color = Muted,
-                        fontSize = 13.sp,
-                    )
-                    album.version?.let { Text(it, color = Muted, fontSize = 13.sp) }
+                Art(client, album.coverArt, Modifier.size(142.dp).clip(RoundedCornerShape(6.dp)))
+                Column(
+                    Modifier.weight(1f).heightIn(min = 142.dp),
+                    verticalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column {
+                        Text(
+                            album.artist,
+                            fontSize = 17.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            listOfNotNull(
+                                    album.year?.toString(),
+                                    album.version?.takeUnless {
+                                        it.isBlank() || it.equals(album.name, ignoreCase = true)
+                                    },
+                                )
+                                .joinToString(" · "),
+                            color = Muted,
+                            fontSize = 15.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Column(
+                        horizontalAlignment = Alignment.End,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Box(Modifier.clip(CircleShape).background(Color.Black.copy(alpha = .32f))) {
+                            Control(
+                                Res.drawable.ic_play_arrow,
+                                "Play album",
+                                enabled = album.song.isNotEmpty(),
+                                hitSize = 50.dp,
+                                iconSize = 34.dp,
+                            ) {
+                                c.play(album.song)
+                            }
+                        }
+                        Row {
+                            Control(
+                                Res.drawable.ic_shuffle,
+                                "Shuffle album",
+                                enabled = album.song.isNotEmpty(),
+                            ) {
+                                c.play(album.song.shuffled())
+                            }
+                            Control(Res.drawable.ic_more_vert, "Album actions") {
+                                menuOpen = true
+                            }
+                        }
+                    }
                 }
             }
         }
         item {
-            Row(horizontalArrangement = Arrangement.Center, modifier = Modifier.fillMaxWidth()) {
-                Control(Res.drawable.ic_play_arrow, "Play album") { c.play(album.song) }
-                Control(Res.drawable.ic_shuffle, "Shuffle album") { c.play(album.song.shuffled()) }
-                Control(Res.drawable.ic_playlist_add, "Add album to queue") { c.append(album.song) }
-            }
+            val count = album.song.size
+            val seconds = album.duration.takeIf { it > 0 } ?: album.song.sumOf { it.duration }
+            val minutes = seconds / 60
+            val length =
+                when {
+                    minutes >= 60 ->
+                        listOfNotNull(
+                                "${minutes / 60} hr",
+                                (minutes % 60).takeIf { it > 0 }?.let { "$it min" },
+                            )
+                            .joinToString(" ")
+                    minutes > 0 -> "$minutes min"
+                    seconds > 0 -> "$seconds sec"
+                    else -> null
+                }
+            Text(
+                listOfNotNull("$count ${if (count == 1) "track" else "tracks"}", length)
+                    .joinToString(" · "),
+                Modifier.padding(top = 8.dp, bottom = 6.dp),
+                color = Muted,
+                fontSize = 13.sp,
+            )
+            HorizontalDivider(color = Color.White.copy(alpha = .16f))
         }
-        c.selectedGroup?.let { group ->
-            item {
-                var open by remember { mutableStateOf(false) }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box {
-                        TextButton({ open = true }) {
-                            Text("Editions (${group.edition.size})")
-                            Symbol(Res.drawable.ic_keyboard_arrow_down, null)
-                        }
-                        DropdownMenu(open, { open = false }) {
-                            group.edition.forEach { edition ->
-                                DropdownMenuItem(
-                                    text = { Text(edition.version ?: edition.name) },
-                                    onClick = {
-                                        open = false
-                                        c.chooseEdition(edition)
-                                    },
-                                )
-                            }
-                        }
-                    }
-                    TextButton(c::preferEdition, enabled = group.preferredEditionId != album.id) {
-                        Text("Set as preferred")
-                    }
+        val discs = album.song.indices.groupBy { album.song[it].discNumber.coerceAtLeast(1) }
+        discs.forEach { (disc, indices) ->
+            if (discs.size > 1)
+                item {
+                    Text(
+                        "DISC $disc",
+                        Modifier.padding(vertical = 8.dp),
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            items(indices) { i ->
+                val track = album.song[i]
+                AlbumTrackRow(
+                    track,
+                    track.track.takeIf { it > 0 } ?: i + 1,
+                    album.artist,
+                    current = c.current?.id == track.id,
+                    playing = c.playing,
+                ) {
+                    c.play(album.song, i)
                 }
             }
         }
-        items(album.song.size) { i ->
-            TrackRow(c, client, album.song[i], i + 1) { c.play(album.song, i) }
+    }
+    if (menuOpen) AlbumActions(c, album) { menuOpen = false }
+}
+
+@Composable
+private fun AlbumActions(c: PlayerController, album: Album, dismiss: () -> Unit) {
+    var editions by remember(album.id) { mutableStateOf(false) }
+    val group = c.selectedGroup
+    val hasTracks = album.song.isNotEmpty()
+    ContextSheet(if (editions) "Editions" else album.name, dismiss) {
+        if (editions && group != null) {
+            MenuAction("Back", Res.drawable.ic_arrow_back) { editions = false }
+            group.edition.forEach { edition ->
+                val current = edition.id == album.id
+                MenuAction(
+                    edition.version ?: edition.name,
+                    Res.drawable.ic_album,
+                    subtitle = if (current) "Current edition" else null,
+                    selected = current,
+                    enabled = !c.busy,
+                ) {
+                    dismiss()
+                    if (!current) c.chooseEdition(edition)
+                }
+            }
+        } else {
+            MenuAction("Play", Res.drawable.ic_play_arrow, enabled = hasTracks) {
+                dismiss()
+                c.play(album.song)
+            }
+            MenuAction("Shuffle", Res.drawable.ic_shuffle, enabled = hasTracks) {
+                dismiss()
+                c.play(album.song.shuffled())
+            }
+            MenuAction("Add to Queue", Res.drawable.ic_playlist_add, enabled = hasTracks) {
+                dismiss()
+                c.append(album.song)
+            }
+            album.artistId?.let { artistId ->
+                MenuAction(
+                    "Go to Artist",
+                    Res.drawable.ic_person,
+                    album.artist,
+                    enabled = !c.busy,
+                ) {
+                    dismiss()
+                    c.openAlbumArtist(artistId)
+                }
+            }
+            DownloadButton(c, "album:${album.id}", album.name, album.song, inMenu = true)
+            if (group != null) {
+                HorizontalDivider(color = Color.White.copy(alpha = .13f))
+                if (group.edition.size > 1)
+                    MenuAction(
+                        "Editions (${group.edition.size})",
+                        Res.drawable.ic_album,
+                        next = true,
+                    ) {
+                        editions = true
+                    }
+                val preferred = group.preferredEditionId == album.id
+                MenuAction(
+                    if (preferred) "Preferred edition" else "Set as preferred",
+                    Res.drawable.ic_check,
+                    selected = preferred,
+                    enabled = !preferred && !c.busy,
+                ) {
+                    dismiss()
+                    c.preferEdition()
+                }
+            }
         }
     }
 }
@@ -861,8 +1319,8 @@ private fun AlbumDetail(c: PlayerController, client: OpenSubsonicClient, album: 
 private fun TrackList(c: PlayerController, client: OpenSubsonicClient, tracks: List<Track>) {
     Column {
         Toolbar(c, { c.play(tracks) }, { c.play(tracks.shuffled()) }, { c.append(tracks) })
-        LazyColumn {
-            items(tracks.size) { i -> TrackRow(c, client, tracks[i], i + 1) { c.play(tracks, i) } }
+        LazyColumn(state = rememberSessionList(c, c.scrollKey("main"))) {
+            items(tracks.size) { i -> TrackRow(c, client, tracks[i]) { c.play(tracks, i) } }
         }
     }
 }
@@ -872,22 +1330,25 @@ private fun TrackRow(
     c: PlayerController,
     client: OpenSubsonicClient,
     t: Track,
-    number: Int? = null,
     onClick: () -> Unit,
 ) {
     Row(
         Modifier.fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 15.dp, vertical = 9.dp),
+            .clickable(role = Role.Button, onClick = onClick)
+            .heightIn(min = 59.dp)
+            .padding(horizontal = 15.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        if (number != null)
-            Text(number.toString(), Modifier.width(27.dp), color = Muted, fontSize = 14.sp)
-        else
-            Art(client, t.coverArt, Modifier.size(44.dp).clip(RoundedCornerShape(5.dp)), size = 128)
+        Art(client, t.coverArt, Modifier.size(46.dp).clip(RoundedCornerShape(3.dp)), size = 128)
         Column(Modifier.weight(1f)) {
-            Text(t.title, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                t.title,
+                fontSize = 16.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                color = if (c.current?.id == t.id) LocalPalette.current.accent else TextPrimary,
+            )
             Text(
                 t.artist,
                 color = Muted,
@@ -901,31 +1362,132 @@ private fun TrackRow(
 }
 
 @Composable
-private fun Search(c: PlayerController, client: OpenSubsonicClient) {
-    var query by rememberSaveable { mutableStateOf("") }
-    Column(Modifier.fillMaxSize()) {
-        OutlinedTextField(
-            query,
-            { query = it },
-            placeholder = { Text("Search music") },
-            leadingIcon = { Symbol(Res.drawable.ic_search, null) },
-            trailingIcon = { Control(Res.drawable.ic_search, "Search") { c.search(query) } },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 15.dp, vertical = 5.dp),
-            keyboardOptions =
-                androidx.compose.foundation.text.KeyboardOptions(
-                    imeAction = androidx.compose.ui.text.input.ImeAction.Search
-                ),
-            keyboardActions =
-                androidx.compose.foundation.text.KeyboardActions(onSearch = { c.search(query) }),
+private fun AlbumTrackRow(
+    track: Track,
+    number: Int,
+    albumArtist: String,
+    current: Boolean,
+    playing: Boolean,
+    onClick: () -> Unit,
+) {
+    val time = duration(track.duration * 1000L)
+    val subtitle =
+        if (track.artist.isNotBlank() && track.artist != albumArtist) "$time · ${track.artist}"
+        else time
+    Row(
+        Modifier.fillMaxWidth()
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics {
+                if (current) {
+                    val status = if (playing) "Playing" else "Paused"
+                    contentDescription = "$number ${track.title}, $status, $subtitle"
+                }
+            }
+            .heightIn(min = 48.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            number.toString(),
+            Modifier.widthIn(min = 22.dp),
+            fontSize = 14.sp,
+            color = Muted,
+            textAlign = TextAlign.End,
         )
+        Box(Modifier.width(30.dp), contentAlignment = Alignment.Center) {
+            if (current)
+                Icon(
+                    painterResource(
+                        if (playing) Res.drawable.ic_volume_up else Res.drawable.ic_volume_mute
+                    ),
+                    null,
+                    Modifier.size(16.dp),
+                    tint = TextPrimary,
+                )
+        }
+        Column(Modifier.weight(1f)) {
+            Text(
+                track.title,
+                fontSize = 16.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                color = TextPrimary,
+            )
+            Text(
+                subtitle,
+                fontSize = 13.sp,
+                color = Muted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun Search(c: PlayerController, client: OpenSubsonicClient) {
+    var query by c::searchQuery
+    val focus = remember { FocusRequester() }
+    DisposableEffect(c) { onDispose { c.searchFocused = false } }
+    Column(Modifier.fillMaxSize()) {
+        Row(
+            Modifier.fillMaxWidth()
+                .padding(horizontal = 15.dp, vertical = 7.dp)
+                .height(40.dp)
+                .clip(CircleShape)
+                .background(Color.White.copy(alpha = .16f))
+                .padding(start = 15.dp, end = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(15.dp),
+        ) {
+            Icon(painterResource(Res.drawable.ic_search), null, Modifier.size(18.dp), tint = Muted)
+            BasicTextField(
+                query,
+                { query = it },
+                modifier =
+                    Modifier.weight(1f)
+                        .focusRequester(focus)
+                        .onFocusChanged { c.searchFocused = it.isFocused }
+                        .semantics {
+                            contentDescription = "Search music"
+                        },
+                textStyle =
+                    TextStyle(
+                        color = TextPrimary,
+                        fontSize = 16.sp,
+                        fontFamily = LocalTextStyle.current.fontFamily,
+                    ),
+                cursorBrush = SolidColor(TextPrimary),
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions =
+                    KeyboardActions(onSearch = { if (query.isNotBlank()) c.search(query) }),
+                decorationBox = { inner ->
+                    Box {
+                        if (query.isEmpty()) Text("Search...", color = Muted, fontSize = 16.sp)
+                        inner()
+                    }
+                },
+            )
+            if (query.isNotBlank())
+                Control(Res.drawable.ic_close, "Clear search", iconSize = 15.dp, hitSize = 32.dp) {
+                    query = ""
+                    focus.requestFocus()
+                }
+        }
         LaunchedEffect(query) {
             if (query.isNotBlank()) {
-                delay(400)
+                delay(300)
+                while (c.busy) delay(40)
                 c.search(query)
             }
         }
-        LazyColumn {
+        if (query.isBlank()) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text("Find an artist, album or track.", color = Muted, fontSize = 15.sp)
+            }
+            return@Column
+        }
+        LazyColumn(state = rememberSessionList(c, c.scrollKey("results"))) {
             if (c.searchResult.artist.isNotEmpty()) {
                 item { Section("ARTISTS") }
                 items(c.searchResult.artist) {
@@ -945,7 +1507,7 @@ private fun Search(c: PlayerController, client: OpenSubsonicClient) {
                         Art(
                             client,
                             album.coverArt,
-                            Modifier.size(52.dp).clip(RoundedCornerShape(4.dp)),
+                            Modifier.size(46.dp).clip(RoundedCornerShape(3.dp)),
                         )
                         Column {
                             Text(album.name)
@@ -960,31 +1522,6 @@ private fun Search(c: PlayerController, client: OpenSubsonicClient) {
                     TrackRow(c, client, c.searchResult.song[i]) { c.play(c.searchResult.song, i) }
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun Settings(c: PlayerController) {
-    val scope = rememberCoroutineScope()
-    LazyColumn {
-        item { Entry("Account", c.profile?.username, null, Res.drawable.ic_person) }
-        if (c.profile?.adminRole == true)
-            item {
-                Entry(
-                    "Server",
-                    "Library and users",
-                    { c.navigate("Server") },
-                    Res.drawable.ic_settings,
-                )
-            }
-        item {
-            Entry(
-                "Disconnect",
-                c.client?.baseUrl,
-                { scope.launch { runCatching { c.disconnect() } } },
-                Res.drawable.ic_power_settings_new,
-            )
         }
     }
 }
@@ -1009,16 +1546,24 @@ private fun duration(ms: Long): String {
 }
 
 @Composable
-private fun MiniPlayer(c: PlayerController, client: OpenSubsonicClient, expand: () -> Unit) {
+private fun MiniPlayer(
+    c: PlayerController,
+    client: OpenSubsonicClient,
+    coverMotion: Modifier,
+    expand: () -> Unit,
+) {
     val t = c.current ?: return
+    val displayPosition = rememberPlaybackPosition(c)
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val showPrevious = maxWidth >= 600.dp
+        val showPrevious = maxWidth >= 500.dp
         Column(Modifier.fillMaxWidth().background(LocalPalette.current.mini)) {
             LinearProgressIndicator(
                 progress = {
-                    (c.position.toFloat() / (t.duration * 1000L).coerceAtLeast(1)).coerceIn(0f, 1f)
+                    (displayPosition.value / (t.duration * 1000L).coerceAtLeast(1))
+                        .toFloat()
+                        .coerceIn(0f, 1f)
                 },
-                modifier = Modifier.fillMaxWidth().height(2.dp),
+                modifier = Modifier.fillMaxWidth().height(3.dp),
                 color = LocalPalette.current.accent,
                 trackColor = Color.Transparent,
             )
@@ -1027,22 +1572,40 @@ private fun MiniPlayer(c: PlayerController, client: OpenSubsonicClient, expand: 
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Row(
-                    Modifier.weight(1f).fillMaxHeight().clickable(onClick = expand),
+                    Modifier.weight(1f).fillMaxHeight(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Art(client, t.coverArt, Modifier.size(57.dp), size = 128)
-                    Column(Modifier.weight(1f)) {
+                    Art(
+                        client,
+                        t.coverArt,
+                        coverMotion
+                            .size(57.dp)
+                            .clickable(enabled = t.albumId != null, role = Role.Button) {
+                                c.openTrackAlbum(t)
+                            }
+                            .semantics { contentDescription = "Open ${t.album}" },
+                        size = 320,
+                    )
+                    Column(
+                        Modifier.weight(1f)
+                            .fillMaxHeight()
+                            .clickable(role = Role.Button, onClick = expand)
+                            .padding(end = 15.dp),
+                        verticalArrangement = Arrangement.Center,
+                    ) {
                         Text(
                             t.artist,
-                            fontSize = 14.sp,
+                            fontSize = 13.sp,
+                            color = TextPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
                             t.title,
                             fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold,
+                            lineHeight = 18.sp,
+                            fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -1050,13 +1613,20 @@ private fun MiniPlayer(c: PlayerController, client: OpenSubsonicClient, expand: 
                 }
                 Row {
                     if (showPrevious)
-                        Control(Res.drawable.ic_skip_previous, "Previous", onClick = c::previous)
+                        Control(
+                            Res.drawable.ic_skip_previous,
+                            "Previous",
+                            iconSize = 30.dp,
+                            onClick = c::previous,
+                        )
                     Control(
                         if (c.playing) Res.drawable.ic_pause else Res.drawable.ic_play_arrow,
                         if (c.playing) "Pause" else "Play",
+                        iconSize = 30.dp,
                         onClick = c::togglePlayback,
                     )
-                    Control(Res.drawable.ic_skip_next, "Next", onClick = c::next)
+                    Control(Res.drawable.ic_skip_next, "Next", iconSize = 30.dp, onClick = c::next)
+                    Spacer(Modifier.width(8.dp))
                 }
             }
         }
@@ -1068,9 +1638,10 @@ private fun NowPlaying(
     c: PlayerController,
     client: OpenSubsonicClient,
     track: Track,
+    coverMotion: Modifier,
     collapse: () -> Unit,
 ) {
-    var queueOpen by remember { mutableStateOf(false) }
+    var sideQueueVisible by c::sideQueueVisible
     var menuOpen by remember { mutableStateOf(false) }
     val waveform by
         produceState<com.sidpatchy.sparrow.extensions.Waveform?>(null, client, track.id) {
@@ -1083,106 +1654,363 @@ private fun NowPlaying(
                 } catch (_: Exception) {}
         }
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val wide = maxWidth >= 650.dp
-        val narrowSide = (maxWidth - 74.dp).coerceIn(160.dp, 390.dp)
-        if (wide)
-            Row(
-                Modifier.fillMaxSize().padding(16.dp, 22.dp),
-                horizontalArrangement = Arrangement.spacedBy(20.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                BoxWithConstraints(
-                    Modifier.weight(.59f).fillMaxHeight(),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    val size = minOf(maxWidth, maxHeight)
-                    Art(
+        val width = maxWidth
+        val height = maxHeight
+        val landscape =
+            width.value / height.value.coerceAtLeast(1f) > if (width <= 500.dp) 1.4f else 1f
+        val sideBySide = landscape && width > 500.dp && height > 680.dp
+        val scroll = rememberSessionScroll(c, "player:scroll")
+        LaunchedEffect(sideBySide) {
+            if (sideBySide) scroll.scrollTo(0)
+        }
+        val scope = rememberCoroutineScope()
+        val panelHeight = if (landscape) height else height.coerceAtLeast(440.dp)
+        val panelPixels = with(LocalDensity.current) { panelHeight.roundToPx() }
+        val showQueue: () -> Unit = {
+            if (sideBySide) sideQueueVisible = !sideQueueVisible
+            else
+                scope.launch {
+                    scroll.animateScrollTo(if (scroll.value >= panelPixels / 2) 0 else panelPixels)
+                }
+        }
+        if (sideBySide) {
+            Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.Center) {
+                Box(Modifier.width(width / 2).fillMaxHeight()) {
+                    PlayerPanel(
+                        c,
                         client,
-                        track.coverArt,
-                        Modifier.size(size)
-                            .shadow(14.dp, RoundedCornerShape(8.dp))
-                            .clip(RoundedCornerShape(8.dp)),
-                        size = 900,
-                    )
-                }
-                Column(
-                    Modifier.weight(.41f).fillMaxHeight(),
-                    verticalArrangement = Arrangement.SpaceBetween,
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Spacer(Modifier.height(1.dp))
-                    PlaybackControls(c, track, waveform)
-                    PlayerFooter(c, collapse, { queueOpen = true }, { menuOpen = true })
-                }
-            }
-        else
-            Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-                Column(
-                    Modifier.weight(1f)
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .padding(top = 22.dp, bottom = 8.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
-                ) {
-                    val side = narrowSide
-                    Art(
-                        client,
-                        track.coverArt,
-                        Modifier.size(side)
-                            .shadow(14.dp, RoundedCornerShape(8.dp))
-                            .clip(RoundedCornerShape(8.dp)),
-                        size = 700,
-                    )
-                    PlaybackControls(c, track, waveform, narrow = true)
-                }
-                PlayerFooter(c, collapse, { queueOpen = true }, { menuOpen = true })
-            }
-    }
-    if (queueOpen)
-        AlertDialog(
-            onDismissRequest = { queueOpen = false },
-            title = { Text("Play queue") },
-            text = {
-                LazyColumn(Modifier.heightIn(max = 430.dp)) {
-                    items(c.queue.size) { index ->
-                        TrackRow(c, client, c.queue[index], index + 1) {
-                            c.play(c.queue, index)
-                            queueOpen = false
-                        }
+                        track,
+                        waveform,
+                        coverMotion,
+                        false,
+                        true,
+                        collapse,
+                        showQueue,
+                    ) {
+                        menuOpen = true
                     }
                 }
-            },
-            confirmButton = { TextButton({ queueOpen = false }) { Text("Close") } },
-        )
-    if (menuOpen)
-        AlertDialog(
-            onDismissRequest = { menuOpen = false },
-            title = { Text(track.title) },
-            text = {
-                Column {
-                    Entry(
-                        "Play queue",
-                        null,
-                        {
-                            menuOpen = false
-                            queueOpen = true
-                        },
-                        Res.drawable.ic_queue_music,
-                    )
-                    Entry(
-                        "Add to favorites",
-                        null,
-                        {
-                            menuOpen = false
-                            c.rateCurrent(5)
-                        },
-                        Res.drawable.ic_star,
+                AnimatedVisibility(
+                    sideQueueVisible,
+                    enter = expandHorizontally() + fadeIn(tween(150)),
+                    exit = shrinkHorizontally() + fadeOut(tween(150)),
+                ) {
+                    QueuePanel(
+                        c,
+                        client,
+                        track,
+                        Modifier.width(width / 2).fillMaxHeight().padding(start = 15.dp),
                     )
                 }
-            },
-            confirmButton = { TextButton({ menuOpen = false }) { Text("Close") } },
+            }
+        } else {
+            Column(Modifier.fillMaxSize().verticalScroll(scroll)) {
+                Box(Modifier.fillMaxWidth().height(panelHeight)) {
+                    PlayerPanel(
+                        c,
+                        client,
+                        track,
+                        waveform,
+                        coverMotion,
+                        landscape,
+                        false,
+                        collapse,
+                        showQueue,
+                    ) {
+                        menuOpen = true
+                    }
+                }
+                QueuePanel(
+                    c,
+                    client,
+                    track,
+                    Modifier.fillMaxWidth().height(height),
+                    // Let the stationary player viewport handle drags over partially
+                    // visible rows. The queue takes over when its tabs reach the top.
+                    scrollTracks = !scroll.canScrollForward,
+                )
+            }
+        }
+        if (menuOpen)
+            PlayingTrackMenu(c, client, track, { menuOpen = false }) {
+                if (sideBySide) sideQueueVisible = true
+                else scope.launch { scroll.animateScrollTo(panelPixels) }
+            }
+    }
+}
+
+@Composable
+private fun PlayerPanel(
+    c: PlayerController,
+    client: OpenSubsonicClient,
+    track: Track,
+    waveform: com.sidpatchy.sparrow.extensions.Waveform?,
+    coverMotion: Modifier,
+    landscape: Boolean,
+    sideBySide: Boolean,
+    collapse: () -> Unit,
+    queue: () -> Unit,
+    menu: () -> Unit,
+) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val width = maxWidth
+        val height = maxHeight
+        val poster =
+            when {
+                sideBySide -> minOf(height / 2.5f, width - 30.dp)
+                landscape && height <= 100.dp -> height
+                landscape -> minOf(width - 250.dp, height - 60.dp).coerceAtLeast(40.dp)
+                width < 300.dp -> width
+                else -> minOf(width - 70.dp, 300.dp, (height - 300.dp).coerceAtLeast(110.dp))
+            }
+        val posterContent: @Composable () -> Unit = {
+            Art(
+                client,
+                track.coverArt,
+                coverMotion
+                    .size(poster)
+                    .shadow(14.dp, RoundedCornerShape(8.dp))
+                    .clip(RoundedCornerShape(8.dp)),
+                size = 900,
+            )
+        }
+        if (landscape && height <= 150.dp) {
+            Row(
+                Modifier.fillMaxSize().padding(horizontal = 5.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                posterContent()
+                Column(
+                    Modifier.weight(1f)
+                        .clickable(role = Role.Button, onClickLabel = "Track menu", onClick = menu)
+                ) {
+                    Text(
+                        track.artist,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        track.title,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (width > 700.dp)
+                    Box(Modifier.weight(1.2f)) {
+                        Waveform(c, track, waveform?.loudness?.ifEmpty { waveform.peak }.orEmpty())
+                    }
+                CompactTransport(c, collapse, width > 450.dp)
+            }
+        } else if (landscape && height <= 300.dp) {
+            Row(
+                Modifier.fillMaxSize().padding(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(15.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                posterContent()
+                Column(
+                    Modifier.weight(1f),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Column(
+                        Modifier.fillMaxWidth()
+                            .clickable(
+                                role = Role.Button,
+                                onClickLabel = "Track menu",
+                                onClick = menu,
+                            ),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(
+                            track.artist,
+                            fontSize = 14.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            track.title,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Waveform(c, track, waveform?.loudness?.ifEmpty { waveform.peak }.orEmpty())
+                    CompactTransport(c, collapse, true)
+                }
+            }
+        } else if (landscape) {
+            Row(
+                Modifier.fillMaxSize().padding(horizontal = 15.dp, vertical = 15.dp),
+                horizontalArrangement = Arrangement.spacedBy(15.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                posterContent()
+                Column(
+                    Modifier.weight(1f).fillMaxHeight(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Spacer(Modifier.height(1.dp))
+                    Box(Modifier.widthIn(max = 500.dp).fillMaxWidth()) {
+                        PlaybackControls(
+                            c,
+                            track,
+                            waveform,
+                            showVolume = height > 420.dp,
+                            compact = height < 440.dp,
+                            menu = menu,
+                        )
+                    }
+                    PlayerFooter(c, collapse, queue, menu)
+                }
+            }
+        } else {
+            Column(
+                Modifier.fillMaxSize()
+                    .padding(horizontal = if (width < 300.dp) 0.dp else 15.dp, vertical = 10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Spacer(Modifier.height(if (width < 300.dp) 0.dp else 10.dp))
+                posterContent()
+                Box(Modifier.widthIn(max = 500.dp).fillMaxWidth()) {
+                    PlaybackControls(
+                        c,
+                        track,
+                        waveform,
+                        narrow = true,
+                        showVolume = height >= 675.dp,
+                        compact = height < 600.dp,
+                        sideBySide = sideBySide,
+                        menu = menu,
+                    )
+                }
+                PlayerFooter(c, collapse, queue, menu, sideBySide)
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactTransport(c: PlayerController, collapse: () -> Unit, showSkip: Boolean) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        if (showSkip)
+            Control(
+                Res.drawable.ic_skip_previous,
+                "Previous track",
+                hitSize = 36.dp,
+                onClick = c::previous,
+            )
+        Control(
+            if (c.playing) Res.drawable.ic_pause else Res.drawable.ic_play_arrow,
+            if (c.playing) "Pause" else "Play",
+            hitSize = 36.dp,
+            onClick = c::togglePlayback,
         )
+        if (showSkip)
+            Control(Res.drawable.ic_skip_next, "Next track", hitSize = 36.dp, onClick = c::next)
+        Control(
+            Res.drawable.ic_keyboard_arrow_down,
+            "Collapse now playing",
+            hitSize = 36.dp,
+            onClick = collapse,
+        )
+    }
+}
+
+@Composable
+private fun QueuePanel(
+    c: PlayerController,
+    client: OpenSubsonicClient,
+    track: Track,
+    modifier: Modifier,
+    scrollTracks: Boolean = true,
+) {
+    var tab by c::queueTab
+    val related by
+        produceState<Result<List<Track>>?>(null, client, track.id, tab) {
+            if (tab == 2) {
+                value = null
+                value =
+                    try {
+                        Result.success(client.similarTracks(track.id))
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        Result.failure(failure)
+                    }
+            }
+        }
+    Column(modifier.padding(vertical = 8.dp)) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 15.dp)) {
+            listOf("BACK TO", "UP NEXT", "RELATED").forEachIndexed { i, label ->
+                Column(
+                    Modifier.weight(1f).clickable(role = Role.Tab) { tab = i },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        label,
+                        Modifier.padding(vertical = 10.dp),
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (tab == i) TextPrimary else TextPrimary.copy(alpha = .4f),
+                    )
+                    HorizontalDivider(
+                        thickness = if (tab == i) 3.dp else 1.dp,
+                        color = if (tab == i) TextPrimary else TextPrimary.copy(alpha = .13f),
+                    )
+                }
+            }
+        }
+        val indices =
+            when (tab) {
+                0 -> (0 until c.index).toList()
+                1 -> (c.index + 1 until c.queue.size).toList()
+                else -> emptyList()
+            }
+        val suggestions = related?.getOrNull().orEmpty()
+        if (tab == 2 && related == null) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(Modifier.size(24.dp))
+            }
+        } else if ((tab != 2 && indices.isEmpty()) || (tab == 2 && suggestions.isEmpty())) {
+            Box(Modifier.fillMaxSize().padding(15.dp), contentAlignment = Alignment.Center) {
+                Text(
+                    when (tab) {
+                        0 -> "Earlier tracks in the play queue will show up here."
+                        1 -> "Add more music to keep listening."
+                        else ->
+                            if (related?.isFailure == true) "Related tracks are unavailable."
+                            else "No related tracks found."
+                    },
+                    color = Muted,
+                    textAlign = TextAlign.Center,
+                    fontSize = 15.sp,
+                )
+            }
+        } else
+            LazyColumn(
+                Modifier.fillMaxSize(),
+                state = rememberSessionList(c, "player:queue:$tab"),
+                userScrollEnabled = scrollTracks,
+                contentPadding = PaddingValues(vertical = 8.dp),
+            ) {
+                if (tab == 2)
+                    items(suggestions) { song ->
+                        TrackRow(c, client, song) { c.play(suggestions, suggestions.indexOf(song)) }
+                    }
+                else
+                    items(indices, key = { it }) { i ->
+                        TrackRow(c, client, c.queue[i]) { c.jumpToQueue(i) }
+                    }
+            }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -1192,176 +2020,349 @@ private fun PlaybackControls(
     track: Track,
     waveform: com.sidpatchy.sparrow.extensions.Waveform?,
     narrow: Boolean = false,
+    showVolume: Boolean = true,
+    compact: Boolean = false,
+    sideBySide: Boolean = false,
+    menu: () -> Unit,
 ) {
     Column(
         Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(if (narrow) 12.dp else 24.dp),
+        verticalArrangement = Arrangement.spacedBy(if (compact) 7.dp else 15.dp),
     ) {
-        if (narrow) Waveform(c, track, waveform?.peak.orEmpty())
+        if (narrow) Waveform(c, track, waveform?.loudness?.ifEmpty { waveform.peak }.orEmpty())
+        val titleSize = if (sideBySide) 20.sp else 17.sp
         Column(
+            Modifier.fillMaxWidth()
+                .clickable(role = Role.Button, onClickLabel = "Track menu", onClick = menu),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
-            Text(track.artist, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(track.title, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 2)
+            Text(
+                track.artist,
+                fontSize = titleSize,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                track.title,
+                fontSize = titleSize,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            )
             Text(
                 track.album + (track.year?.let { " ($it)" } ?: ""),
-                fontSize = 16.sp,
+                fontSize = titleSize,
                 color = Muted,
-                maxLines = 2,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
-        if (!narrow) Waveform(c, track, waveform?.peak.orEmpty())
+        if (!narrow) Waveform(c, track, waveform?.loudness?.ifEmpty { waveform.peak }.orEmpty())
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text(track.suffix?.uppercase() ?: "AUDIO", fontSize = 13.sp, color = Muted)
+            Text(
+                c.localQuality?.takeUnless { it.format == "original" }?.format?.uppercase()
+                    ?: track.suffix?.uppercase()
+                    ?: "AUDIO",
+                fontSize = 13.sp,
+                color = Muted,
+                modifier = Modifier.weight(1f),
+                textAlign = TextAlign.End,
+            )
             Row {
                 (1..5).forEach { rating ->
-                    IconButton({ c.rateCurrent(rating) }, modifier = Modifier.size(23.dp)) {
-                        Symbol(
-                            Res.drawable.ic_star,
-                            "Rate $rating stars",
-                            tint =
-                                if ((track.userRating ?: 0) >= rating) LocalPalette.current.accent
-                                else Muted,
-                        )
+                    val rated = (track.userRating ?: 0) >= rating
+                    Control(
+                        if (rated) Res.drawable.ic_star else Res.drawable.ic_star_outline,
+                        "Rate $rating stars",
+                        selected = rated,
+                        iconSize = 19.dp,
+                        hitSize = 22.dp,
+                    ) {
+                        c.rateCurrent(rating)
                     }
                 }
             }
-            (waveform?.samplingRate ?: track.samplingRate)?.let {
-                Text(
-                    "${it/1000.0}${(waveform?.bitDepth ?: track.bitDepth)?.let{b->" / $b"}?:""}",
-                    fontSize = 13.sp,
-                    color = Muted,
-                )
-            }
-        }
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(21.dp),
-        ) {
-            Control(Res.drawable.ic_skip_previous, "Previous track", onClick = c::previous)
-            FilledIconButton(
-                c::togglePlayback,
-                modifier = Modifier.size(62.dp),
-                colors =
-                    IconButtonDefaults.filledIconButtonColors(
-                        containerColor = LocalPalette.current.accent.copy(alpha = .23f),
-                        contentColor = TextPrimary,
-                    ),
-            ) {
-                Icon(
-                    painterResource(
-                        if (c.playing) Res.drawable.ic_pause else Res.drawable.ic_play_arrow
-                    ),
-                    if (c.playing) "Pause" else "Play",
-                    Modifier.size(35.dp),
-                    tint = TextPrimary,
-                )
-            }
-            Control(Res.drawable.ic_skip_next, "Next track", onClick = c::next)
-        }
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Control(
-                if (c.volume == 0) Res.drawable.ic_volume_off else Res.drawable.ic_volume_up,
-                "Mute or unmute",
-            ) {
-                c.changeVolume(if (c.volume == 0) 80 else 0)
-            }
-            Slider(
-                c.volume.toFloat(),
-                { c.changeVolume(it.toInt()) },
-                valueRange = 0f..100f,
-                modifier = Modifier.weight(1f).height(36.dp),
-                thumb = { Box(Modifier.size(14.dp).background(TextPrimary, CircleShape)) },
-                track = {
-                    val accent = LocalPalette.current.accent
-                    Canvas(Modifier.fillMaxWidth().height(4.dp)) {
-                        val y = size.height / 2
-                        drawLine(
-                            Muted.copy(alpha = .32f),
-                            Offset(0f, y),
-                            Offset(size.width, y),
-                            size.height,
-                            StrokeCap.Round,
-                        )
-                        drawLine(
-                            accent,
-                            Offset(0f, y),
-                            Offset(size.width * c.volume / 100f, y),
-                            size.height,
-                            StrokeCap.Round,
+            Box(Modifier.weight(1f)) {
+                if (c.localQuality?.format?.let { it != "original" } == true)
+                    Text("Offline copy", fontSize = 13.sp, color = Muted)
+                else
+                    (waveform?.samplingRate ?: track.samplingRate)?.let {
+                        Text(
+                            "${it/1000.0}${(waveform?.bitDepth ?: track.bitDepth)?.let{b->" / $b"}?:""}",
+                            fontSize = 13.sp,
+                            color = Muted,
                         )
                     }
-                },
-            )
+            }
         }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (sideBySide)
+                Control(
+                    Res.drawable.ic_shuffle,
+                    "Shuffle",
+                    selected = c.shuffle,
+                    iconSize = 28.dp,
+                    onClick = c::toggleShuffle,
+                )
+            Control(
+                Res.drawable.ic_skip_previous,
+                "Previous track",
+                iconSize = 34.dp,
+                hitSize = 54.dp,
+                onClick = c::previous,
+            )
+            Box(Modifier.clip(CircleShape).background(Color.White.copy(alpha = .16f))) {
+                Control(
+                    if (c.playing) Res.drawable.ic_pause else Res.drawable.ic_play_arrow,
+                    if (c.playing) "Pause" else "Play",
+                    hitSize = 60.dp,
+                    iconSize = 42.dp,
+                    onClick = c::togglePlayback,
+                )
+            }
+            Control(
+                Res.drawable.ic_skip_next,
+                "Next track",
+                iconSize = 34.dp,
+                hitSize = 54.dp,
+                onClick = c::next,
+            )
+            if (sideBySide)
+                Control(
+                    if (c.repeatMode == 2) Res.drawable.ic_repeat_one else Res.drawable.ic_repeat,
+                    "Repeat",
+                    selected = c.repeatMode != 0,
+                    iconSize = 28.dp,
+                    onClick = c::cycleRepeat,
+                )
+        }
+        if (showVolume)
+            Row(
+                Modifier.fillMaxWidth(.85f).padding(horizontal = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Control(
+                    if (c.volume == 0) Res.drawable.ic_volume_off else Res.drawable.ic_volume_up,
+                    "Mute or unmute",
+                ) {
+                    c.changeVolume(if (c.volume == 0) 80 else 0)
+                }
+                VolumeSlider(c, Modifier.weight(1f))
+            }
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun VolumeSlider(c: PlayerController, modifier: Modifier = Modifier) {
+    Slider(
+        c.volume.toFloat(),
+        { c.changeVolume(it.toInt()) },
+        valueRange = 0f..100f,
+        modifier = modifier.height(36.dp),
+        thumb = { Box(Modifier.size(14.dp).background(TextPrimary, CircleShape)) },
+        track = {
+            val accent = LocalPalette.current.accent
+            Canvas(Modifier.fillMaxWidth().height(4.dp)) {
+                val y = size.height / 2
+                drawLine(
+                    Muted.copy(alpha = .32f),
+                    Offset(0f, y),
+                    Offset(size.width, y),
+                    size.height,
+                    StrokeCap.Round,
+                )
+                drawLine(
+                    accent,
+                    Offset(0f, y),
+                    Offset(size.width * c.volume / 100f, y),
+                    size.height,
+                    StrokeCap.Round,
+                )
+            }
+        },
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun Waveform(c: PlayerController, t: Track, peaks: List<Float>) {
     val length = (t.duration * 1000L).coerceAtLeast(1)
-    var drag by remember(t.id) { mutableStateOf<Float?>(null) }
-    val progress = (drag ?: c.position.toFloat() / length).coerceIn(0f, 1f)
+    val displayPosition = rememberPlaybackPosition(c)
+    val drag = remember(t.id, c.index) { mutableStateOf<Float?>(null) }
+    val progress =
+        remember(displayPosition, drag, length) {
+            derivedStateOf {
+                (drag.value ?: (displayPosition.value / length).toFloat()).coerceIn(0f, 1f)
+            }
+        }
+    // The visible handle uses the frame clock in the draw phase. Material's
+    // invisible slider only needs a second-resolution value while playing;
+    // this avoids remeasuring the slider and timers for every display frame.
+    val sliderPosition by
+        remember(progress, drag, length) {
+            derivedStateOf {
+                drag.value ?: ((progress.value * length / 1000).toLong() * 1000f / length)
+            }
+        }
+    val elapsed by
+        remember(progress, length) {
+            derivedStateOf { duration((progress.value * length).toLong()) }
+        }
+    var remaining by c::remainingTime
+    val remainingTime by
+        remember(progress, length) {
+            derivedStateOf {
+                duration((length - progress.value * length).toLong().coerceAtLeast(0))
+            }
+        }
+    val scope = rememberCoroutineScope()
+    var finishSeek by remember(t.id, c.index) { mutableStateOf<Job?>(null) }
     val accent = LocalPalette.current.accent
+    val timeTextStyle = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
+    val timeWidth = (duration(length).length * 8 + 4).dp
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(7.dp),
     ) {
-        Text(duration((progress * length).toLong()), fontSize = 13.sp, fontWeight = FontWeight.Bold)
-        Box(Modifier.weight(1f).height(42.dp), contentAlignment = Alignment.Center) {
-            if (peaks.isNotEmpty())
-                Canvas(Modifier.fillMaxSize()) {
-                    val step = size.width / peaks.size
-                    for ((i, p) in peaks.withIndex()) {
-                        val x = i * step + step / 2
-                        val half = (p.coerceIn(0f, 1f) * size.height / 2).coerceAtLeast(1f)
-                        drawLine(
-                            if (i.toFloat() / peaks.size <= progress) accent
-                            else Muted.copy(alpha = .55f),
-                            Offset(x, size.height / 2 - half),
-                            Offset(x, size.height / 2 + half),
-                            step.coerceAtLeast(1f),
+        Text(
+            elapsed,
+            Modifier.width(timeWidth),
+            style = timeTextStyle,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            textAlign = androidx.compose.ui.text.style.TextAlign.End,
+        )
+        Slider(
+            sliderPosition,
+            {
+                finishSeek?.cancel()
+                drag.value = it
+            },
+            onValueChangeFinished = {
+                drag.value?.let { target ->
+                    val position = (target.toDouble() * length / 1000).roundToLong() * 1000
+                    val seek = c.seek(position.coerceIn(0, length))
+                    finishSeek = scope.launch {
+                        seek.join()
+                        drag.value = null
+                    }
+                }
+            },
+            modifier =
+                Modifier.weight(1f).height(48.dp).semantics {
+                    contentDescription = "Playback position"
+                },
+            thumb = {
+                // Keep Material's touch/keyboard slider geometry, but draw the thumb
+                // in the track so its x-coordinate is not rounded to a layout pixel.
+                Spacer(Modifier.size(12.dp, 48.dp))
+            },
+            track = {
+                WaveformTrack(peaks, progress, accent)
+            },
+        )
+        Text(
+            if (remaining) "-$remainingTime" else duration(length),
+            Modifier.width(timeWidth + 8.dp).clickable(role = Role.Button) {
+                remaining = !remaining
+            },
+            style = timeTextStyle,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+    }
+}
+
+@Composable
+private fun WaveformTrack(peaks: List<Float>, progress: State<Float>, accent: Color) {
+    val drawing =
+        remember(peaks, accent, progress) {
+            Modifier.drawWithCache {
+                val center = size.height / 2
+                val waveformHalfHeight = 17.5.dp.toPx()
+                val path = Path()
+                // Match the amount of detail to the actual drawing width. Average neighboring
+                // loudness samples when shrinking, without inventing detail on older servers.
+                val count = minOf(peaks.size, (size.width / 2).toInt().coerceAtLeast(2))
+                val amplitudes =
+                    if (count < 2) {
+                        floatArrayOf(1.5.dp.toPx(), 1.5.dp.toPx())
+                    } else {
+                        FloatArray(count) { i ->
+                            val start = i * peaks.size / count
+                            val end = (i + 1) * peaks.size / count
+                            val level =
+                                peaks.subList(start, end).average().toFloat().coerceIn(0f, 1f)
+                            (level * waveformHalfHeight).coerceAtLeast(1.dp.toPx())
+                        }
+                    }
+                val step = size.width / amplitudes.lastIndex
+                fun point(i: Int) = amplitudes[i.coerceIn(amplitudes.indices)]
+                // Cubic interpolation with bounded handles: rounded peaks and troughs,
+                // without overshooting the actual loudness envelope.
+                fun edge(direction: Int) {
+                    val indices =
+                        if (direction < 0) amplitudes.indices else amplitudes.indices.reversed()
+                    val stride = if (direction < 0) 1 else -1
+                    path.lineTo(indices.first * step, center + direction * point(indices.first))
+                    for (i in indices) {
+                        if (i == indices.last) break
+                        val j = i + stride
+                        val a = point(i)
+                        val b = point(j)
+                        val min = minOf(a, b)
+                        val max = maxOf(a, b)
+                        val controlA = (a + (b - point(i - stride)) / 6).coerceIn(min, max)
+                        val controlB = (b - (point(j + stride) - a) / 6).coerceIn(min, max)
+                        path.cubicTo(
+                            (i + stride / 3f) * step,
+                            center + direction * controlA,
+                            (j - stride / 3f) * step,
+                            center + direction * controlB,
+                            j * step,
+                            center + direction * b,
                         )
                     }
-                    drawLine(
-                        Muted.copy(alpha = .6f),
-                        Offset(0f, size.height / 2),
-                        Offset(size.width, size.height / 2),
-                        1f,
-                    )
                 }
-            Slider(
-                progress,
-                { drag = it },
-                onValueChangeFinished = {
-                    drag?.let { c.seek((it * length).toLong()) }
-                    drag = null
-                },
-                modifier = Modifier.fillMaxWidth().height(40.dp),
-                colors =
-                    if (peaks.isEmpty())
-                        SliderDefaults.colors(activeTrackColor = accent, thumbColor = TextPrimary)
-                    else
-                        SliderDefaults.colors(
-                            activeTrackColor = Color.Transparent,
-                            inactiveTrackColor = Color.Transparent,
-                            thumbColor = Color.Transparent,
-                            activeTickColor = Color.Transparent,
-                            inactiveTickColor = Color.Transparent,
-                        ),
-            )
+                path.moveTo(0f, center - point(0))
+                edge(-1)
+                edge(1)
+                path.close()
+                onDrawBehind {
+                    val x = size.width * progress.value
+                    drawLine(
+                        Muted.copy(alpha = .42f),
+                        Offset(0f, center),
+                        Offset(size.width, center),
+                        1.dp.toPx(),
+                    )
+                    drawPath(path, TextPrimary.copy(alpha = .40f))
+                    clipRect(right = x) {
+                        drawPath(path, accent)
+                    }
+                    drawLine(
+                        TextPrimary,
+                        Offset(x, center - 18.dp.toPx()),
+                        Offset(x, center + 18.dp.toPx()),
+                        strokeWidth = 2.dp.toPx(),
+                        cap = StrokeCap.Round,
+                    )
+                    drawCircle(TextPrimary, radius = 5.dp.toPx(), center = Offset(x, center))
+                }
+            }
         }
-        Text(duration(length), fontSize = 13.sp, fontWeight = FontWeight.Bold)
-    }
+    Spacer(Modifier.fillMaxWidth().height(48.dp).then(drawing))
 }
 
 @Composable
@@ -1370,27 +2371,66 @@ private fun PlayerFooter(
     collapse: () -> Unit,
     queue: () -> Unit,
     more: () -> Unit,
+    sideBySide: Boolean = false,
 ) {
-    Row(
-        Modifier.fillMaxWidth().height(54.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Control(Res.drawable.ic_more_horiz, "More", onClick = more)
-        Control(Res.drawable.ic_queue_music, "Queue", onClick = queue)
-        Control(
-            Res.drawable.ic_shuffle,
-            "Shuffle",
-            selected = c.shuffle,
-            onClick = c::toggleShuffle,
-        )
-        Control(Res.drawable.ic_keyboard_arrow_down, "Collapse now playing", onClick = collapse)
-        Control(
-            if (c.repeatMode == 2) Res.drawable.ic_repeat_one else Res.drawable.ic_repeat,
-            "Repeat",
-            selected = c.repeatMode != 0,
-            onClick = c::cycleRepeat,
-        )
-        Control(Res.drawable.ic_cast, "Casting unavailable", enabled = false) {}
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val hit = minOf(maxWidth / 7, 44.dp)
+        Row(
+            Modifier.fillMaxWidth().height(54.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(Modifier.weight(1f), horizontalArrangement = Arrangement.Start) {
+                Control(
+                    Res.drawable.ic_more_horiz,
+                    "More",
+                    hitSize = hit,
+                    iconSize = 28.dp,
+                    onClick = more,
+                )
+                Control(
+                    Res.drawable.ic_queue_music,
+                    "Queue",
+                    hitSize = hit,
+                    iconSize = 28.dp,
+                    onClick = queue,
+                )
+                if (!sideBySide)
+                    Control(
+                        Res.drawable.ic_shuffle,
+                        "Shuffle",
+                        selected = c.shuffle,
+                        hitSize = hit,
+                        iconSize = 28.dp,
+                        onClick = c::toggleShuffle,
+                    )
+            }
+            Control(
+                Res.drawable.ic_keyboard_arrow_down,
+                "Collapse now playing",
+                hitSize = hit,
+                iconSize = 32.dp,
+                onClick = collapse,
+            )
+            Row(Modifier.weight(1f), horizontalArrangement = Arrangement.End) {
+                if (!sideBySide)
+                    Control(
+                        if (c.repeatMode == 2) Res.drawable.ic_repeat_one
+                        else Res.drawable.ic_repeat,
+                        "Repeat",
+                        selected = c.repeatMode != 0,
+                        hitSize = hit,
+                        iconSize = 28.dp,
+                        onClick = c::cycleRepeat,
+                    )
+                Control(
+                    Res.drawable.ic_cast,
+                    "Casting unavailable",
+                    enabled = false,
+                    hitSize = hit,
+                    iconSize = 28.dp,
+                ) {}
+            }
+        }
     }
 }

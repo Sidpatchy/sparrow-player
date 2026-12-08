@@ -1,0 +1,59 @@
+// Store complete local responses under synthetic keys. Never persist authenticated request URLs.
+globalThis.sparrowOffline = (() => {
+  const pending = new Map();
+  const locks = new Map();
+  const storage = () => caches.open("sparrow-media-v1");
+  const path = key => new URL("./_audio/" + encodeURIComponent(key), document.baseURI).href;
+  const catalogPath = key => new URL("./_catalog/" + encodeURIComponent(key), document.baseURI).href;
+  return {
+    async catalog(key) {
+      if (!globalThis.caches) return null;
+      const entry = await (await storage()).match(catalogPath(key));
+      return entry ? entry.text() : null;
+    },
+    async saveCatalog(key, value) {
+      await (await storage()).put(catalogPath(key), new Response(value));
+    },
+    lockCatalog(key) {
+      if (!navigator.locks) return Promise.resolve();
+      return new Promise((acquired, reject) => {
+        navigator.locks.request("sparrow-catalog:" + key, () =>
+          new Promise(release => { locks.set(key, release); acquired(); })
+        ).catch(reject);
+      });
+    },
+    unlockCatalog(key) { locks.get(key)?.(); locks.delete(key); },
+    async save(key, url, bearer) {
+      const controller = new AbortController();
+      pending.set(key, controller);
+      try {
+        const response = await fetch(url, {
+          headers: bearer ? {Authorization: `Bearer ${bearer}`} : {},
+          signal: controller.signal, cache: "no-store"
+        });
+        const type = response.headers.get("content-type") || "";
+        if (!response.ok || !/^(audio\/|application\/(ogg|octet-stream))/.test(type))
+          throw new Error("Download failed");
+        const blob = await response.blob();
+        const length = Number(response.headers.get("content-length"));
+        if (!blob.size || (length && length !== blob.size)) throw new Error("Incomplete download");
+        const cache = await storage();
+        controller.signal.throwIfAborted();
+        await cache.put(path(key), new Response(blob, {headers: {"Content-Type": type}}));
+        return blob.size;
+      } finally { pending.delete(key); }
+    },
+    abort(key) { pending.get(key)?.abort(); },
+    async source(key) {
+      const response = await (await storage()).match(path(key));
+      return response ? URL.createObjectURL(await response.blob()) : null;
+    },
+    async remove(key) { await (await storage()).delete(path(key)); },
+    metered() {
+      const network = navigator.connection;
+      return network?.saveData === true || network?.type === "cellular" || network?.metered === true;
+    }
+  };
+})();
+if ("serviceWorker" in navigator)
+  navigator.serviceWorker.register("./offline-worker.js").catch(() => {});

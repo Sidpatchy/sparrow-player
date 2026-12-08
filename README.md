@@ -11,6 +11,9 @@ and a miniature player that expands into an artwork-colored Now Playing view.
 The view is side by side in wide windows and stacked in narrow windows. The
 icons are Google's Material Symbols Rounded vector assets (Apache 2.0; see
 `MATERIAL_SYMBOLS_LICENSE`).
+The shared Material 3 typography uses bundled Inter 4.1 fonts (SIL Open Font
+License 1.1; see `src/commonMain/composeResources/files/inter-license.txt`),
+with platform font fallback where needed.
 
 ## Linux
 
@@ -54,13 +57,31 @@ ratings, queues, repeat/shuffle, and server settings. Administrators can manage
 users and library roots and monitor scans at Settings → Server. The waveform
 and library overview are available with a server advertising `sparrowExperience`.
 
-Offline downloads and casting are not implemented yet. The Downloads tab is a
-placeholder, and casting controls indicate their unavailable state. Artists use
+The Downloads tab plays saved tracks, album editions, playlists, and precached
+queue entries offline. **Settings → Downloads & Cache** sets download format,
+bitrate, queue depth, storage budget and network preferences per device.
+The initial queue window is 30 tracks in either direction, with a 1 GiB budget
+separate from explicit downloads. Accounts need the server's download role.
+Sparrow servers advertising `sparrowDownloadTranscoding` can provide Opus or MP3;
+other servers provide original files. The production web player caches its
+application shell on HTTPS or localhost. Clearing site data removes web downloads.
+**Settings → Appearance** controls bottom tab labels and cover motion.
+Casting controls indicate their unavailable state. Artists use
 available representative album artwork when no artist portrait is available.
 The server currently stores genre metadata, not distinct MusicBrainz style/mood
 or release-type classifications; compilation and soundtrack views use available
-artist/genre/title metadata. Sign-in credentials are kept in memory; signing in
-again restores the queue saved by the server.
+artist/genre/title metadata. The same-origin web player stays signed in using a
+revocable 30-day HttpOnly session cookie; passwords and API keys are not saved
+in browser storage. Linux desktop sign-ins use the system Secret Service through
+`secret-tool` when available; other browser connections keep credentials in
+memory. Disconnect signs out and clears the active local session.
+
+The player checkpoints its browsing location, back stack, search, scroll
+positions, queue, player layout, playback position and preferences per
+server/listener. Desktop also restores window geometry. Closing the player
+keeps this checkpoint; browser autoplay policies may require pressing Play
+again after a reload. If a credential is unavailable or expired, signing into
+the same account restores its saved context.
 
 ## Verification
 

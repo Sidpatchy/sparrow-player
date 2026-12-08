@@ -1,0 +1,106 @@
+package com.sidpatchy.sparrow.player
+
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.PosixFilePermissions
+import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+internal class DesktopPlayerStorage(
+    private val directory: Path =
+        Path.of(
+            System.getenv("XDG_STATE_HOME")?.takeIf { it.isNotBlank() }
+                ?: "${System.getProperty("user.home")}/.local/state",
+            "sparrow-player",
+        )
+) : PlayerStorage {
+    private fun file(key: String): Path {
+        val name = MessageDigest.getInstance("SHA-256").digest(key.toByteArray()).toHexString()
+        return directory.resolve("$name.json")
+    }
+
+    override fun read(key: String): String? =
+        file(key).takeIf { Files.isRegularFile(it) }?.let { Files.readString(it) }
+
+    override fun write(key: String, value: String) {
+        Files.createDirectories(
+            directory,
+            PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")),
+        )
+        val temp =
+            Files.createTempFile(
+                directory,
+                "state-",
+                ".tmp",
+                PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")),
+            )
+        try {
+            Files.writeString(temp, value)
+            Files.move(
+                temp,
+                file(key),
+                StandardCopyOption.ATOMIC_MOVE,
+                StandardCopyOption.REPLACE_EXISTING,
+            )
+        } finally {
+            Files.deleteIfExists(temp)
+        }
+    }
+
+    override fun remove(key: String) {
+        Files.deleteIfExists(file(key))
+    }
+
+    private fun attributes(connection: SavedConnection) =
+        listOf(
+            "application",
+            "sparrow-player",
+            "server",
+            connection.server,
+            "username",
+            connection.username,
+            "kind",
+            connection.credentialKind,
+        )
+
+    private suspend fun keyring(
+        command: List<String>,
+        connection: SavedConnection,
+        secret: String? = null,
+    ): String? =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val process =
+                    ProcessBuilder(listOf("secret-tool") + command + attributes(connection))
+                        .redirectError(ProcessBuilder.Redirect.DISCARD)
+                        .start()
+                try {
+                    process.outputStream.bufferedWriter().use { writer ->
+                        if (secret != null) writer.write(secret)
+                    }
+                    if (!process.waitFor(10, TimeUnit.SECONDS) || process.exitValue() != 0) null
+                    else
+                        process.inputStream.bufferedReader().use {
+                            it.readText().trimEnd('\r', '\n')
+                        }
+                } finally {
+                    if (process.isAlive) process.destroyForcibly()
+                }
+            }
+                .getOrNull()
+        }
+
+    override suspend fun readCredential(connection: SavedConnection): String? =
+        keyring(listOf("lookup"), connection)?.takeIf { it.isNotEmpty() }
+
+    override suspend fun saveCredential(connection: SavedConnection, secret: String) {
+        keyring(listOf("store", "--label=Sparrow sign-in"), connection, secret)
+    }
+
+    override suspend fun clearCredential(connection: SavedConnection) {
+        keyring(listOf("clear"), connection)
+    }
+}

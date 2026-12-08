@@ -4,6 +4,7 @@ import com.sidpatchy.sparrow.opensubsonic.*
 import kotlinx.browser.document
 import kotlinx.coroutines.await
 import org.w3c.dom.HTMLAudioElement
+import org.w3c.dom.url.URL
 
 class BrowserAudioEngine : AudioEngine {
     private val audio =
@@ -11,6 +12,7 @@ class BrowserAudioEngine : AudioEngine {
     private var source: Pair<OpenSubsonicClient, Track>? = null
     private var transcoded = false
     private var offset = 0L
+    private var localUrl: String? = null
 
     private suspend fun open(
         client: OpenSubsonicClient,
@@ -25,7 +27,23 @@ class BrowserAudioEngine : AudioEngine {
         audio.play().await()
     }
 
-    override suspend fun load(client: OpenSubsonicClient, track: Track, positionMs: Long) {
+    override suspend fun load(
+        client: OpenSubsonicClient,
+        track: Track,
+        positionMs: Long,
+        localSource: String?,
+    ) {
+        close()
+        if (localSource != null) {
+            localUrl = localSource
+            offset = 0
+            transcoded = false
+            audio.src = localSource
+            audio.load()
+            audio.currentTime = positionMs / 1000.0
+            audio.play().await()
+            return
+        }
         require(client.credentials !is Credentials.Bearer) {
             "Use an API key or app password for browser playback"
         }
@@ -60,7 +78,12 @@ class BrowserAudioEngine : AudioEngine {
 
     override suspend fun state(): AudioState {
         check(audio.error == null) { "Browser audio failed" }
-        return AudioState(offset + (audio.currentTime * 1000).toLong(), audio.paused, audio.ended)
+        return AudioState(
+            offset + (audio.currentTime * 1000).toLong(),
+            audio.paused,
+            audio.ended,
+            buffering = audio.seeking || audio.readyState < 3,
+        )
     }
 
     override suspend fun stop() {
@@ -72,5 +95,7 @@ class BrowserAudioEngine : AudioEngine {
         audio.removeAttribute("src")
         audio.load()
         source = null
+        localUrl?.let { URL.revokeObjectURL(it) }
+        localUrl = null
     }
 }

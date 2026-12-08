@@ -1,0 +1,256 @@
+package com.sidpatchy.sparrow.player
+
+import androidx.compose.runtime.*
+import com.sidpatchy.sparrow.extensions.SparrowClient
+import com.sidpatchy.sparrow.opensubsonic.*
+import kotlinx.coroutines.*
+import kotlinx.serialization.Serializable
+
+@Serializable
+internal data class DownloadQuality(val format: String = "opus", val kbps: Int = 128) {
+    val label
+        get() = if (format == "original") "Original" else "${format.uppercase()} · $kbps kbps"
+
+    fun estimate(track: Track): Long =
+        if (format == "original") track.size ?: (track.duration * (track.bitRate ?: 900) * 125L)
+        else track.duration * kbps * 125L
+}
+
+@Serializable
+internal data class DevicePreferences(
+    val tabLabels: Boolean = false,
+    val coverMotion: Boolean = true,
+    val quality: DownloadQuality = DownloadQuality(),
+    val ahead: Int = 30,
+    val behind: Int = 30,
+    val cacheMiB: Int = 1024,
+    val pauseTransfers: Boolean = false,
+    val unmeteredOnly: Boolean = true,
+    val backgroundSaturation: Int = DefaultBackgroundSaturation,
+)
+
+@Serializable
+internal data class DownloadSet(
+    val id: String,
+    val name: String,
+    val tracks: List<Track>,
+    val quality: DownloadQuality,
+)
+
+@Serializable
+internal data class LocalCopy(val track: Track, val quality: DownloadQuality, val bytes: Long)
+
+@Serializable internal data class LocalListen(val track: String, val started: Long)
+
+@Serializable
+internal data class SavedMedia(
+    val sets: List<DownloadSet> = emptyList(),
+    val copies: Map<String, LocalCopy> = emptyMap(),
+    val listens: List<LocalListen> = emptyList(),
+)
+
+internal expect object MediaFiles {
+    suspend fun fetch(key: String, client: OpenSubsonicClient, url: String): Long
+
+    suspend fun source(key: String): String?
+
+    suspend fun remove(key: String)
+
+    suspend fun metered(): Boolean
+}
+
+internal class OfflineMusic(private val scope: CoroutineScope) {
+    private var store: PlayerSessionStore? = null
+    private var owner: SavedConnection? = null
+    private var worker: Job? = null
+    var preferences by mutableStateOf(DevicePreferences())
+        private set
+
+    var library by mutableStateOf(SavedMedia())
+        private set
+
+    var status by mutableStateOf("")
+        private set
+
+    var retry by mutableIntStateOf(0)
+        private set
+
+    fun attach(store: PlayerSessionStore) {
+        this.store = store
+        preferences = store.preferences()
+    }
+
+    suspend fun open(identity: SavedConnection) {
+        owner = identity
+        library = store?.media(identity) ?: SavedMedia()
+        status = ""
+    }
+
+    private suspend fun update(change: (SavedMedia) -> SavedMedia) {
+        val identity = owner ?: return
+        val value =
+            withContext(NonCancellable) { store?.editMedia(identity, change) ?: change(library) }
+        if (owner == identity) library = value
+    }
+
+    fun configure(value: DevicePreferences) {
+        store?.preferences(value)
+        preferences = value
+    }
+
+    private fun editSets(change: (List<DownloadSet>) -> List<DownloadSet>) = scope.launch {
+        try {
+            update { it.copy(sets = change(it.sets)) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            status = "Could not save downloads. Check available storage and retry."
+        }
+    }
+
+    fun pin(set: DownloadSet) = editSets { sets -> sets.filterNot { it.id == set.id } + set }
+
+    fun unpin(id: String) = editSets { sets -> sets.filterNot { it.id == id } }
+
+    fun replaceDownloads(quality: DownloadQuality) = editSets { sets ->
+        sets.map { it.copy(quality = quality) }
+    }
+
+    fun retry() {
+        retry++
+    }
+
+    suspend fun listened(id: String, started: Long) {
+        val listen = LocalListen(id, started)
+        update { if (listen in it.listens) it else it.copy(listens = it.listens + listen) }
+    }
+
+    private fun key(identity: SavedConnection, id: String, quality: DownloadQuality) =
+        "${identity.server}\u001f${identity.username}\u001f$id\u001f${quality.format}:${quality.kbps}"
+
+    suspend fun source(track: Track): String? {
+        val identity = owner ?: return null
+        val copy = library.copies[track.id] ?: return null
+        return MediaFiles.source(key(identity, track.id, copy.quality)).also {
+            if (it == null && owner == identity) update { it.copy(copies = it.copies - track.id) }
+        }
+    }
+
+    /** Snapshot the queue by occurrence, then deduplicate files by track ID. */
+    private fun window(queue: List<Track>, index: Int): List<Track> = buildList {
+        queue.getOrNull(index)?.let(::add)
+        for (distance in 1..maxOf(preferences.ahead, preferences.behind)) {
+            if (distance <= preferences.ahead) queue.getOrNull(index + distance)?.let(::add)
+            if (distance <= preferences.behind) queue.getOrNull(index - distance)?.let(::add)
+        }
+    }
+        .distinctBy { it.id }
+
+    suspend fun reconcile(
+        client: OpenSubsonicClient,
+        queue: List<Track>,
+        index: Int,
+        encoded: Boolean,
+        allowed: Boolean,
+        offline: Boolean,
+    ) {
+        val identity = owner ?: return
+        worker = currentCoroutineContext()[Job]
+        try {
+            if (!offline)
+                for (listen in library.listens) {
+                    client.scrobble(listen.track, listen.started)
+                    update { it.copy(listens = it.listens - listen) }
+                }
+            if (!offline && !allowed) {
+                status = "Download permission required"
+                return
+            }
+            val prefs = preferences
+            val wanted = linkedMapOf<String, Pair<Track, DownloadQuality>>()
+            val pinned = library.sets.flatMap { set -> set.tracks.map { it to set.quality } }
+            for ((track, quality) in pinned) wanted[track.id] = track to quality
+            var left = prefs.cacheMiB * 1024L * 1024
+            val nearby = if (prefs.cacheMiB == 0) emptyList() else window(queue, index)
+            for (track in nearby) {
+                if (track.id in wanted) continue
+                val quality =
+                    library.copies[track.id]?.quality
+                        ?: if (encoded) prefs.quality else DownloadQuality("original")
+                val bytes =
+                    library.copies[track.id]?.takeIf { it.quality == quality }?.bytes
+                        ?: quality.estimate(track)
+                if (bytes <= left) {
+                    wanted[track.id] = track to quality
+                    left -= bytes
+                }
+            }
+            for ((id, copy) in library.copies) if (id !in wanted) {
+                // While disconnected there is no way to refill the window when skipping back.
+                if (offline && prefs.cacheMiB > 0 && queue.any { it.id == id }) continue
+                update { latest ->
+                    if (
+                        latest.copies[id] != copy ||
+                            latest.sets.any { set -> set.tracks.any { it.id == id } }
+                    )
+                        latest
+                    else latest.copy(copies = latest.copies - id)
+                }
+                if (id !in library.copies) MediaFiles.remove(key(identity, id, copy.quality))
+            }
+            if (offline) {
+                status = "Offline"
+                return
+            }
+            if (prefs.pauseTransfers) {
+                status = "Transfers paused"
+                return
+            }
+            val pinnedIds = pinned.mapTo(mutableSetOf()) { it.first.id }
+            var cacheBytes =
+                library.copies.filterKeys { it !in pinnedIds }.values.sumOf { it.bytes }
+            for ((id, pair) in wanted) {
+                val (track, quality) = pair
+                val old = library.copies[id]
+                if (old?.quality == quality) continue
+                if (prefs.unmeteredOnly && MediaFiles.metered()) {
+                    status = "Waiting for an unmetered connection"
+                    return
+                }
+                status = "Downloading ${track.title}"
+                val url =
+                    if (quality.format == "original") client.downloadUrl(id)
+                    else SparrowClient(client).downloadUrl(id, quality.format, quality.kbps)
+                val fileKey = key(identity, id, quality)
+                val size = MediaFiles.fetch(fileKey, client, url)
+                if (
+                    id !in pinnedIds &&
+                        cacheBytes - (old?.bytes ?: 0) + size > prefs.cacheMiB * 1024L * 1024
+                ) {
+                    MediaFiles.remove(fileKey)
+                    continue
+                }
+                update { it.copy(copies = it.copies + (id to LocalCopy(track, quality, size))) }
+                if (old != null) MediaFiles.remove(key(identity, id, old.quality))
+                if (id !in pinnedIds) cacheBytes += size - (old?.bytes ?: 0)
+            }
+            status = "Up to date"
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            status = "Transfer interrupted. Retry when connected or check available storage."
+        }
+    }
+
+    suspend fun close(clear: Boolean) {
+        worker?.cancelAndJoin()
+        val identity = owner
+        if (clear && identity != null) {
+            for ((id, copy) in library.copies) MediaFiles.remove(key(identity, id, copy.quality))
+            update { SavedMedia() }
+        }
+        owner = null
+        library = SavedMedia()
+        status = ""
+    }
+}

@@ -1,19 +1,62 @@
+import java.security.MessageDigest
+
 plugins {
     kotlin("multiplatform") version "2.4.20"
+    kotlin("plugin.serialization") version "2.4.20"
     id("org.jetbrains.compose") version "1.12.1"
     id("org.jetbrains.kotlin.plugin.compose") version "2.4.20"
 }
+
+tasks
+    .matching { it.name == "wasmJsBrowserDistribution" }
+    .configureEach {
+        doLast {
+            val root = layout.buildDirectory.dir("dist/wasmJs/productionExecutable").get().asFile
+            val worker = root.resolve("offline-worker.js")
+            val template = file("src/wasmJsMain/resources/offline-worker.js").readText()
+            val assets =
+                root
+                    .walkTopDown()
+                    .filter { it.isFile && it != worker && it.extension !in setOf("map", "txt") }
+                    .map { it.relativeTo(root).invariantSeparatorsPath }
+                    .sorted()
+                    .toList()
+            val hash = MessageDigest.getInstance("SHA-256")
+            for (asset in assets) {
+                hash.update(asset.toByteArray())
+                hash.update(root.resolve(asset).readBytes())
+            }
+            worker.writeText(
+                template
+                    .replace(
+                        "/* ASSETS */ []",
+                        assets.joinToString(prefix = "[", postfix = "]") { "\"$it\"" },
+                    )
+                    .replace(
+                        "BUILD_ID",
+                        hash.digest().joinToString("") { "%02x".format(it) }.take(20),
+                    )
+            )
+        }
+    }
+
 group = "com.sidpatchy.sparrow"
+
 version = "0.1.0-SNAPSHOT"
+
 kotlin {
     jvm("desktop")
-    wasmJs { browser(); binaries.executable() }
+    wasmJs {
+        browser()
+        binaries.executable()
+    }
     jvmToolchain(25)
     sourceSets {
         commonMain.dependencies {
             implementation("com.sidpatchy.sparrow:sparrow-extensions:0.1.0-SNAPSHOT")
             implementation(compose.runtime)
             implementation(compose.foundation)
+            implementation(compose.animation)
             implementation("org.jetbrains.compose.material3:material3:1.12.0-alpha03")
             implementation(compose.components.resources)
             implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
@@ -29,6 +72,7 @@ kotlin {
         wasmJsMain.dependencies { implementation("org.jetbrains.kotlinx:kotlinx-browser:0.6.1") }
     }
 }
+
 compose.desktop {
     application {
         mainClass = "com.sidpatchy.sparrow.player.MainKt"

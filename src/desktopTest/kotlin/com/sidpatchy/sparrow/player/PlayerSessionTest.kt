@@ -1,0 +1,107 @@
+package com.sidpatchy.sparrow.player
+
+import com.sidpatchy.sparrow.opensubsonic.Track
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNotEquals
+import kotlin.test.assertNull
+import kotlinx.coroutines.runBlocking
+
+class PlayerSessionTest {
+    private class MemoryStorage : PlayerStorage {
+        val values = mutableMapOf<String, String>()
+
+        override fun read(key: String) = values[key]
+
+        override fun write(key: String, value: String) {
+            values[key] = value
+        }
+
+        override fun remove(key: String) {
+            values.remove(key)
+        }
+    }
+
+    @Test
+    fun savingASecondSetKeepsOtherSetsAndSharingTheAudioKeepsPlaylistOrder() = runBlocking {
+        val storage = MemoryStorage()
+        val store = PlayerSessionStore(storage)
+        val listener = SavedConnection("https://music.example", "alice")
+        val first =
+            OfflineMusic(this).apply {
+                attach(store)
+                open(listener)
+            }
+        val other =
+            OfflineMusic(this).apply {
+                attach(PlayerSessionStore(storage))
+                open(listener)
+            }
+        val song = Track("song", "Song", duration = 180)
+        val quality = DownloadQuality()
+        val playlist = DownloadSet("playlist:1", "Twice", listOf(song, song), quality)
+        val album = DownloadSet("album:1", "Edition", listOf(song), quality)
+        first.pin(playlist).join()
+        other.pin(album).join()
+        assertEquals(listOf(playlist, album), store.media(listener).sets)
+        first.unpin(playlist.id).join()
+        assertEquals(listOf(album), store.media(listener).sets)
+        assertEquals(SavedMedia(), store.media(listener.copy(username = "bob")))
+        assertEquals(2_880_000L, quality.estimate(song))
+    }
+
+    @Test
+    fun restoresOrderedDuplicatesAndExactNavigationForTheSameListener() = runBlocking {
+        val storage = MemoryStorage()
+        val alice = SavedConnection("https://music.example", "alice", "password")
+        val bob = alice.copy(username = "bob")
+        val first = Track("one", "First", duration = 300)
+        val second = Track("two", "Second", duration = 240)
+        val queue = listOf(first, second, first)
+        val nav =
+            SavedNavigation(
+                tab = "Search",
+                screen = ScreenBookmark("Album", albumId = "edition-2"),
+                history = listOf(ScreenBookmark("Search", returnToPlayer = true)),
+                search = "First",
+                expanded = true,
+                queueTab = 0,
+                scrolls = mapOf("Search:Album:edition-2:main" to SavedScroll(12, 19)),
+            )
+        val playback =
+            SavedPlayback(
+                index = 2,
+                position = 123456,
+                volume = 37,
+                repeat = 2,
+                sleepDeadline = 1_800_000_000_000,
+            )
+        val store = PlayerSessionStore(storage)
+        store.rememberConnection(alice)
+        store.saveNavigation(alice, nav)
+        store.savePlayback(alice, queue, playback)
+        store.saveNavigation(bob, SavedNavigation(tab = "Library"))
+
+        val reopened = PlayerSessionStore(storage)
+        assertEquals(alice, reopened.connection())
+        assertEquals(nav, reopened.navigation(alice))
+        assertEquals(queue, reopened.queue(alice)?.tracks)
+        val restored = reopened.playback(alice)!!
+        assertEquals(reopened.queue(alice)?.signature, restored.queueSignature)
+        assertEquals(playback, restored.copy(queueSignature = 0))
+        assertNull(reopened.playback(bob))
+        reopened.savePlayback(
+            alice,
+            listOf(second),
+            playback.copy(index = 0, sleepDeadline = 0, sleepBoundary = "track"),
+        )
+        assertNotEquals(restored.queueSignature, reopened.playback(alice)?.queueSignature)
+        assertEquals("track", reopened.playback(alice)?.sleepBoundary)
+        reopened.forget(alice)
+        assertNull(reopened.connection())
+        assertNull(reopened.navigation(alice))
+        assertNull(reopened.queue(alice))
+        assertNull(reopened.playback(alice))
+        assertEquals("Library", reopened.navigation(bob)?.tab)
+    }
+}

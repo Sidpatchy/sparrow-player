@@ -11,6 +11,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sidpatchy.sparrow.opensubsonic.User
+import com.sidpatchy.sparrow.sparrow_player.generated.resources.*
 
 @Composable
 internal fun Management(controller: PlayerController) {
@@ -18,97 +19,216 @@ internal fun Management(controller: PlayerController) {
         remember(controller.librarySettings) {
             mutableStateOf(controller.librarySettings?.roots?.joinToString("\n").orEmpty())
         }
+    var editRoots by remember { mutableStateOf(false) }
     var newUser by remember { mutableStateOf(false) }
     var deactivate by remember { mutableStateOf<User?>(null) }
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Text("Library", style = MaterialTheme.typography.titleLarge)
-        controller.librarySettings?.let { settings ->
-            Text(
-                if (settings.operatorManaged) "Library roots are managed by the server environment."
-                else "Enter absolute paths on the server, one directory per line.",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            OutlinedTextField(
-                rootText,
-                { rootText = it },
-                modifier = Modifier.fillMaxWidth(),
-                enabled = !settings.operatorManaged && !controller.busy,
-                label = { Text("Music roots") },
-                minLines = 3,
-            )
-            if (!settings.operatorManaged)
-                Button(
-                    { controller.saveRoots(rootText.lines().filter { it.isNotBlank() }) },
-                    enabled = !controller.busy,
-                ) {
-                    Text("Save library roots")
-                }
-            Text(
-                "Removing a root does not remove imported albums or listening history.",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 12.sp,
-            )
-        }
+    DisposableEffect(editRoots, newUser, deactivate) {
+        controller.dialogOpen = editRoots || newUser || deactivate != null
+        onDispose { controller.dialogOpen = false }
+    }
+    SettingsPage(controller) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Button(
-                controller::scan,
-                enabled = controller.scanStatus?.scanning != true && !controller.busy,
-            ) {
-                Text("Scan library")
+            SettingsIcon(Res.drawable.ic_settings)
+            Column(Modifier.weight(1f)) {
+                Text("Your server", fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
+                Text(controller.client?.baseUrl.orEmpty(), color = Muted, fontSize = 13.sp)
             }
-            OutlinedButton(controller::refreshServer, enabled = !controller.busy) {
-                Text("Refresh")
+            TextButton(controller::refreshServer, enabled = !controller.busy) { Text("Refresh") }
+        }
+        SettingsGroup("LIBRARY") {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                val status = controller.scanStatus
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    SettingsIcon(Res.drawable.ic_library_music)
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            status?.let { "${it.count} tracks" } ?: "Library scan",
+                            fontSize = 21.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            when {
+                                status?.scanning == true -> "Scanning music library"
+                                status?.error != null -> "Last scan failed"
+                                status != null -> "Ready to scan"
+                                else -> "Scan status unavailable"
+                            },
+                            color = Muted,
+                            fontSize = 13.sp,
+                        )
+                    }
+                }
+                if (status?.scanning == true) LinearProgressIndicator(Modifier.fillMaxWidth())
+                status?.error?.let {
+                    Text(it, color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
+                }
+                FlatButton(
+                    "Scan library",
+                    controller::scan,
+                    Modifier.fillMaxWidth(),
+                    enabled = status?.scanning != true && !controller.busy,
+                    primary = true,
+                )
             }
-            controller.scanStatus?.let {
-                Text(
-                    if (it.scanning) "Scanning… ${it.count} tracks" else "${it.count} tracks",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+            controller.librarySettings?.let { settings ->
+                SettingsDivider()
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "Music folders",
+                            Modifier.weight(1f),
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        if (!settings.operatorManaged)
+                            TextButton({ editRoots = true }, enabled = !controller.busy) {
+                                Text("Edit")
+                            }
+                    }
+                    if (settings.roots.isEmpty())
+                        Text("No folders configured", color = Muted, fontSize = 14.sp)
+                    settings.roots.forEach { root ->
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Symbol(Res.drawable.ic_library_music, null, tint = Muted)
+                            Text(root, Modifier.weight(1f), fontSize = 13.sp)
+                        }
+                    }
+                    Text(
+                        if (settings.operatorManaged) "Folders are managed by the server operator."
+                        else "Folders on the server to scan for music.",
+                        color = Muted,
+                        fontSize = 13.sp,
+                    )
+                }
+            }
+        }
+        SettingsGroup("USERS · ${controller.users.size}") {
+            controller.users.forEach { user ->
+                var menuOpen by remember(user.username) { mutableStateOf(false) }
+                Row(
+                    Modifier.fillMaxWidth().padding(14.dp, 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    SettingsIcon(Res.drawable.ic_person)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(user.username, fontWeight = FontWeight.Medium, fontSize = 16.sp)
+                        Text(
+                            (if (user.adminRole) "Administrator" else "Listener") +
+                                if (user.username == controller.profile?.username) " · You" else "",
+                            color = LocalPalette.current.accent,
+                            fontSize = 12.sp,
+                        )
+                        user.email
+                            ?.takeIf { it.isNotBlank() }
+                            ?.let {
+                                Text(it, color = Muted, fontSize = 12.sp)
+                            }
+                    }
+                    Box {
+                        IconButton({ menuOpen = true }, enabled = !controller.busy) {
+                            Symbol(Res.drawable.ic_more_horiz, "Manage ${user.username}")
+                        }
+                        DropdownMenu(menuOpen, { menuOpen = false }) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        if (user.downloadRole) "Disable downloads"
+                                        else "Allow downloads"
+                                    )
+                                },
+                                onClick = {
+                                    menuOpen = false
+                                    controller.setDownloadRole(user)
+                                },
+                            )
+                            if (user.username != controller.profile?.username) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(if (user.adminRole) "Remove admin" else "Make admin")
+                                    },
+                                    onClick = {
+                                        menuOpen = false
+                                        controller.setAdmin(user)
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = {
+                                        Text("Deactivate", color = MaterialTheme.colorScheme.error)
+                                    },
+                                    onClick = {
+                                        menuOpen = false
+                                        deactivate = user
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+                SettingsDivider()
+            }
+            Row(Modifier.padding(12.dp)) {
+                FlatButton(
+                    "Add user",
+                    { newUser = true },
+                    Modifier.fillMaxWidth(),
+                    enabled = !controller.busy,
                 )
             }
         }
-        controller.scanStatus?.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        HorizontalDivider(Modifier.padding(vertical = 8.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                "Users",
-                style = MaterialTheme.typography.titleLarge,
-                modifier = Modifier.weight(1f),
-            )
-            Button({ newUser = true }, enabled = !controller.busy) { Text("Add user") }
+    }
+    if (editRoots) {
+        val settings = controller.librarySettings
+        val cancel = {
+            rootText = settings?.roots?.joinToString("\n").orEmpty()
+            editRoots = false
         }
-        controller.users.forEach { user ->
-            Row(
-                Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text(user.username, fontWeight = FontWeight.Bold)
+        AlertDialog(
+            onDismissRequest = cancel,
+            title = { Text("Music folders") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(
-                        user.email ?: "",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        "Enter absolute paths on the server, one directory per line.",
+                        color = Muted,
+                    )
+                    OutlinedTextField(
+                        rootText,
+                        { rootText = it },
+                        label = { Text("Music roots") },
+                        modifier = Modifier.fillMaxWidth(),
+                        minLines = 3,
+                        maxLines = 6,
+                    )
+                    Text(
+                        "Removing a folder does not remove imported albums or listening history.",
+                        color = Muted,
                         fontSize = 12.sp,
                     )
                 }
-                Text(
-                    if (user.adminRole) "Admin" else "Listener",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (user.username != controller.profile?.username) {
-                    TextButton({ controller.setAdmin(user) }, enabled = !controller.busy) {
-                        Text(if (user.adminRole) "Remove admin" else "Make admin")
-                    }
-                    TextButton({ deactivate = user }, enabled = !controller.busy) {
-                        Text("Deactivate")
-                    }
+            },
+            confirmButton = {
+                TextButton(
+                    {
+                        controller.saveRoots(rootText.lines().filter { it.isNotBlank() })
+                        editRoots = false
+                    },
+                    enabled = !controller.busy && settings?.operatorManaged == false,
+                ) {
+                    Text("Save")
                 }
-            }
-        }
+            },
+            dismissButton = { TextButton(cancel) { Text("Cancel") } },
+        )
     }
     if (newUser) {
         var name by remember { mutableStateOf("") }

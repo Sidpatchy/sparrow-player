@@ -19,6 +19,7 @@ class NativeAudioEngine : AudioEngine {
     @Volatile private var session: Session? = null
     @Volatile private var gain = .8f
     private var source: Pair<OpenSubsonicClient, Track>? = null
+    private var localFile: String? = null
 
     private class Session(
         val decoder: FFmpegFrameGrabber,
@@ -33,19 +34,28 @@ class NativeAudioEngine : AudioEngine {
         lateinit var worker: Thread
     }
 
-    override suspend fun load(client: OpenSubsonicClient, track: Track, positionMs: Long) {
+    override suspend fun load(
+        client: OpenSubsonicClient,
+        track: Track,
+        positionMs: Long,
+        localSource: String?,
+    ) {
         stop()
         source = client to track
-        val url = client.streamUrl(track.id)
+        localFile = localSource
+        val url = localSource ?: client.streamUrl(track.id)
         withContext(Dispatchers.IO) {
             av_log_set_level(AV_LOG_QUIET)
             val decoder = FFmpegFrameGrabber(url)
             var line: SourceDataLine? = null
             try {
-                decoder.setOption("protocol_whitelist", "http,https,tcp,tls,crypto")
+                decoder.setOption(
+                    "protocol_whitelist",
+                    if (localSource == null) "http,https,tcp,tls,crypto" else "file",
+                )
                 decoder.setOption("tls_verify", "1")
                 decoder.setOption("rw_timeout", "10000000")
-                if (client.credentials is Credentials.Bearer)
+                if (localSource == null && client.credentials is Credentials.Bearer)
                     decoder.setOption(
                         "headers",
                         "Authorization: Bearer ${(client.credentials as Credentials.Bearer).token}\r\n",
@@ -160,7 +170,7 @@ class NativeAudioEngine : AudioEngine {
     override suspend fun seek(positionMs: Long) {
         val (client, track) = source ?: return
         val wasPaused = session?.paused == true
-        load(client, track, positionMs)
+        load(client, track, positionMs, localFile)
         if (wasPaused) pause(true)
     }
 
@@ -175,6 +185,7 @@ class NativeAudioEngine : AudioEngine {
             playing.offset + playing.line.microsecondPosition / 1000,
             playing.paused,
             playing.ended,
+            buffering = !playing.paused && !playing.ended && !playing.line.isActive,
         )
     }
 

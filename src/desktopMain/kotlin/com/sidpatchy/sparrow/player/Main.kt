@@ -1,21 +1,68 @@
 package com.sidpatchy.sparrow.player
 
 import androidx.compose.runtime.*
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.*
 import com.sidpatchy.sparrow.opensubsonic.*
 import java.awt.Desktop
+import java.awt.KeyEventDispatcher
+import java.awt.KeyboardFocusManager
+import java.awt.event.KeyEvent
 import java.net.URI
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.collectLatest
+
+@Composable internal actual fun BrowserLoginEnterHandler(enabled: Boolean, submit: () -> Unit) {}
+
+@Composable internal actual fun BrowserPlaybackShortcut(controller: PlayerController) {}
+
+internal actual fun reducedMotion() =
+    java.awt.Toolkit.getDefaultToolkit().getDesktopProperty("gnome.Gtk/EnableAnimations") == false
 
 fun main() = application {
     val scope = rememberCoroutineScope()
+    val store = remember { PlayerSessionStore(DesktopPlayerStorage()) }
+    val savedWindow = remember { store.window() ?: SavedWindow() }
     val controller = remember {
         PlayerController(scope, desktopHttpClient(), NativeAudioEngine()) { url ->
-            Desktop.getDesktop().browse(URI(url))
-        }
+                Desktop.getDesktop().browse(URI(url))
+            }
+            .apply { attachPersistence(store) }
     }
-    val state = rememberWindowState(width = 1040.dp, height = 680.dp)
+    LaunchedEffect(controller) { controller.restoreLastSession() }
+    val state =
+        rememberWindowState(
+            placement =
+                runCatching { WindowPlacement.valueOf(savedWindow.placement) }
+                    .getOrDefault(WindowPlacement.Floating),
+            position =
+                if (savedWindow.x != null && savedWindow.y != null)
+                    WindowPosition.Absolute(savedWindow.x.dp, savedWindow.y.dp)
+                else WindowPosition.PlatformDefault,
+            size =
+                DpSize(
+                    savedWindow.width.coerceAtLeast(280f).dp,
+                    savedWindow.height.coerceAtLeast(100f).dp,
+                ),
+        )
+    fun geometry(): SavedWindow {
+        val position = state.position as? WindowPosition.Absolute
+        return SavedWindow(
+            state.size.width.value,
+            state.size.height.value,
+            position?.x?.value,
+            position?.y?.value,
+            state.placement.name,
+        )
+    }
+    LaunchedEffect(state) {
+        snapshotFlow { geometry() }
+            .collectLatest {
+                delay(150)
+                store.saveWindow(it)
+            }
+    }
     var closing by remember { mutableStateOf(false) }
     Window(
         onCloseRequest = {
@@ -23,6 +70,8 @@ fun main() = application {
                 closing = true
                 scope.launch {
                     try {
+                        store.saveWindow(geometry())
+                        controller.persistNow()
                         withTimeout(5000) { controller.shutdown() }
                     } finally {
                         exitApplication()
@@ -33,6 +82,22 @@ fun main() = application {
         title = "Sparrow",
         state = state,
     ) {
+        DisposableEffect(window, controller) {
+            val focus = KeyboardFocusManager.getCurrentKeyboardFocusManager()
+            val dispatcher = KeyEventDispatcher { event ->
+                if (focus.focusedWindow != window) return@KeyEventDispatcher false
+                if (event.keyCode == KeyEvent.VK_TAB) controller.keyboardNavigation = true
+                val space =
+                    event.keyCode == KeyEvent.VK_SPACE ||
+                        event.id == KeyEvent.KEY_TYPED && event.keyChar == ' '
+                if (space && controller.playbackShortcutEnabled && event.modifiersEx == 0) {
+                    if (event.id == KeyEvent.KEY_RELEASED) controller.togglePlayback()
+                    true
+                } else false
+            }
+            focus.addKeyEventDispatcher(dispatcher)
+            onDispose { focus.removeKeyEventDispatcher(dispatcher) }
+        }
         PlayerScreen(controller)
     }
 }

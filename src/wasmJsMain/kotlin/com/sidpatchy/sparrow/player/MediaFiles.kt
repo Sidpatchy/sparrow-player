@@ -1,0 +1,45 @@
+@file:OptIn(kotlin.js.ExperimentalWasmJsInterop::class)
+
+package com.sidpatchy.sparrow.player
+
+import com.sidpatchy.sparrow.opensubsonic.*
+import kotlin.js.*
+import kotlinx.coroutines.await
+
+@JsName("sparrowOffline")
+private external object BrowserFiles {
+    fun save(key: String, url: String, bearer: String): Promise<JsNumber>
+
+    fun abort(key: String)
+
+    fun source(key: String): Promise<JsString?>
+
+    fun remove(key: String): Promise<JsAny?>
+
+    fun metered(): Boolean
+}
+
+internal actual object MediaFiles {
+    actual suspend fun fetch(key: String, client: OpenSubsonicClient, url: String): Long {
+        try {
+            return BrowserFiles.save(
+                    key,
+                    url,
+                    (client.credentials as? Credentials.Bearer)?.token.orEmpty(),
+                )
+                .await()
+                .toDouble()
+                .toLong()
+        } finally {
+            BrowserFiles.abort(key)
+        }
+    }
+
+    actual suspend fun source(key: String): String? = BrowserFiles.source(key).await()?.toString()
+
+    actual suspend fun remove(key: String) {
+        BrowserFiles.remove(key).await()
+    }
+
+    actual suspend fun metered() = BrowserFiles.metered()
+}

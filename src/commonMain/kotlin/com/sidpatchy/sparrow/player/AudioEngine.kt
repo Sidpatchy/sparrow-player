@@ -4,7 +4,12 @@ import com.sidpatchy.sparrow.opensubsonic.OpenSubsonicClient
 import com.sidpatchy.sparrow.opensubsonic.Track
 
 interface AudioEngine {
-    suspend fun load(client: OpenSubsonicClient, track: Track, positionMs: Long)
+    suspend fun load(
+        client: OpenSubsonicClient,
+        track: Track,
+        positionMs: Long,
+        localSource: String? = null,
+    )
 
     suspend fun pause(paused: Boolean)
 
@@ -23,4 +28,5 @@ data class AudioState(
     val positionMs: Long = 0,
     val paused: Boolean = true,
     val ended: Boolean = false,
+    val buffering: Boolean = false,
 )
