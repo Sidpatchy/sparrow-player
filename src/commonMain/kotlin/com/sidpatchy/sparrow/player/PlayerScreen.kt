@@ -3,9 +3,6 @@ package com.sidpatchy.sparrow.player
 import androidx.compose.animation.*
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsFocusedAsState
-import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -196,6 +193,7 @@ fun PlayerScreen(
         }
     var expanded by controller::expanded
     val sheets = remember { ContextSheetState() }
+    val statusTooltips = remember { StatusTooltipState() }
     val sheetOpen = sheets.request != null
     val playerFocus = remember { FocusRequester() }
     LaunchedEffect(connection, controller.restoring, sheetOpen) {
@@ -264,6 +262,7 @@ fun PlayerScreen(
                     LocalIndication provides DesktopIndication,
                     LocalRippleConfiguration provides null,
                     LocalContextSheetState provides sheets,
+                    LocalStatusTooltipState provides statusTooltips,
                 ) {
                     Box(
                         Modifier.fillMaxSize().focusRequester(playerFocus).focusable().pointerInput(
@@ -399,6 +398,7 @@ fun PlayerScreen(
                             }
                         }
                         ContextSheetOverlay(sheets)
+                        if (!sheetOpen) StatusTooltipOverlay(statusTooltips)
                     }
                 }
             }
@@ -1452,7 +1452,6 @@ private fun TrackList(c: PlayerController, client: OpenSubsonicClient, tracks: L
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun TrackRow(
     c: PlayerController,
@@ -1461,9 +1460,17 @@ private fun TrackRow(
     showAvailability: Boolean = false,
     onClick: () -> Unit,
 ) {
+    val time = duration(t.duration * 1000L)
+    val available = showAvailability && t.id in c.music.library.copies
+    val saved = available && c.music.library.sets.any { set -> set.tracks.any { it.id == t.id } }
+    val availability =
+        if (!available) null else if (saved) "Saved offline" else "Temporarily cached"
     Row(
         Modifier.fillMaxWidth()
             .clickable(role = Role.Button, onClick = onClick)
+            .semantics {
+                availability?.let { contentDescription = "${t.title} ${t.artist} $time $it" }
+            }
             .heightIn(min = 59.dp)
             .padding(horizontal = 15.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1486,25 +1493,19 @@ private fun TrackRow(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        if (showAvailability && t.id in c.music.library.copies) {
-            val saved = c.music.library.sets.any { set -> set.tracks.any { it.id == t.id } }
-            val label = if (saved) "Saved offline" else "Temporarily cached"
-            TooltipBox(
-                positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
-                tooltip = { PlainTooltip { Text(label) } },
-                state = rememberTooltipState(),
-            ) {
+        if (availability != null) {
+            StatusTooltip(availability) {
                 Icon(
                     painterResource(
                         if (saved) Res.drawable.ic_offline_saved else Res.drawable.ic_offline_cache
                     ),
-                    label,
+                    null,
                     Modifier.size(15.dp),
                     tint = Muted,
                 )
             }
         }
-        Text(duration(t.duration * 1000L), fontSize = 13.sp, color = Muted)
+        Text(time, fontSize = 13.sp, color = Muted)
     }
 }
 
@@ -2272,31 +2273,10 @@ private fun PlaybackControls(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
-                val interaction = remember { MutableInteractionSource() }
-                val hovered by interaction.collectIsHoveredAsState()
-                val focused by interaction.collectIsFocusedAsState()
-                val tooltip = rememberTooltipState()
-                LaunchedEffect(hovered, focused, pathOpen) {
-                    if ((hovered || focused) && !pathOpen) {
-                        delay(500)
-                        tooltip.show()
-                    } else tooltip.dismiss()
-                }
-                TooltipBox(
-                    positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
-                    tooltip = { PlainTooltip { Text(summary) } },
-                    state = tooltip,
-                    enableUserInput = false,
-                    modifier =
-                        Modifier.clickable(
-                                interactionSource = interaction,
-                                indication = null,
-                                role = Role.Button,
-                            ) {
-                                tooltip.dismiss()
-                                pathOpen = true
-                            }
-                            .semantics { contentDescription = "Playback path: $summary" },
+                StatusTooltip(
+                    summary,
+                    accessibleLabel = "Playback path: $summary",
+                    onClick = { pathOpen = true },
                 ) {
                     Row(
                         Modifier.padding(vertical = 5.dp),
