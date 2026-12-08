@@ -354,7 +354,7 @@ private fun AppearanceSettings(c: PlayerController) {
         AppearanceSection("Window") {
             AppearanceToggle(
                 "Show system title bar",
-                "Use the Linux window manager's title bar and controls.",
+                "Turn off for a completely frameless window.",
                 prefs.systemTitleBar,
             ) {
                 c.music.configure(c.music.preferences.copy(systemTitleBar = it))

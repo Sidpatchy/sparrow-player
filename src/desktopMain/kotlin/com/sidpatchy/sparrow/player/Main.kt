@@ -1,19 +1,10 @@
 package com.sidpatchy.sparrow.player
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.window.WindowDraggableArea
-import androidx.compose.material3.Text
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.*
 import com.sidpatchy.sparrow.opensubsonic.*
-import com.sidpatchy.sparrow.sparrow_player.generated.resources.*
 import java.awt.Desktop
 import java.awt.KeyEventDispatcher
 import java.awt.KeyboardFocusManager
@@ -111,51 +102,7 @@ fun main() = application {
                 focus.addKeyEventDispatcher(dispatcher)
                 onDispose { focus.removeKeyEventDispatcher(dispatcher) }
             }
-            Column(Modifier.fillMaxSize()) {
-                if (!systemTitleBar) {
-                    Row(
-                        Modifier.fillMaxWidth().height(32.dp).background(Color(0xFF1B1B1B)),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        WindowDraggableArea(Modifier.weight(1f).fillMaxHeight()) {
-                            Box(
-                                Modifier.fillMaxSize().padding(horizontal = 12.dp),
-                                contentAlignment = Alignment.CenterStart,
-                            ) {
-                                Text("Sparrow", color = TextPrimary, fontSize = 12.sp)
-                            }
-                        }
-                        Control(
-                            Res.drawable.ic_minimize,
-                            "Minimize",
-                            hitSize = 32.dp,
-                            iconSize = 16.dp,
-                        ) {
-                            state.isMinimized = true
-                        }
-                        Control(
-                            Res.drawable.ic_crop_square,
-                            if (state.placement == WindowPlacement.Maximized) "Restore window"
-                            else "Maximize",
-                            hitSize = 32.dp,
-                            iconSize = 16.dp,
-                        ) {
-                            state.placement =
-                                if (state.placement == WindowPlacement.Maximized)
-                                    WindowPlacement.Floating
-                                else WindowPlacement.Maximized
-                        }
-                        Control(
-                            Res.drawable.ic_close,
-                            "Close window",
-                            hitSize = 32.dp,
-                            iconSize = 18.dp,
-                            onClick = closeWindow,
-                        )
-                    }
-                }
-                Box(Modifier.weight(1f).fillMaxWidth()) { PlayerScreen(controller) }
-            }
+            PlayerScreen(controller)
         }
     }
 }
