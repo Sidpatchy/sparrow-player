@@ -20,6 +20,8 @@ class NativeAudioEngine : AudioEngine {
     @Volatile private var gain = .8f
     private var source: Pair<OpenSubsonicClient, Track>? = null
     private var localFile: String? = null
+    private var streamFormat = "raw"
+    private var streamBitrate = 0
 
     private class Session(
         val decoder: FFmpegFrameGrabber,
@@ -39,11 +41,16 @@ class NativeAudioEngine : AudioEngine {
         track: Track,
         positionMs: Long,
         localSource: String?,
+        format: String,
+        bitrate: Int,
     ) {
         stop()
         source = client to track
         localFile = localSource
-        val url = localSource ?: client.streamUrl(track.id)
+        streamFormat = format
+        streamBitrate = bitrate
+        val serverOffset = if (localSource == null && format != "raw") positionMs / 1000 else 0L
+        val url = localSource ?: client.streamUrl(track.id, format, serverOffset, bitrate)
         withContext(Dispatchers.IO) {
             av_log_set_level(AV_LOG_QUIET)
             val decoder = FFmpegFrameGrabber(url)
@@ -63,7 +70,7 @@ class NativeAudioEngine : AudioEngine {
                 decoder.setSampleFormat(AV_SAMPLE_FMT_S32)
                 decoder.setAudioChannels(2)
                 decoder.start()
-                var format =
+                var outputFormat =
                     AudioFormat(
                         decoder.sampleRate.toFloat(),
                         32,
@@ -72,10 +79,12 @@ class NativeAudioEngine : AudioEngine {
                         false,
                     )
                 if (
-                    !AudioSystem.isLineSupported(DataLine.Info(SourceDataLine::class.java, format))
+                    !AudioSystem.isLineSupported(
+                        DataLine.Info(SourceDataLine::class.java, outputFormat)
+                    )
                 ) {
                     decoder.setSampleFormat(AV_SAMPLE_FMT_S16)
-                    format =
+                    outputFormat =
                         AudioFormat(
                             decoder.sampleRate.toFloat(),
                             16,
@@ -84,10 +93,18 @@ class NativeAudioEngine : AudioEngine {
                             false,
                         )
                 }
-                if (positionMs > 0) decoder.setAudioTimestamp(positionMs * 1000)
-                line = AudioSystem.getSourceDataLine(format)
-                line.open(format)
-                val playing = Session(decoder, line, positionMs)
+                val seekMs = positionMs - serverOffset * 1000
+                if (seekMs > 0 && serverOffset == 0L && (localSource != null || format == "raw"))
+                    decoder.setAudioTimestamp(seekMs * 1000)
+                line = AudioSystem.getSourceDataLine(outputFormat)
+                line.open(outputFormat)
+                val playing =
+                    Session(
+                        decoder,
+                        line,
+                        if (localSource == null && format != "raw") serverOffset * 1000
+                        else positionMs,
+                    )
                 session = playing
                 playing.line.start()
                 playing.worker =
@@ -170,7 +187,7 @@ class NativeAudioEngine : AudioEngine {
     override suspend fun seek(positionMs: Long) {
         val (client, track) = source ?: return
         val wasPaused = session?.paused == true
-        load(client, track, positionMs, localFile)
+        load(client, track, positionMs, localFile, streamFormat, streamBitrate)
         if (wasPaused) pause(true)
     }
 

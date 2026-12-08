@@ -27,6 +27,10 @@ internal data class DevicePreferences(
     val pauseTransfers: Boolean = false,
     val unmeteredOnly: Boolean = true,
     val backgroundSaturation: Int = DefaultBackgroundSaturation,
+    val localPlaybackQuality: DownloadQuality = DownloadQuality("original"),
+    val remotePlaybackQuality: DownloadQuality = DownloadQuality("opus", 192),
+    val systemTitleBar: Boolean = true,
+    val syncPreferences: Boolean = true,
 )
 
 @Serializable
@@ -35,7 +39,40 @@ internal data class DownloadSet(
     val name: String,
     val tracks: List<Track>,
     val quality: DownloadQuality,
-)
+    val album: Album? = null,
+    val playlist: Playlist? = null,
+) {
+    val coverArt: String?
+        get() = album?.coverArt ?: tracks.firstOrNull()?.coverArt
+
+    fun albumDetails(entries: List<Track>): Album? {
+        if (!id.startsWith("album:")) return null
+        val first = tracks.firstOrNull()
+        return (album
+                ?: Album(
+                    id.substringAfter(':'),
+                    name,
+                    first?.artist.orEmpty(),
+                    first?.artistId,
+                    coverArt,
+                    first?.year,
+                ))
+            .copy(
+                song = entries,
+                songCount = entries.size,
+                duration = entries.sumOf { it.duration },
+            )
+    }
+
+    fun playlistDetails(entries: List<Track>): Playlist? {
+        if (!id.startsWith("playlist:")) return null
+        return (playlist ?: Playlist(id.substringAfter(':'), name)).copy(
+            entry = entries,
+            songCount = entries.size,
+            duration = entries.sumOf { it.duration },
+        )
+    }
+}
 
 @Serializable
 internal data class LocalCopy(val track: Track, val quality: DownloadQuality, val bytes: Long)
@@ -47,7 +84,45 @@ internal data class SavedMedia(
     val sets: List<DownloadSet> = emptyList(),
     val copies: Map<String, LocalCopy> = emptyMap(),
     val listens: List<LocalListen> = emptyList(),
-)
+) {
+    fun ready(set: DownloadSet) = set.tracks.filter { it.id in copies }
+
+    val downloadedTracks
+        get() = sets.flatMap(::ready).distinctBy { it.id }
+
+    val downloadedAlbums
+        get() = sets.mapNotNull { set ->
+            ready(set).takeIf { it.isNotEmpty() }?.let(set::albumDetails)
+        }
+
+    val downloadedPlaylists
+        get() = sets.mapNotNull { set ->
+            ready(set).takeIf { it.isNotEmpty() }?.let(set::playlistDetails)
+        }
+
+    val downloadedArtists
+        get() =
+            downloadedAlbums
+                .filter { it.artistId != null }
+                .groupBy { it.artistId }
+                .map { (id, albums) ->
+                    Artist(
+                        requireNotNull(id),
+                        albums.first().artist,
+                        albums.first().coverArt,
+                        albums.size,
+                        album = albums,
+                    )
+                }
+
+    val pinnedCovers
+        get() =
+            sets
+                .flatMap { set ->
+                    listOfNotNull(set.coverArt) + set.tracks.mapNotNull { it.coverArt }
+                }
+                .toSet()
+}
 
 internal expect object MediaFiles {
     suspend fun fetch(key: String, client: OpenSubsonicClient, url: String): Long
@@ -65,6 +140,8 @@ internal class OfflineMusic(private val scope: CoroutineScope) {
     private var worker: Job? = null
     var preferences by mutableStateOf(DevicePreferences())
         private set
+
+    var onPreferencesChanged: ((DevicePreferences, DevicePreferences) -> Unit)? = null
 
     var library by mutableStateOf(SavedMedia())
         private set
@@ -93,14 +170,20 @@ internal class OfflineMusic(private val scope: CoroutineScope) {
         if (owner == identity) library = value
     }
 
-    fun configure(value: DevicePreferences) {
+    fun configure(value: DevicePreferences, notify: Boolean = true) {
+        val old = preferences
         store?.preferences(value)
         preferences = value
+        if (notify && old != value) onPreferencesChanged?.invoke(old, value)
     }
 
     private fun editSets(change: (List<DownloadSet>) -> List<DownloadSet>) = scope.launch {
         try {
+            val identity = owner ?: return@launch
+            val oldCovers = library.pinnedCovers
             update { it.copy(sets = change(it.sets)) }
+            if (owner == identity)
+                for (id in oldCovers - library.pinnedCovers) store?.removeArtwork(identity, id)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -128,12 +211,23 @@ internal class OfflineMusic(private val scope: CoroutineScope) {
     private fun key(identity: SavedConnection, id: String, quality: DownloadQuality) =
         "${identity.server}\u001f${identity.username}\u001f$id\u001f${quality.format}:${quality.kbps}"
 
-    suspend fun source(track: Track): String? {
+    suspend fun source(track: Track, requested: DownloadQuality? = null): String? {
         val identity = owner ?: return null
         val copy = library.copies[track.id] ?: return null
+        if (
+            requested != null &&
+                copy.quality.format != "original" &&
+                (requested.format != copy.quality.format || copy.quality.kbps < requested.kbps)
+        )
+            return null
         return MediaFiles.source(key(identity, track.id, copy.quality)).also {
             if (it == null && owner == identity) update { it.copy(copies = it.copies - track.id) }
         }
+    }
+
+    suspend fun artwork(id: String): ByteArray? {
+        val identity = owner ?: return null
+        return store?.artwork(identity, id)
     }
 
     /** Snapshot the queue by occurrence, then deduplicate files by track ID. */
@@ -206,6 +300,17 @@ internal class OfflineMusic(private val scope: CoroutineScope) {
                 status = "Transfers paused"
                 return
             }
+            val covers = library.pinnedCovers
+            for (cover in covers) {
+                try {
+                    if (store?.artwork(identity, cover) == null)
+                        store?.saveArtwork(identity, cover, client.coverArt(cover, 320))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // Missing artwork must not prevent audio downloads.
+                }
+            }
             val pinnedIds = pinned.mapTo(mutableSetOf()) { it.first.id }
             var cacheBytes =
                 library.copies.filterKeys { it !in pinnedIds }.values.sumOf { it.bytes }
@@ -217,7 +322,8 @@ internal class OfflineMusic(private val scope: CoroutineScope) {
                     status = "Waiting for an unmetered connection"
                     return
                 }
-                status = "Downloading ${track.title}"
+                status =
+                    if (id in pinnedIds) "Downloading ${track.title}" else "Caching ${track.title}"
                 val url =
                     if (quality.format == "original") client.downloadUrl(id)
                     else SparrowClient(client).downloadUrl(id, quality.format, quality.kbps)
@@ -247,6 +353,7 @@ internal class OfflineMusic(private val scope: CoroutineScope) {
         val identity = owner
         if (clear && identity != null) {
             for ((id, copy) in library.copies) MediaFiles.remove(key(identity, id, copy.quality))
+            for (cover in library.pinnedCovers) store?.removeArtwork(identity, cover)
             update { SavedMedia() }
         }
         owner = null

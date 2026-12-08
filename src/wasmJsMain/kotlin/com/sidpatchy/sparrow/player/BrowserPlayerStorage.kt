@@ -12,6 +12,8 @@ private external object BrowserCatalog {
 
     fun saveCatalog(key: String, value: String): Promise<JsAny?>
 
+    fun removeCatalog(key: String): Promise<JsAny?>
+
     fun lockCatalog(key: String): Promise<JsAny?>
 
     fun unlockCatalog(key: String)
@@ -24,6 +26,11 @@ internal object BrowserPlayerStorage : PlayerStorage {
     override suspend fun writeCatalog(key: String, value: String) {
         BrowserCatalog.saveCatalog(key, value).await()
         window.localStorage.removeItem(key(key))
+    }
+
+    override suspend fun removeCatalog(key: String) {
+        BrowserCatalog.removeCatalog(key).await()
+        remove(key)
     }
 
     override suspend fun lockCatalog(key: String) {

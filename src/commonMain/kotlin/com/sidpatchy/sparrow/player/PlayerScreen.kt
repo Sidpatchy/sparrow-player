@@ -67,18 +67,23 @@ internal val LocalArtCache = staticCompositionLocalOf {
 }
 
 internal val LocalThemes = staticCompositionLocalOf { mutableMapOf<String, ArtworkTheme>() }
+private val LocalOfflineMusic = staticCompositionLocalOf<OfflineMusic?> { null }
+private val LocalOffline = staticCompositionLocalOf { false }
 
 internal expect fun reducedMotion(): Boolean
 
 @Composable
 internal fun artwork(client: OpenSubsonicClient, id: String?, size: Int): ImageBitmap? {
     val cache = LocalArtCache.current
-    return key(client, id, size) {
+    val music = LocalOfflineMusic.current
+    val offline = LocalOffline.current
+    return key(client, id, size, offline) {
         val bitmap by
             produceState(id?.let { cache[it to size] }) {
                 if (id != null && value == null)
                     try {
-                        val decoded = client.coverArt(id, size).decodeToImageBitmap()
+                        val bytes = if (offline) music?.artwork(id) else client.coverArt(id, size)
+                        val decoded = bytes?.decodeToImageBitmap() ?: return@produceState
                         if (cache.size >= 100) cache.remove(cache.keys.first())
                         cache[id to size] = decoded
                         value = decoded
@@ -203,7 +208,12 @@ fun PlayerScreen(
     val themes = remember(connection) { linkedMapOf<String, ArtworkTheme>() }
     val reduceMotion = reducedMotion()
     val moveCover = controller.music.preferences.coverMotion && !reduceMotion
-    CompositionLocalProvider(LocalArtCache provides cache, LocalThemes provides themes) {
+    CompositionLocalProvider(
+        LocalArtCache provides cache,
+        LocalThemes provides themes,
+        LocalOfflineMusic provides controller.music,
+        LocalOffline provides controller.offline,
+    ) {
         val theme = rememberArtworkTheme(connection, current?.coverArt)
         val detailCover = controller.selectedAlbum?.coverArt ?: controller.selectedArtist?.coverArt
         val detailTheme =
@@ -880,22 +890,38 @@ private fun Library(c: PlayerController) {
     LazyColumn(Modifier.fillMaxSize(), state = rememberSessionList(c, c.scrollKey("main"))) {
         item { Entry("Artists", o?.let { "${it.artists} artists" }, { c.navigate("Artists") }) }
         item { Entry("Albums", o?.let { "${it.albums} albums" }, { c.navigate("Albums") }) }
-        item { Entry("Compilations", null, { c.navigate("Compilations") }) }
-        item { Entry("Soundtracks", null, { c.navigate("Soundtracks") }) }
+        if (!c.offline) {
+            item { Entry("Compilations", null, { c.navigate("Compilations") }) }
+            item { Entry("Soundtracks", null, { c.navigate("Soundtracks") }) }
+        }
         item { Entry("Tracks", o?.let { "${it.tracks} tracks" }, { c.navigate("Tracks") }) }
         item {
             Entry("Playlists", o?.let { "${it.playlists} playlists" }, { c.navigate("Playlists") })
         }
-        item {
-            Entry(
-                "Artist Genres",
-                o?.let { "${it.genres} genres" },
-                { c.navigate("Artist Genres") },
-            )
-        }
-        item {
-            Entry("Album Genres", o?.let { "${it.genres} genres" }, { c.navigate("Album Genres") })
-        }
+        if (!c.offline)
+            item {
+                Entry(
+                    "Artist Genres",
+                    o?.let { "${it.genres} genres" },
+                    { c.navigate("Artist Genres") },
+                )
+            }
+        if (!c.offline)
+            item {
+                Entry(
+                    "Album Genres",
+                    o?.let { "${it.genres} genres" },
+                    { c.navigate("Album Genres") },
+                )
+            }
+        if (c.offline)
+            item {
+                Text(
+                    "Offline · Showing music downloaded to this device",
+                    Modifier.padding(15.dp),
+                    color = Muted,
+                )
+            }
     }
 }
 
@@ -999,8 +1025,9 @@ private fun Artists(c: PlayerController, client: OpenSubsonicClient) {
 @Composable
 private fun Albums(c: PlayerController, client: OpenSubsonicClient) {
     val items =
-        remember(c.albums, c.descending) {
-            val groups = c.albums.distinctBy { it.sparrowAlbumGroupId ?: it.id }
+        remember(c.albums, c.descending, c.offline) {
+            val groups =
+                if (c.offline) c.albums else c.albums.distinctBy { it.sparrowAlbumGroupId ?: it.id }
             if (c.descending) groups.reversed() else groups
         }
     Column(Modifier.fillMaxSize()) {
@@ -1061,7 +1088,8 @@ private fun AlbumTile(
 
 @Composable
 private fun ArtistDetail(c: PlayerController, client: OpenSubsonicClient, artist: Artist) {
-    val albums = c.albums.distinctBy { it.sparrowAlbumGroupId ?: it.id }
+    val albums =
+        if (c.offline) c.albums else c.albums.distinctBy { it.sparrowAlbumGroupId ?: it.id }
     LazyVerticalGrid(
         GridCells.Adaptive(120.dp),
         Modifier.fillMaxSize(),
@@ -2066,9 +2094,10 @@ private fun PlaybackControls(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(
-                c.localQuality?.takeUnless { it.format == "original" }?.format?.uppercase()
-                    ?: track.suffix?.uppercase()
-                    ?: "AUDIO",
+                (c.localQuality ?: c.streamQuality)
+                    ?.takeUnless { it.format == "original" }
+                    ?.format
+                    ?.uppercase() ?: track.suffix?.uppercase() ?: "AUDIO",
                 fontSize = 13.sp,
                 color = Muted,
                 modifier = Modifier.weight(1f),
@@ -2089,8 +2118,16 @@ private fun PlaybackControls(
                 }
             }
             Box(Modifier.weight(1f)) {
-                if (c.localQuality?.format?.let { it != "original" } == true)
-                    Text("Offline copy", fontSize = 13.sp, color = Muted)
+                if (c.localQuality != null) {
+                    val pinned =
+                        c.music.library.sets.any { set -> set.tracks.any { it.id == track.id } }
+                    Text(
+                        if (pinned) "Downloaded copy" else "Cached copy",
+                        fontSize = 13.sp,
+                        color = Muted,
+                    )
+                } else if (c.streamQuality?.format?.let { it != "original" } == true)
+                    Text("${c.streamQuality?.kbps} kbps", fontSize = 13.sp, color = Muted)
                 else
                     (waveform?.samplingRate ?: track.samplingRate)?.let {
                         Text(

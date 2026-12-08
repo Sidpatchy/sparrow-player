@@ -180,6 +180,20 @@ class PlayerController(
     internal var savedConnection by mutableStateOf<SavedConnection?>(null)
         private set
 
+    internal val localConnection: Boolean
+        get() = client?.baseUrl?.let { isLocalRoute(it, savedConnection) } == true
+
+    internal val nativeClient: Boolean
+        get() = browserOrigin == null
+
+    internal var sourceSettings by mutableStateOf<SourceSettings?>(null)
+        private set
+
+    private val preferenceSyncLock = Mutex()
+    private var preferenceSyncJob: Job? = null
+    internal var preferenceSyncStatus by mutableStateOf("")
+        private set
+
     internal var restoring by mutableStateOf(false)
         private set
 
@@ -187,6 +201,24 @@ class PlayerController(
         music.attach(store)
         sessionStore = store
         savedConnection = store.connection()
+        music.onPreferencesChanged = { old, value ->
+            val identity = activeSession
+            if (identity != null && value.syncPreferences) {
+                val changed =
+                    value.sharedValues().filter { (name, new) -> old.sharedValues()[name] != new }
+                store.savePendingPreferences(identity, store.pendingPreferences(identity) + changed)
+                if (!offline && (changed.isNotEmpty() || !old.syncPreferences)) {
+                    preferenceSyncJob?.cancel()
+                    preferenceSyncJob = scope.launch {
+                        delay(300)
+                        syncPreferences()
+                    }
+                }
+            } else if (identity != null && !value.syncPreferences) {
+                preferenceSyncJob?.cancel()
+                store.savePendingPreferences(identity, emptyMap())
+            }
+        }
         restoring = true
         scope.launch {
             snapshotFlow {
@@ -196,7 +228,12 @@ class PlayerController(
                     offline,
                     queue,
                     index,
-                    music.preferences,
+                    music.preferences.quality,
+                    music.preferences.ahead,
+                    music.preferences.behind,
+                    music.preferences.cacheMiB,
+                    music.preferences.pauseTransfers,
+                    music.preferences.unmeteredOnly,
                     music.library.sets,
                     music.retry,
                     profile?.downloadRole,
@@ -218,14 +255,18 @@ class PlayerController(
         scope.launch {
             snapshotFlow {
                 activeSession
-                    ?.takeUnless { offline || restoring }
-                    ?.let { it to navigationSnapshot() }
+                    ?.takeUnless { restoring }
+                    ?.let { Triple(it, navigationSnapshot(), offline) }
             }
                 .collectLatest { checkpoint ->
                     if (checkpoint != null) {
                         delay(120)
                         if (checkpointing && activeSession == checkpoint.first)
-                            store.saveNavigation(checkpoint.first, checkpoint.second)
+                            store.saveNavigation(
+                                checkpoint.first,
+                                checkpoint.second,
+                                checkpoint.third,
+                            )
                     }
                 }
         }
@@ -273,7 +314,7 @@ class PlayerController(
     internal fun persistNow() {
         val identity = activeSession ?: return
         val store = sessionStore ?: return
-        if (!offline && !restoring) store.saveNavigation(identity, navigationSnapshot())
+        if (!restoring) store.saveNavigation(identity, navigationSnapshot(), offline)
         val exact = if (playing) playbackClock.projectedPosition().toLong() else position
         store.savePlayback(
             identity,
@@ -382,6 +423,9 @@ class PlayerController(
     internal var localQuality by mutableStateOf<DownloadQuality?>(null)
         private set
 
+    internal var streamQuality by mutableStateOf<DownloadQuality?>(null)
+        private set
+
     private var resumePending = false
     private var dirty = false
     private var listenedMs = 0L
@@ -410,7 +454,14 @@ class PlayerController(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
-                error = safeError(failure)
+                if (
+                    !offline &&
+                        client != null &&
+                        unreachable(failure) &&
+                        music.library.copies.isNotEmpty()
+                )
+                    enterOffline()
+                else error = safeError(failure)
             } finally {
                 busy = false
                 deviceCode = null
@@ -441,11 +492,13 @@ class PlayerController(
         error = null
     }
 
+    private fun endpointClient(url: String, credentials: Credentials) =
+        OpenSubsonicClient(url, http, credentials, allowInsecureLan = true)
+
     fun login(url: String, username: String, secret: String, apiKey: Boolean) = task {
         connectForLogin(
-            OpenSubsonicClient(
+            endpointClient(
                 url,
-                http,
                 if (apiKey) Credentials.ApiKey(secret) else Credentials.Password(username, secret),
             ),
             username,
@@ -467,9 +520,8 @@ class PlayerController(
         if (supportsBrowserSession(connection)) {
             val sessionUser = SparrowClient(connection).createBrowserSession()
             connect(
-                OpenSubsonicClient(
+                endpointClient(
                     connection.baseUrl,
-                    http,
                     Credentials.CookieSession(sessionUser),
                 ),
                 sessionUser,
@@ -488,14 +540,13 @@ class PlayerController(
                 offline = true
                 music.open(saved)
                 client =
-                    OpenSubsonicClient(
+                    endpointClient(
                         saved.server,
-                        http,
                         Credentials.CookieSession(saved.username),
                     )
                 profile = User(saved.username)
-                activeTab = "Downloads"
-                page = "Downloads"
+                activeTab = "Library"
+                showPage("Library")
                 restoreLocalSession(saved, PlayQueue())
                 activeSession = saved
                 restoring = false
@@ -516,7 +567,8 @@ class PlayerController(
                         "apiKey" -> Credentials.ApiKey(secret)
                         else -> return@task
                     }
-                connect(OpenSubsonicClient(saved.server, http, credentials), saved.username)
+                val initial = endpointClient(saved.server, credentials)
+                connect(preferredRoute(initial, saved), saved.username, identityHint = saved)
             }
         } catch (e: CancellationException) {
             throw e
@@ -532,6 +584,127 @@ class PlayerController(
 
     private fun unreachable(e: Exception) =
         e is TransportUnavailable || e is HttpFailure && e.status in 502..504
+
+    private suspend fun routeIdentity(url: String): String? {
+        if (url.isBlank()) return null
+        return try {
+            withTimeout(2500) {
+                SparrowClient(endpointClient(url, Credentials.ApiKey(""))).serverIdentity().id
+            }
+        } catch (_: TimeoutCancellationException) {
+            null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private suspend fun verifiedRoute(url: String, id: String): Boolean =
+        id.isNotBlank() && routeIdentity(url) == id
+
+    private suspend fun preferredRoute(
+        connection: OpenSubsonicClient,
+        identity: SavedConnection,
+    ): OpenSubsonicClient {
+        if (!nativeClient || identity.serverId.isBlank()) return connection
+        var authFailure: Exception? = null
+        for (url in
+            listOf(identity.localRoute(), identity.remoteRoute(), identity.server).distinct()) {
+            if (verifiedRoute(url, identity.serverId)) {
+                val candidate =
+                    if (url == connection.baseUrl) connection
+                    else endpointClient(url, connection.credentials)
+                try {
+                    withTimeout(2500) { candidate.ping() }
+                    return candidate
+                } catch (_: TimeoutCancellationException) {
+                    // Try the next address.
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    authFailure = e
+                }
+            }
+        }
+        throw authFailure
+            ?: TransportUnavailable(IllegalStateException("No verified endpoint is reachable"))
+    }
+
+    internal fun configureRoutes(local: String, remote: String) = task {
+        val identity = requireNotNull(savedConnection)
+        val updated =
+            identity.copy(
+                localOverride = validEndpoint(local),
+                remoteOverride = validEndpoint(remote),
+            )
+        for (url in
+            listOf(updated.localOverride, updated.remoteOverride).filter { it.isNotBlank() }) {
+            endpointClient(url, Credentials.ApiKey(""))
+            val discovered = routeIdentity(url)
+            check(discovered == null || discovered == updated.serverId) {
+                "The endpoint belongs to a different server."
+            }
+        }
+        savedConnection = updated
+        activeSession = updated
+        sessionStore?.rememberConnection(updated)
+        refreshRoute()
+    }
+
+    internal fun setAdvertisedRoutes(local: String, remote: String) = task {
+        val conn = requireNotNull(client)
+        sourceSettings = SparrowClient(conn).setSource(validEndpoint(local), validEndpoint(remote))
+        val identity = savedConnection ?: return@task
+        val updated =
+            identity.copy(
+                localEndpoint = sourceSettings?.local.orEmpty(),
+                remoteEndpoint = sourceSettings?.remote.orEmpty(),
+            )
+        savedConnection = updated
+        activeSession = updated
+        sessionStore?.rememberConnection(updated)
+        refreshRoute()
+    }
+
+    private suspend fun refreshRoute() {
+        var identity = activeSession ?: return
+        val conn = client ?: return
+        if (offline) return
+        if ("sparrowPlayerSettings" in capabilities) {
+            val source =
+                try {
+                    withTimeout(2500) { SparrowClient(conn).sourceSettings() }
+                } catch (_: TimeoutCancellationException) {
+                    null
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+            if (
+                source != null &&
+                    source.id == identity.serverId &&
+                    activeSession == identity &&
+                    client === conn
+            ) {
+                sourceSettings = source
+                val updated =
+                    identity.copy(localEndpoint = source.local, remoteEndpoint = source.remote)
+                if (updated != identity) {
+                    savedConnection = updated
+                    activeSession = updated
+                    sessionStore?.rememberConnection(updated)
+                    identity = updated
+                }
+            }
+        }
+        if (!nativeClient) return
+        val next = preferredRoute(conn, identity)
+        if (next !== conn && client === conn && activeSession == identity) {
+            client = next
+        }
+    }
 
     internal fun reconnect() {
         if (offline) {
@@ -559,7 +732,7 @@ class PlayerController(
 
     private suspend fun restoreBrowserSession(): Boolean {
         val origin = browserOrigin ?: return false
-        val connection = OpenSubsonicClient(origin, http, Credentials.CookieSession())
+        val connection = endpointClient(origin, Credentials.CookieSession())
         if (!supportsBrowserSession(connection)) return false
         val username =
             try {
@@ -568,12 +741,12 @@ class PlayerController(
                 if (failure.code == 40 || failure.code == 44) return false
                 throw failure
             }
-        connect(OpenSubsonicClient(origin, http, Credentials.CookieSession(username)), username)
+        connect(endpointClient(origin, Credentials.CookieSession(username)), username)
         return true
     }
 
     fun loginOidc(url: String) = task {
-        val sparrow = SparrowClient(OpenSubsonicClient(url, http, Credentials.ApiKey("")))
+        val sparrow = SparrowClient(endpointClient(url, Credentials.ApiKey("")))
         check(sparrow.oidcStatus().enabled) { "Authentik is not configured on this server" }
         val challenge = sparrow.startDevice()
         deviceCode = challenge.userCode
@@ -588,9 +761,8 @@ class PlayerController(
                         is DeviceResult.Approved -> {
                             val credential = result.credential
                             connectForLogin(
-                                OpenSubsonicClient(
+                                endpointClient(
                                     url,
-                                    http,
                                     Credentials.ApiKey(requireNotNull(credential.apiKey)),
                                 ),
                                 credential.username,
@@ -606,20 +778,36 @@ class PlayerController(
     }
 
     private suspend fun connect(
-        connection: OpenSubsonicClient,
+        initial: OpenSubsonicClient,
         username: String,
         rememberSecret: Boolean = false,
+        identityHint: SavedConnection? = null,
     ) {
-        connection.ping()
+        initial.ping()
         val extensions =
             try {
-                connection.extensions().map { it.name }.toSet()
+                initial.extensions().map { it.name }.toSet()
             } catch (e: SubsonicException) {
                 emptySet()
             } catch (e: HttpFailure) {
                 if (e.status == 404) emptySet() else throw e
             }
-        val name = username.ifBlank { connection.tokenUsername() }
+        val source =
+            if ("sparrowPlayerSettings" in extensions) SparrowClient(initial).sourceSettings()
+            else null
+        val name = username.ifBlank { initial.tokenUsername() }
+        val previous =
+            identityHint
+                ?: savedConnection?.takeIf {
+                    source != null && it.serverId == source.id && it.username == name
+                }
+        val routeIdentity =
+            (previous ?: SavedConnection(initial.baseUrl, name)).copy(
+                serverId = source?.id.orEmpty(),
+                localEndpoint = source?.local.orEmpty(),
+                remoteEndpoint = source?.remote.orEmpty(),
+            )
+        val connection = preferredRoute(initial, routeIdentity)
         val user = connection.user(name)
         val recent = connection.albums()
         val saved =
@@ -630,25 +818,29 @@ class PlayerController(
             }
         val credentials = connection.credentials
         val identity =
-            SavedConnection(
-                connection.baseUrl,
-                user.username,
-                when (credentials) {
-                    is Credentials.Password -> "password"
-                    is Credentials.LegacyPassword -> "legacyPassword"
-                    is Credentials.ApiKey -> "apiKey"
-                    is Credentials.CookieSession -> "cookie"
-                    else -> ""
-                },
+            routeIdentity.copy(
+                username = user.username,
+                credentialKind =
+                    when (credentials) {
+                        is Credentials.Password -> "password"
+                        is Credentials.LegacyPassword -> "legacyPassword"
+                        is Credentials.ApiKey -> "apiKey"
+                        is Credentials.CookieSession -> "cookie"
+                        else -> ""
+                    },
             )
         restoring = true
-        val reconnecting = offline && activeSession == identity
+        val reconnecting =
+            offline &&
+                activeSession?.server == identity.server &&
+                activeSession?.username == identity.username
         try {
             if (offline && !reconnecting) requireSignIn()
             music.open(identity)
             offline = false
             profile = user
             capabilities = extensions
+            sourceSettings = source
             albums = recent
             selectedAlbum = null
             selectedArtist = null
@@ -668,6 +860,8 @@ class PlayerController(
                 dirty = false
             }
             client = connection
+            savedConnection = identity
+            syncPreferences(connection, identity, connecting = true)
             page = "Home"
             activeTab = "Home"
             history.clear()
@@ -675,7 +869,6 @@ class PlayerController(
             if (reconnecting) sessionStore?.navigation(identity)?.let { restoreNavigation(it) }
             else restoreLocalSession(identity, saved)
             activeSession = identity
-            savedConnection = identity
             sessionStore?.rememberConnection(identity)
             persistNow()
             if (rememberSecret && browserOrigin == null) {
@@ -691,6 +884,89 @@ class PlayerController(
         } finally {
             restoring = false
         }
+    }
+
+    private suspend fun syncPreferences(
+        connection: OpenSubsonicClient? = client,
+        listener: SavedConnection? = activeSession,
+        connecting: Boolean = false,
+    ) = preferenceSyncLock.withLock {
+        val conn = connection ?: return@withLock
+        val identity = listener ?: return@withLock
+        val store = sessionStore ?: return@withLock
+        if (
+            !music.preferences.syncPreferences ||
+                restoring && !connecting ||
+                offline ||
+                "sparrowPlayerSettings" !in capabilities
+        )
+            return@withLock
+        try {
+            val api = SparrowClient(conn)
+            var remote = api.playerPreferences()
+            val pending = store.pendingPreferences(identity)
+            val migration =
+                if (!store.hasSyncedPreferences(identity) && !store.hasMigratedPreferences())
+                    music.preferences.sharedValues().filter { (key, value) ->
+                        key !in remote && value != DevicePreferences().sharedValues()[key]
+                    }
+                else emptyMap()
+            val outgoing = migration + pending
+            if (outgoing.isNotEmpty()) remote = api.setPlayerPreferences(outgoing)
+            if (
+                (!connecting && activeSession != identity) ||
+                    client !== conn ||
+                    !music.preferences.syncPreferences
+            )
+                return@withLock
+            val latest = store.pendingPreferences(identity)
+            val remaining = latest.filter { (key, value) -> outgoing[key] != value }
+            store.savePendingPreferences(identity, remaining)
+            store.markPreferencesSynced(identity)
+            store.markPreferencesMigrated()
+            music.configure(
+                music.preferences.withSharedValues(
+                    DevicePreferences().sharedValues() + remote + remaining
+                ),
+                notify = false,
+            )
+            preferenceSyncStatus = "Synced with your server"
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            preferenceSyncStatus = "Settings will sync when the server is reachable"
+        }
+    }
+
+    internal var editingPreferences by mutableStateOf<Map<String, String>?>(null)
+        private set
+
+    internal var editingPreferenceUser by mutableStateOf<String?>(null)
+        private set
+
+    internal fun editServerPreferences(username: String?) = task {
+        editingPreferenceUser = username
+        editingPreferences =
+            DevicePreferences().sharedValues() +
+                SparrowClient(requireNotNull(client))
+                    .playerPreferences(username, defaults = username == null)
+    }
+
+    internal fun saveServerPreferences(values: Map<String, String>) = task {
+        val username = editingPreferenceUser
+        val previous = editingPreferences.orEmpty()
+        SparrowClient(requireNotNull(client))
+            .setPlayerPreferences(
+                values.filter { (key, value) -> previous[key] != value },
+                username,
+                defaults = username == null,
+            )
+        editingPreferences = null
+        syncPreferences()
+    }
+
+    internal fun closeServerPreferences() {
+        editingPreferences = null
     }
 
     private suspend fun restoreLocalSession(identity: SavedConnection, serverQueue: PlayQueue) {
@@ -720,13 +996,8 @@ class PlayerController(
                 updatePlaybackClock()
             }
         }
-        store.navigation(identity)?.let {
-            if (!offline) restoreNavigation(it)
-            else {
-                expanded = it.expanded && current != null
-                queueTab = it.queueTab.coerceIn(0, 1)
-                scrolls.putAll(it.scrolls)
-            }
+        (store.navigation(identity, offline) ?: store.navigation(identity))?.let {
+            restoreNavigation(it)
         }
         val timerExpired =
             sleepDeadline > 0 && sleepDeadline <= Clock.System.now().toEpochMilliseconds()
@@ -779,11 +1050,11 @@ class PlayerController(
         history.clear()
         if (restored.isEmpty()) {
             applyScreen(home)
-            activeTab = "Home"
+            activeTab = if (offline) "Library" else "Home"
         } else {
             applyScreen(restored.last())
             history.addAll(restored.dropLast(1))
-            activeTab = saved.tab
+            activeTab = if (offline && saved.tab == "Home") "Library" else saved.tab
         }
         expanded = saved.expanded && current != null
     }
@@ -792,10 +1063,10 @@ class PlayerController(
         val conn = requireNotNull(client)
         when {
             bookmark.albumId != null ->
-                showAlbum(conn.album(bookmark.albumId), exactEdition = true, push = false)
-            bookmark.artistId != null -> showArtist(conn.artist(bookmark.artistId))
+                showAlbum(albumDetails(bookmark.albumId), exactEdition = true, push = false)
+            bookmark.artistId != null -> showArtist(artistDetails(bookmark.artistId))
             bookmark.playlistId != null -> showPlaylist(bookmark.playlistId)
-            bookmark.groupId != null -> {
+            bookmark.groupId != null && !offline -> {
                 selectedGroup = SparrowClient(conn).albumGroup(bookmark.groupId)
                 selectedAlbum = selectedGroup?.album
                 selectedArtist = null
@@ -846,6 +1117,12 @@ class PlayerController(
     private suspend fun showPage(target: String) {
         val conn = requireNotNull(client)
         if (offline) {
+            val media = music.library
+            albums = media.downloadedAlbums
+            artists = media.downloadedArtists
+            tracks = media.downloadedTracks
+            playlists = media.downloadedPlaylists
+            overview = LibraryOverview(artists.size, albums.size, tracks.size, 0, playlists.size)
             page =
                 if (
                     target in
@@ -857,10 +1134,18 @@ class PlayerController(
                             "Account",
                             "Source",
                             "About",
+                            "Library",
+                            "Albums",
+                            "Artists",
+                            "Tracks",
+                            "Playlists",
+                            "Search",
+                            "Downloads",
                         )
                 )
                     target
-                else "Downloads"
+                else "Library"
+            if (page == "Search") searchResult = localSearch(searchQuery)
         } else {
             when (target) {
                 "Home" -> {
@@ -919,12 +1204,64 @@ class PlayerController(
 
     fun search(query: String) = task {
         searchQuery = query
-        searchResult = requireNotNull(client).search(query)
+        searchResult = if (offline) localSearch(query) else requireNotNull(client).search(query)
         page = "Search"
         selectedArtist = null
         selectedAlbum = null
         selectedGroup = null
         selectedPlaylist = null
+    }
+
+    private fun localSearch(query: String): SearchResult {
+        val media = music.library
+        return SearchResult(
+            media.downloadedArtists.filter { it.name.contains(query, ignoreCase = true) },
+            media.downloadedAlbums.filter {
+                it.name.contains(query, ignoreCase = true) ||
+                    it.artist.contains(query, ignoreCase = true)
+            },
+            media.downloadedTracks.filter {
+                it.title.contains(query, ignoreCase = true) ||
+                    it.artist.contains(query, ignoreCase = true)
+            },
+        )
+    }
+
+    private suspend fun albumDetails(id: String): Album =
+        if (offline)
+            music.library.downloadedAlbums.firstOrNull { it.id == id }
+                ?: error("Album is not downloaded")
+        else requireNotNull(client).album(id)
+
+    private suspend fun artistDetails(id: String): Artist =
+        if (offline)
+            music.library.downloadedArtists.firstOrNull { it.id == id }
+                ?: error("Artist is not available offline")
+        else requireNotNull(client).artist(id)
+
+    internal fun openDownload(set: DownloadSet) = task {
+        val entries = if (offline) music.library.ready(set) else set.tracks
+        val album = set.albumDetails(entries)
+        val playlist = set.playlistDetails(entries)
+        when {
+            album != null -> {
+                pushScreen()
+                selectedAlbum = album
+                selectedArtist = null
+                selectedPlaylist = null
+                selectedGroup = null
+                page = "Album"
+            }
+            playlist != null -> {
+                pushScreen()
+                selectedPlaylist = playlist
+                selectedArtist = null
+                selectedAlbum = null
+                selectedGroup = null
+                page = "Playlist"
+            }
+            else -> play(entries)
+        }
     }
 
     fun openArtist(artist: Artist) = task {
@@ -933,7 +1270,7 @@ class PlayerController(
     }
 
     internal fun openAlbumArtist(id: String) = task {
-        val artist = requireNotNull(client).artist(id)
+        val artist = artistDetails(id)
         pushScreen()
         showArtist(artist)
     }
@@ -946,6 +1283,11 @@ class PlayerController(
         selectedAlbum = null
         selectedGroup = null
         selectedPlaylist = null
+        if (offline) {
+            albums = music.library.downloadedAlbums.filter { it.artistId == artist.id }
+            groups = emptyList()
+            return
+        }
         albums = emptyList()
         groups =
             if ("sparrowEditions" in capabilities) SparrowClient(conn).albumGroups(artist.id)
@@ -965,12 +1307,12 @@ class PlayerController(
 
     fun openTrackAlbum(track: Track) = task {
         val id = track.albumId ?: return@task
-        showAlbum(requireNotNull(client).album(id), exactEdition = true)
+        showAlbum(albumDetails(id), exactEdition = true)
     }
 
     internal fun openPlayingAlbum(track: Track) = task {
         val id = track.albumId ?: return@task
-        val album = requireNotNull(client).album(id)
+        val album = albumDetails(id)
         val previous = screen().copy(returnToPlayer = true)
         showAlbum(album, exactEdition = true, push = false)
         history.add(previous)
@@ -982,12 +1324,14 @@ class PlayerController(
         val id =
             track.artistId
                 ?: track.albumId
-                    ?.let { conn.album(it) }
+                    ?.let { albumDetails(it) }
                     ?.takeIf { it.artist == track.artist }
                     ?.artistId
         val artist =
-            id?.let { conn.artist(it) }
-                ?: conn.artists().singleOrNull { it.name == track.artist }
+            id?.let { artistDetails(it) }
+                ?: (if (offline) music.library.downloadedArtists else conn.artists()).singleOrNull {
+                    it.name == track.artist
+                }
                 ?: throw IllegalStateException("Artist unavailable")
         val previous = screen().copy(returnToPlayer = true)
         showArtist(artist)
@@ -1003,7 +1347,8 @@ class PlayerController(
         if (push) pushScreen()
         val conn = requireNotNull(client)
         selectedGroup =
-            if ("sparrowEditions" in capabilities && album.sparrowAlbumGroupId != null) {
+            if (offline) null
+            else if ("sparrowEditions" in capabilities && album.sparrowAlbumGroupId != null) {
                 SparrowClient(conn).albumGroup(requireNotNull(album.sparrowAlbumGroupId))
             } else if ("sparrowEditions" in capabilities && album.artistId != null) {
                 val sparrow = SparrowClient(conn)
@@ -1015,7 +1360,8 @@ class PlayerController(
                     .map { sparrow.albumGroup(it.id) }
                     .firstOrNull { group -> group.edition.any { it.id == album.id } }
             } else null
-        selectedAlbum = if (exactEdition) album else selectedGroup?.album ?: conn.album(album.id)
+        selectedAlbum =
+            if (exactEdition || offline) album else selectedGroup?.album ?: conn.album(album.id)
         selectedArtist = null
         selectedPlaylist = null
         page = "Album"
@@ -1048,7 +1394,11 @@ class PlayerController(
     }
 
     private suspend fun showPlaylist(id: String) {
-        selectedPlaylist = requireNotNull(client).playlist(id)
+        selectedPlaylist =
+            if (offline)
+                music.library.downloadedPlaylists.firstOrNull { it.id == id }
+                    ?: error("Playlist is not downloaded")
+            else requireNotNull(client).playlist(id)
         selectedArtist = null
         selectedAlbum = null
         selectedGroup = null
@@ -1115,6 +1465,7 @@ class PlayerController(
     }
 
     private suspend fun resolvedAlbum(conn: OpenSubsonicClient, album: Album): Album {
+        if (offline) return album
         val groupId = album.sparrowAlbumGroupId
         return if (groupId != null && "sparrowEditions" in capabilities)
             SparrowClient(conn).albumGroup(groupId).album ?: conn.album(album.id)
@@ -1125,7 +1476,8 @@ class PlayerController(
         val conn = requireNotNull(client)
         val songs =
             (if (random) items.shuffled() else items).flatMap { artist ->
-                if ("sparrowEditions" in capabilities) {
+                if (offline) artist.album.flatMap { it.song }
+                else if ("sparrowEditions" in capabilities) {
                     val sparrow = SparrowClient(conn)
                     sparrow.albumGroups(artist.id).flatMap {
                         sparrow.albumGroup(it.id).album?.song.orEmpty()
@@ -1182,10 +1534,39 @@ class PlayerController(
         val track = current ?: return
         updatePlaybackClock()
         audio.volume(volume)
-        val local = music.source(track)
-        localQuality = if (local == null) null else music.library.copies[track.id]?.quality
-        check(local != null || !offline) { "${track.title} is not available offline" }
-        audio.load(requireNotNull(client), track, position, local)
+        val previous = requireNotNull(client)
+        try {
+            loadCurrent(track)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (failure: Exception) {
+            if (offline || localQuality != null) throw failure
+            if (client === previous) {
+                val reachable =
+                    try {
+                        withTimeout(2500) { previous.ping() }
+                        true
+                    } catch (_: TimeoutCancellationException) {
+                        false
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        if (!unreachable(e)) throw failure
+                        false
+                    }
+                if (reachable) throw failure
+                try {
+                    refreshRoute()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {}
+            }
+            if (client === previous) {
+                if (track.id !in music.library.copies) throw failure
+                enterOffline()
+            }
+            loadCurrent(track)
+        }
         loaded = true
         playing = true
         val state = audio.state()
@@ -1199,6 +1580,28 @@ class PlayerController(
         resumePending = false
         dirty = true
         scope.launch { persistQueue() }
+    }
+
+    private suspend fun loadCurrent(track: Track) {
+        val prefs = music.preferences
+        val requested =
+            if (localConnection) prefs.localPlaybackQuality else prefs.remotePlaybackQuality
+        val cap = profile?.maxBitRate ?: 0
+        val quality =
+            if (cap > 0 && requested.format == "original") DownloadQuality("mp3", cap)
+            else if (cap > 0) requested.copy(kbps = minOf(requested.kbps, cap)) else requested
+        val local = music.source(track, if (offline) null else quality)
+        localQuality = if (local == null) null else music.library.copies[track.id]?.quality
+        streamQuality = if (local == null) quality else null
+        check(local != null || !offline) { "${track.title} is not available offline" }
+        audio.load(
+            requireNotNull(client),
+            track,
+            position,
+            local,
+            if (quality.format == "original") "raw" else quality.format,
+            if (quality.format == "original") 0 else quality.kbps,
+        )
     }
 
     fun togglePlayback() = playback {
@@ -1313,9 +1716,34 @@ class PlayerController(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
-            if (unreachable(failure) && music.library.copies.isNotEmpty()) offline = true
-            else error = "Could not save the play queue: ${safeError(failure)}"
+            if (unreachable(failure) && music.library.copies.isNotEmpty()) {
+                val previous = client
+                try {
+                    refreshRoute()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {}
+                if (client !== previous) {
+                    try {
+                        save()
+                        return
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {}
+                }
+                enterOffline()
+            } else error = "Could not save the play queue: ${safeError(failure)}"
         }
+    }
+
+    private suspend fun enterOffline() {
+        if (offline) return
+        val saved = navigationSnapshot()
+        offline = true
+        showPage("Library")
+        activeTab = "Library"
+        history.clear()
+        restoreNavigation(saved)
     }
 
     private suspend fun save() = queueSaveLock.withLock {
@@ -1333,6 +1761,26 @@ class PlayerController(
     }
 
     init {
+        scope.launch {
+            while (isActive) {
+                delay(30.seconds)
+                val identity = activeSession
+                if (!busy && identity != null && offline) {
+                    val routes =
+                        if (nativeClient)
+                            listOf(identity.localRoute(), identity.remoteRoute(), identity.server)
+                        else listOfNotNull(browserOrigin)
+                    if (routes.distinct().any { verifiedRoute(it, identity.serverId) }) reconnect()
+                } else if (!busy && identity != null) {
+                    try {
+                        refreshRoute()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {}
+                    syncPreferences()
+                }
+            }
+        }
         scope.launch {
             while (isActive) {
                 delay(1000)

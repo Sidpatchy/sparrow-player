@@ -14,6 +14,9 @@ globalThis.sparrowOffline = (() => {
     async saveCatalog(key, value) {
       await (await storage()).put(catalogPath(key), new Response(value));
     },
+    async removeCatalog(key) {
+      await (await storage()).delete(catalogPath(key));
+    },
     lockCatalog(key) {
       if (!navigator.locks) return Promise.resolve();
       return new Promise((acquired, reject) => {

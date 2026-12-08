@@ -22,8 +22,9 @@ internal fun Management(controller: PlayerController) {
     var editRoots by remember { mutableStateOf(false) }
     var newUser by remember { mutableStateOf(false) }
     var deactivate by remember { mutableStateOf<User?>(null) }
-    DisposableEffect(editRoots, newUser, deactivate) {
-        controller.dialogOpen = editRoots || newUser || deactivate != null
+    DisposableEffect(editRoots, newUser, deactivate, controller.editingPreferences != null) {
+        controller.dialogOpen =
+            editRoots || newUser || deactivate != null || controller.editingPreferences != null
         onDispose { controller.dialogOpen = false }
     }
     SettingsPage(controller) {
@@ -111,6 +112,24 @@ internal fun Management(controller: PlayerController) {
                 }
             }
         }
+        if ("sparrowPlayerSettings" in controller.capabilities)
+            SettingsGroup("PLAYER SETTINGS") {
+                controller.sourceSettings?.let { source ->
+                    EndpointFields(
+                        source.local,
+                        source.remote,
+                        "Advertise addresses that reach this server. Players prefer the local address when available.",
+                        !controller.busy,
+                        controller::setAdvertisedRoutes,
+                    )
+                }
+                SettingsRow(
+                    "Default preferences",
+                    "Apply to listeners who have not customized their settings",
+                    Res.drawable.ic_settings,
+                    { controller.editServerPreferences(null) },
+                )
+            }
         SettingsGroup("USERS · ${controller.users.size}") {
             controller.users.forEach { user ->
                 var menuOpen by remember(user.username) { mutableStateOf(false) }
@@ -138,40 +157,39 @@ internal fun Management(controller: PlayerController) {
                         IconButton({ menuOpen = true }, enabled = !controller.busy) {
                             Symbol(Res.drawable.ic_more_horiz, "Manage ${user.username}")
                         }
-                        DropdownMenu(menuOpen, { menuOpen = false }) {
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        if (user.downloadRole) "Disable downloads"
-                                        else "Allow downloads"
-                                    )
-                                },
-                                onClick = {
+                        if (menuOpen)
+                            ContextSheet("Manage ${user.username}", { menuOpen = false }) {
+                                if ("sparrowPlayerSettings" in controller.capabilities)
+                                    MenuAction(
+                                        "Player preferences",
+                                        Res.drawable.ic_settings,
+                                        next = true,
+                                    ) {
+                                        menuOpen = false
+                                        controller.editServerPreferences(user.username)
+                                    }
+                                MenuAction(
+                                    if (user.downloadRole) "Disable downloads"
+                                    else "Allow downloads",
+                                    Res.drawable.ic_download,
+                                ) {
                                     menuOpen = false
                                     controller.setDownloadRole(user)
-                                },
-                            )
-                            if (user.username != controller.profile?.username) {
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(if (user.adminRole) "Remove admin" else "Make admin")
-                                    },
-                                    onClick = {
+                                }
+                                if (user.username != controller.profile?.username) {
+                                    MenuAction(
+                                        if (user.adminRole) "Remove admin" else "Make admin",
+                                        Res.drawable.ic_person,
+                                    ) {
                                         menuOpen = false
                                         controller.setAdmin(user)
-                                    },
-                                )
-                                DropdownMenuItem(
-                                    text = {
-                                        Text("Deactivate", color = MaterialTheme.colorScheme.error)
-                                    },
-                                    onClick = {
+                                    }
+                                    MenuAction("Deactivate", Res.drawable.ic_close) {
                                         menuOpen = false
                                         deactivate = user
-                                    },
-                                )
+                                    }
+                                }
                             }
-                        }
                     }
                 }
                 SettingsDivider()
@@ -185,6 +203,9 @@ internal fun Management(controller: PlayerController) {
                 )
             }
         }
+    }
+    controller.editingPreferences?.let { values ->
+        AdminPreferenceDialog(controller, values)
     }
     if (editRoots) {
         val settings = controller.librarySettings
@@ -282,5 +303,91 @@ internal fun Management(controller: PlayerController) {
             },
             dismissButton = { TextButton({ deactivate = null }) { Text("Cancel") } },
         )
+    }
+}
+
+@Composable
+private fun AdminPreferenceDialog(c: PlayerController, values: Map<String, String>) {
+    var edited by remember(values) { mutableStateOf(DevicePreferences().withSharedValues(values)) }
+    var qualityTarget by remember { mutableStateOf<String?>(null) }
+    ContextSheet(
+        title =
+            qualityTarget
+                ?: c.editingPreferenceUser?.let { "Preferences · $it" }
+                ?: "Default player preferences",
+        dismiss = c::closeServerPreferences,
+        footer =
+            if (qualityTarget == null) {
+                {
+                    FlatButton(
+                        "Save",
+                        { c.saveServerPreferences(edited.sharedValues()) },
+                        Modifier.fillMaxWidth(),
+                        primary = true,
+                        enabled = !c.busy,
+                    )
+                }
+            } else null,
+    ) {
+        val target = qualityTarget
+        if (target != null) {
+            MenuAction("Back", Res.drawable.ic_arrow_back) { qualityTarget = null }
+            val selected =
+                if (target == "Local network") edited.localPlaybackQuality
+                else edited.remotePlaybackQuality
+            PlaybackQualities.forEach { quality ->
+                MenuAction(
+                    quality.label,
+                    if (quality == selected) Res.drawable.ic_check else null,
+                    selected = quality == selected,
+                ) {
+                    edited =
+                        if (target == "Local network") edited.copy(localPlaybackQuality = quality)
+                        else edited.copy(remotePlaybackQuality = quality)
+                    qualityTarget = null
+                }
+            }
+        } else {
+            Column(
+                Modifier.padding(horizontal = 15.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    if (c.editingPreferenceUser == null)
+                        "Defaults apply until a listener chooses their own value."
+                    else "Changes apply the next time this listener syncs settings.",
+                    color = Muted,
+                    fontSize = 13.sp,
+                )
+                PreferenceToggle("Show bottom tab labels", edited.tabLabels) {
+                    edited = edited.copy(tabLabels = it)
+                }
+                PreferenceToggle("Animate album cover", edited.coverMotion) {
+                    edited = edited.copy(coverMotion = it)
+                }
+                Text("Background saturation · ${edited.backgroundSaturation}%")
+                Slider(
+                    edited.backgroundSaturation.toFloat(),
+                    { edited = edited.copy(backgroundSaturation = it.toInt()) },
+                    valueRange = 0f..100f,
+                )
+                MenuAction(
+                    "Local network",
+                    Res.drawable.ic_volume_up,
+                    edited.localPlaybackQuality.label,
+                    next = true,
+                ) {
+                    qualityTarget = "Local network"
+                }
+                MenuAction(
+                    "Remote",
+                    Res.drawable.ic_volume_up,
+                    edited.remotePlaybackQuality.label,
+                    next = true,
+                ) {
+                    qualityTarget = "Remote"
+                }
+            }
+        }
     }
 }

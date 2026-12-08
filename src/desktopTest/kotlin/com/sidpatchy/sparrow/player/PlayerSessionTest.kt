@@ -104,4 +104,34 @@ class PlayerSessionTest {
         assertNull(reopened.playback(alice))
         assertEquals("Library", reopened.navigation(bob)?.tab)
     }
+
+    @Test
+    fun offlineLibraryExcludesCacheOnlyTracksAndPreservesPlaylistOccurrences() = runBlocking {
+        val a = Track("a", "A", "Artist", "Album", "edition", "cover", artistId = "artist")
+        val b = Track("b", "B")
+        val cache = Track("cache", "Temporary")
+        val quality = DownloadQuality()
+        val media =
+            SavedMedia(
+                sets =
+                    listOf(
+                        DownloadSet("album:edition", "Album", listOf(a), quality),
+                        DownloadSet("playlist:1", "Playlist", listOf(a, b, a), quality),
+                    ),
+                copies = listOf(a, b, cache).associate { it.id to LocalCopy(it, quality, 100) },
+            )
+        assertEquals(listOf(a, b), media.downloadedTracks)
+        assertEquals(listOf(a), media.downloadedAlbums.single().song)
+        assertEquals(listOf(a, b, a), media.downloadedPlaylists.single().entry)
+        assertEquals("edition", media.downloadedArtists.single().album.single().id)
+        val store = PlayerSessionStore(MemoryStorage())
+        val identity = SavedConnection("https://music.example", "alice", serverId = "instance")
+        store.editMedia(identity) { media }
+        val local = identity.copy(localOverride = "http://192.168.0.100:4040")
+        assertEquals(media, store.media(local))
+        store.saveNavigation(identity, SavedNavigation(tab = "Search"))
+        store.saveNavigation(local, SavedNavigation(tab = "Library"), offline = true)
+        assertEquals("Search", store.navigation(local)?.tab)
+        assertEquals("Library", store.navigation(identity, offline = true)?.tab)
+    }
 }

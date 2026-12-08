@@ -13,6 +13,8 @@ class BrowserAudioEngine : AudioEngine {
     private var transcoded = false
     private var offset = 0L
     private var localUrl: String? = null
+    private var streamFormat = "raw"
+    private var streamBitrate = 0
 
     private suspend fun open(
         client: OpenSubsonicClient,
@@ -21,7 +23,7 @@ class BrowserAudioEngine : AudioEngine {
         format: String,
     ) {
         offset = if (format == "raw") 0 else positionMs / 1000 * 1000
-        audio.src = client.streamUrl(track.id, format, offset / 1000)
+        audio.src = client.streamUrl(track.id, format, offset / 1000, streamBitrate)
         audio.load()
         if (format == "raw" && positionMs > 0) audio.currentTime = positionMs / 1000.0
         audio.play().await()
@@ -32,6 +34,8 @@ class BrowserAudioEngine : AudioEngine {
         track: Track,
         positionMs: Long,
         localSource: String?,
+        format: String,
+        bitrate: Int,
     ) {
         close()
         if (localSource != null) {
@@ -48,13 +52,16 @@ class BrowserAudioEngine : AudioEngine {
             "Use an API key or app password for browser playback"
         }
         source = client to track
-        transcoded = false
+        streamFormat = format
+        streamBitrate = bitrate
+        transcoded = format != "raw"
         try {
-            open(client, track, positionMs, "raw")
+            open(client, track, positionMs, streamFormat)
         } catch (failure: Exception) {
             if (failure is kotlinx.coroutines.CancellationException) throw failure
             transcoded = true
-            open(client, track, positionMs, "mp3")
+            streamFormat = "mp3"
+            open(client, track, positionMs, streamFormat)
         }
     }
 
@@ -67,7 +74,7 @@ class BrowserAudioEngine : AudioEngine {
         else {
             val (client, track) = source ?: return
             val paused = audio.paused
-            open(client, track, positionMs, "mp3")
+            open(client, track, positionMs, streamFormat)
             if (paused) audio.pause()
         }
     }

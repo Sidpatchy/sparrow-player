@@ -9,6 +9,8 @@ interface AudioEngine {
         track: Track,
         positionMs: Long,
         localSource: String? = null,
+        format: String = "raw",
+        bitrate: Int = 0,
     )
 
     suspend fun pause(paused: Boolean)

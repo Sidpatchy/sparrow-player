@@ -98,7 +98,7 @@ internal fun Settings(c: PlayerController) {
         when (c.page) {
             "Appearance" -> AppearanceSettings(c)
             "Downloads & Cache" -> DownloadSettings(c)
-            "Account" ->
+            "Account" -> {
                 SettingsRow(
                     c.profile?.username.orEmpty(),
                     listOfNotNull(
@@ -108,13 +108,55 @@ internal fun Settings(c: PlayerController) {
                         .joinToString(" · "),
                     Res.drawable.ic_person,
                 )
-            "Source" ->
-                SettingsRow(
-                    "Connected server",
-                    c.client?.baseUrl.orEmpty(),
-                    Res.drawable.ic_library_music,
-                )
-            "Playback" ->
+                SettingsGroup("PREFERENCES") {
+                    PreferenceToggle(
+                        "Sync settings with server",
+                        c.music.preferences.syncPreferences,
+                    ) {
+                        c.music.configure(c.music.preferences.copy(syncPreferences = it))
+                    }
+                    Text(
+                        if ("sparrowPlayerSettings" !in c.capabilities)
+                            "Server does not support preference sync."
+                        else if (!c.music.preferences.syncPreferences)
+                            "Settings stay on this device."
+                        else if (c.offline) "Changes will sync when you reconnect."
+                        else c.preferenceSyncStatus,
+                        Modifier.padding(15.dp),
+                        color = Muted,
+                        fontSize = 13.sp,
+                    )
+                }
+            }
+            "Source" -> SourcePage(c)
+            "Playback" -> {
+                val prefs = c.music.preferences
+                SettingsGroup("STREAMING QUALITY") {
+                    Text(
+                        "Use the best quality on your home network and choose how much bandwidth to use away from home.",
+                        Modifier.padding(15.dp),
+                        color = Muted,
+                        fontSize = 14.sp,
+                    )
+                    QualityChoice("Local network", prefs.localPlaybackQuality) {
+                        c.music.configure(c.music.preferences.copy(localPlaybackQuality = it))
+                    }
+                    QualityChoice("Remote", prefs.remotePlaybackQuality) {
+                        c.music.configure(c.music.preferences.copy(remotePlaybackQuality = it))
+                    }
+                    Text(
+                        if (c.offline) "Offline · Playing available copies"
+                        else if (c.localConnection) "Connected locally" else "Connected remotely",
+                        Modifier.padding(15.dp),
+                        color = Muted,
+                    )
+                    SettingsRow(
+                        "Download quality",
+                        prefs.quality.label,
+                        Res.drawable.ic_download,
+                        { c.navigate("Downloads & Cache") },
+                    )
+                }
                 Row(
                     Modifier.fillMaxWidth().padding(14.dp, 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -127,6 +169,7 @@ internal fun Settings(c: PlayerController) {
                     }
                     Text("${c.volume}%", color = Muted, fontSize = 13.sp)
                 }
+            }
             "About" ->
                 SettingsRow(
                     "Sparrow Player",
@@ -306,6 +349,115 @@ private fun AppearanceSettings(c: PlayerController) {
         ) {
             c.music.configure(c.music.preferences.copy(coverMotion = it))
         }
+    }
+    if (c.nativeClient)
+        AppearanceSection("Window") {
+            AppearanceToggle(
+                "Show system title bar",
+                "Use the Linux window manager's title bar and controls.",
+                prefs.systemTitleBar,
+            ) {
+                c.music.configure(c.music.preferences.copy(systemTitleBar = it))
+            }
+        }
+}
+
+internal val PlaybackQualities =
+    listOf(DownloadQuality("original")) +
+        listOf("opus", "mp3").flatMap { format ->
+            listOf(64, 96, 128, 160, 192, 256, 320).map { DownloadQuality(format, it) }
+        }
+
+@Composable
+private fun QualityChoice(
+    title: String,
+    value: DownloadQuality,
+    change: (DownloadQuality) -> Unit,
+) {
+    Choice(title, value.label, PlaybackQualities.map { it.label }) { change(PlaybackQualities[it]) }
+}
+
+@Composable
+private fun SourcePage(c: PlayerController) {
+    val identity = c.savedConnection
+    SettingsGroup("CONNECTION") {
+        SettingsRow("Active endpoint", c.client?.baseUrl.orEmpty(), Res.drawable.ic_library_music)
+        Text(
+            if (c.offline) "Offline"
+            else if (c.localConnection) "Local network" else "Remote network",
+            Modifier.padding(horizontal = 15.dp, vertical = 8.dp),
+            color = Muted,
+        )
+    }
+    if (identity?.serverId?.isNotBlank() == true) {
+        SettingsGroup("SERVER ENDPOINTS") {
+            SettingsRow(
+                "Local",
+                identity.localRoute().ifBlank { "Not configured" },
+                Res.drawable.ic_home,
+            )
+            SettingsRow(
+                "Remote",
+                identity.remoteRoute().ifBlank { identity.server },
+                Res.drawable.ic_library_music,
+            )
+        }
+        if (c.nativeClient)
+            SettingsGroup("THIS DEVICE") {
+                EndpointFields(
+                    identity.localOverride,
+                    identity.remoteOverride,
+                    "Leave blank to use the server's advertised address. Sparrow verifies that both endpoints belong to the same server.",
+                    !c.busy && !c.offline,
+                    c::configureRoutes,
+                )
+            }
+        else
+            Text(
+                "This browser uses the endpoint it was opened from. A web session cannot be transferred to a different origin; HTTPS also blocks insecure local endpoints.",
+                Modifier.padding(15.dp),
+                color = Muted,
+            )
+    }
+    if (c.offline) FlatButton("Reconnect", c::reconnect)
+}
+
+@Composable
+internal fun EndpointFields(
+    local: String,
+    remote: String,
+    explanation: String,
+    enabled: Boolean,
+    save: (String, String) -> Unit,
+) {
+    var localText by remember(local) { mutableStateOf(local) }
+    var remoteText by remember(remote) { mutableStateOf(remote) }
+    Column(
+        Modifier.fillMaxWidth().padding(15.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(explanation, color = Muted, fontSize = 14.sp)
+        OutlinedTextField(
+            localText,
+            { localText = it },
+            label = { Text("Local URL") },
+            placeholder = { Text("http://192.168.0.100:4040") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            remoteText,
+            { remoteText = it },
+            label = { Text("Remote URL") },
+            placeholder = { Text("https://music.example.com") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        FlatButton(
+            "Save endpoints",
+            { save(localText, remoteText) },
+            enabled = enabled && (localText != local || remoteText != remote),
+        )
     }
 }
 

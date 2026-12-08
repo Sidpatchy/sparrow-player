@@ -1,6 +1,7 @@
 package com.sidpatchy.sparrow.player
 
 import com.sidpatchy.sparrow.opensubsonic.Track
+import kotlin.io.encoding.Base64
 import kotlin.random.Random
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -12,6 +13,11 @@ internal data class SavedConnection(
     val server: String,
     val username: String,
     val credentialKind: String = "",
+    val serverId: String = "",
+    val localEndpoint: String = "",
+    val remoteEndpoint: String = "",
+    val localOverride: String = "",
+    val remoteOverride: String = "",
 )
 
 @Serializable
@@ -74,6 +80,8 @@ internal interface PlayerStorage {
 
     suspend fun writeCatalog(key: String, value: String) = writeShared(key, value)
 
+    suspend fun removeCatalog(key: String) = remove(key)
+
     suspend fun lockCatalog(key: String) {}
 
     fun unlockCatalog(key: String) {}
@@ -125,9 +133,36 @@ internal class PlayerSessionStore(private val storage: PlayerStorage) {
     fun preferences(value: DevicePreferences) =
         storage.writeShared("preferences", json.encodeToString(value))
 
+    fun pendingPreferences(identity: SavedConnection): Map<String, String> =
+        storage.readShared(key(identity, "pendingPreferences"))?.let {
+            runCatching { json.decodeFromString<Map<String, String>>(it) }.getOrNull()
+        } ?: emptyMap()
+
+    fun savePendingPreferences(identity: SavedConnection, values: Map<String, String>) =
+        storage.writeShared(key(identity, "pendingPreferences"), json.encodeToString(values))
+
+    fun hasSyncedPreferences(identity: SavedConnection): Boolean =
+        storage.readShared(key(identity, "preferencesSynced")) == "true"
+
+    fun markPreferencesSynced(identity: SavedConnection) =
+        storage.writeShared(key(identity, "preferencesSynced"), "true")
+
+    fun hasMigratedPreferences(): Boolean = storage.readShared("preferencesMigrated") == "true"
+
+    fun markPreferencesMigrated() = storage.writeShared("preferencesMigrated", "true")
+
     suspend fun media(identity: SavedConnection): SavedMedia =
         storage.readCatalog(key(identity, "media"))?.let { json.decodeFromString<SavedMedia>(it) }
             ?: SavedMedia()
+
+    suspend fun artwork(identity: SavedConnection, id: String): ByteArray? =
+        storage.readCatalog(key(identity, "artwork:$id"))?.let { Base64.decode(it) }
+
+    suspend fun saveArtwork(identity: SavedConnection, id: String, bytes: ByteArray) =
+        storage.writeCatalog(key(identity, "artwork:$id"), Base64.encode(bytes))
+
+    suspend fun removeArtwork(identity: SavedConnection, id: String) =
+        storage.removeCatalog(key(identity, "artwork:$id"))
 
     suspend fun editMedia(
         identity: SavedConnection,
@@ -153,15 +188,18 @@ internal class PlayerSessionStore(private val storage: PlayerStorage) {
     suspend fun rememberCredential(connection: SavedConnection, secret: String) =
         storage.saveCredential(connection, secret)
 
-    fun navigation(connection: SavedConnection): SavedNavigation? =
-        read(key(connection, "navigation"))
+    fun navigation(connection: SavedConnection, offline: Boolean = false): SavedNavigation? =
+        read(key(connection, if (offline) "offlineNavigation" else "navigation"))
 
     fun queue(connection: SavedConnection): SavedQueue? = read(key(connection, "queue"))
 
     fun playback(connection: SavedConnection): SavedPlayback? = read(key(connection, "playback"))
 
-    fun saveNavigation(connection: SavedConnection, navigation: SavedNavigation) =
-        write(key(connection, "navigation"), navigation)
+    fun saveNavigation(
+        connection: SavedConnection,
+        navigation: SavedNavigation,
+        offline: Boolean = false,
+    ) = write(key(connection, if (offline) "offlineNavigation" else "navigation"), navigation)
 
     fun savePlayback(connection: SavedConnection, tracks: List<Track>, playback: SavedPlayback) {
         val owner = key(connection, "queue")
@@ -183,7 +221,7 @@ internal class PlayerSessionStore(private val storage: PlayerStorage) {
     suspend fun forget(connection: SavedConnection) {
         storage.clearCredential(connection)
         runCatching { storage.remove("connection") }
-        for (part in listOf("navigation", "queue", "playback")) runCatching {
+        for (part in listOf("navigation", "offlineNavigation", "queue", "playback")) runCatching {
             storage.remove(key(connection, part))
         }
         lastQueue = null

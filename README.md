@@ -57,15 +57,31 @@ ratings, queues, repeat/shuffle, and server settings. Administrators can manage
 users and library roots and monitor scans at Settings → Server. The waveform
 and library overview are available with a server advertising `sparrowExperience`.
 
-The Downloads tab plays saved tracks, album editions, playlists, and precached
-queue entries offline. **Settings → Downloads & Cache** sets download format,
+The Downloads tab shows explicitly saved album editions, playlists and individual
+tracks. Saved music and its artwork remain browsable from Library even offline;
+playlist order and repeated tracks are preserved. Temporary queue entries remain
+playable offline but do not appear in Downloads or offline Library.
+**Settings → Downloads & Cache** sets download format,
 bitrate, queue depth, storage budget and network preferences per device.
 The initial queue window is 30 tracks in either direction, with a 1 GiB budget
 separate from explicit downloads. Accounts need the server's download role.
 Sparrow servers advertising `sparrowDownloadTranscoding` can provide Opus or MP3;
 other servers provide original files. The production web player caches its
 application shell on HTTPS or localhost. Clearing site data removes web downloads.
-**Settings → Appearance** controls bottom tab labels and cover motion.
+**Settings → Playback** defaults local network streams to original quality and
+remote streams to Opus at 192 kbps. Both can be changed independently of download
+quality. A lower-quality cached copy will not replace a higher-quality stream
+while connected.
+**Settings → Source** shows the active endpoint. Linux players prefer a reachable
+local URL and fall back to the remote URL; administrators can advertise both
+and listeners can override them per device. The server identity is checked before
+connecting to an alternate URL. Browser sessions stay on their original origin.
+**Settings → Appearance** controls background saturation, bottom tab labels,
+cover motion and, on Linux, the system title bar.
+**Settings → Account** enables preference sync by default. Appearance and streaming
+preferences follow the listener account; download formats, cache budgets, endpoint
+overrides and window settings remain device-specific. Administrators can set
+defaults and edit listener preferences in Settings → Server.
 Casting controls indicate their unavailable state. Artists use
 available representative album artwork when no artist portrait is available.
 The server currently stores genre metadata, not distinct MusicBrainz style/mood

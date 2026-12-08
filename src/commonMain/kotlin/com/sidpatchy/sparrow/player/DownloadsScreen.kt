@@ -6,10 +6,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -30,7 +32,7 @@ internal fun PreferenceToggle(title: String, checked: Boolean, change: (Boolean)
 }
 
 @Composable
-private fun Choice(title: String, value: String, options: List<String>, choose: (Int) -> Unit) {
+internal fun Choice(title: String, value: String, options: List<String>, choose: (Int) -> Unit) {
     var open by remember { mutableStateOf(false) }
     SettingsRow(title, value, Res.drawable.ic_settings, { open = true })
     if (open)
@@ -141,8 +143,8 @@ internal fun DownloadButton(
     tracks: List<Track>,
     inMenu: Boolean = false,
 ) {
-    if (c.offline || c.profile?.downloadRole != true || tracks.isEmpty()) return
     val saved = c.music.library.sets.firstOrNull { it.id == id }
+    if (saved == null && (c.offline || c.profile?.downloadRole != true || tracks.isEmpty())) return
     val quality =
         if ("sparrowDownloadTranscoding" in c.capabilities) c.music.preferences.quality
         else DownloadQuality("original")
@@ -165,7 +167,23 @@ internal fun DownloadButton(
                     if (saved != null) "Remove" else "Download",
                     {
                         if (saved != null) c.music.unpin(id)
-                        else c.music.pin(DownloadSet(id, name, tracks, quality))
+                        else
+                            c.music.pin(
+                                DownloadSet(
+                                    id,
+                                    name,
+                                    tracks,
+                                    quality,
+                                    album =
+                                        c.selectedAlbum
+                                            ?.takeIf { id == "album:${it.id}" }
+                                            ?.copy(song = emptyList()),
+                                    playlist =
+                                        c.selectedPlaylist
+                                            ?.takeIf { id == "playlist:${it.id}" }
+                                            ?.copy(entry = emptyList()),
+                                )
+                            )
                         confirm = false
                     },
                     primary = true,
@@ -179,54 +197,142 @@ internal fun DownloadButton(
 internal fun DownloadsPage(c: PlayerController) {
     val media = c.music.library
     var removing by remember { mutableStateOf<DownloadSet?>(null) }
+    var confirmRemove by remember { mutableStateOf(false) }
     LazyColumn(
         Modifier.fillMaxSize(),
+        state = rememberSessionList(c, c.scrollKey("main")),
         contentPadding = PaddingValues(15.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         item {
-            Text(if (c.offline) "Offline · Saved on this device" else c.music.status, color = Muted)
-        }
-        item { FlatButton("Downloads & Cache", { c.navigate("Downloads & Cache") }) }
-        if (c.offline) item { FlatButton("Reconnect", c::reconnect) }
-        items(media.sets, key = { "set:${it.id}" }) { set ->
-            val ready = set.tracks.filter { it.id in media.copies }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text(set.name)
+                    Text("Saved on this device", fontSize = 17.sp)
                     Text(
-                        "${ready.size}/${set.tracks.size} ready · ${set.quality.label}",
-                        fontSize = 13.sp,
+                        "Downloaded music is also available in Library when offline.",
                         color = Muted,
+                        fontSize = 13.sp,
                     )
                 }
-                Control(
-                    Res.drawable.ic_play_arrow,
-                    "Play ${set.name}",
-                    enabled = ready.isNotEmpty(),
-                ) {
-                    c.play(ready)
+                Control(Res.drawable.ic_settings, "Downloads & Cache") {
+                    c.navigate("Downloads & Cache")
                 }
-                Control(Res.drawable.ic_close, "Remove ${set.name}") { removing = set }
             }
+            if (c.offline) FlatButton("Reconnect", c::reconnect)
         }
-        item { Text("Available tracks (${media.copies.size})") }
-        val tracks = media.copies.values.map { it.track }
-        items(tracks.size, key = { "song:${tracks[it].id}" }) { i ->
-            val track = tracks[i]
-            SettingsRow(
-                track.title,
-                track.artist,
-                Res.drawable.ic_play_arrow,
-                { c.play(tracks, i) },
-            )
+        if (media.sets.isEmpty())
+            item {
+                Text(
+                    "No downloads yet. Save an album, playlist or track from its menu.",
+                    color = Muted,
+                )
+            }
+        for ((kind, title) in
+            listOf("album:" to "Albums", "playlist:" to "Playlists", "track:" to "Tracks")) {
+            val sets = media.sets.filter { it.id.startsWith(kind) }
+            if (sets.isEmpty()) continue
+            item {
+                Text(title, fontSize = 18.sp)
+                HorizontalDivider(color = Muted.copy(alpha = .15f))
+            }
+            items(sets, key = { it.id }) { set ->
+                val ready = media.ready(set)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Row(
+                        Modifier.weight(1f).clickable(
+                            enabled = !c.offline || ready.isNotEmpty(),
+                            role = Role.Button,
+                        ) {
+                            c.openDownload(set)
+                        },
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        DownloadArtwork(c, set)
+                        Column(Modifier.weight(1f)) {
+                            Text(set.name, fontSize = 16.sp)
+                            if (kind == "album:")
+                                Text(
+                                    set.album?.artist ?: set.tracks.firstOrNull()?.artist.orEmpty(),
+                                    fontSize = 13.sp,
+                                    color = Muted,
+                                )
+                            Text(
+                                if (ready.size == set.tracks.size)
+                                    "${ready.size} ${if (ready.size == 1) "track" else "tracks"} · Downloaded"
+                                else "${ready.size}/${set.tracks.size} ready",
+                                fontSize = 13.sp,
+                                color = Muted,
+                            )
+                            if (ready.size < set.tracks.size)
+                                LinearProgressIndicator(
+                                    progress = {
+                                        ready.size.toFloat() / set.tracks.size.coerceAtLeast(1)
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                        }
+                    }
+                    Control(Res.drawable.ic_more_vert, "Manage ${set.name}") {
+                        removing = set
+                        confirmRemove = false
+                    }
+                }
+            }
         }
     }
     removing?.let { set ->
-        ContextSheet("Remove ${set.name}?", { removing = null }) {
-            MenuAction("Remove", Res.drawable.ic_close) {
-                c.music.unpin(set.id)
-                removing = null
+        val tracks = if (c.offline) media.ready(set) else set.tracks
+        ContextSheet(if (confirmRemove) "Remove ${set.name}?" else set.name, { removing = null }) {
+            if (confirmRemove) {
+                MenuAction("Remove", Res.drawable.ic_close) {
+                    c.music.unpin(set.id)
+                    removing = null
+                }
+            } else {
+                MenuAction("Play", Res.drawable.ic_play_arrow, enabled = tracks.isNotEmpty()) {
+                    removing = null
+                    c.play(tracks)
+                }
+                MenuAction("Shuffle", Res.drawable.ic_shuffle, enabled = tracks.isNotEmpty()) {
+                    removing = null
+                    c.play(tracks.shuffled())
+                }
+                MenuAction("Remove download", Res.drawable.ic_close, next = true) {
+                    confirmRemove = true
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DownloadArtwork(c: PlayerController, set: DownloadSet) {
+    val client = requireNotNull(c.client)
+    val covers =
+        if (set.id.startsWith("playlist:")) set.tracks.mapNotNull { it.coverArt }.distinct().take(4)
+        else listOfNotNull(set.coverArt)
+    val modifier = Modifier.size(64.dp).clip(RoundedCornerShape(5.dp))
+    if (covers.size <= 1) {
+        Art(client, covers.firstOrNull(), modifier)
+    } else {
+        Row(modifier, horizontalArrangement = Arrangement.spacedBy(1.dp)) {
+            val split = (covers.size + 1) / 2
+            for (column in listOf(covers.take(split), covers.drop(split))) {
+                Column(
+                    Modifier.weight(1f).fillMaxHeight(),
+                    verticalArrangement = Arrangement.spacedBy(1.dp),
+                ) {
+                    for (cover in column) Art(
+                        client,
+                        cover,
+                        Modifier.weight(1f).fillMaxWidth(),
+                        size = 128,
+                    )
+                }
             }
         }
     }
