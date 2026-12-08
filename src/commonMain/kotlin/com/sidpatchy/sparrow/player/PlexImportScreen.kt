@@ -171,7 +171,7 @@ internal fun PlexImportScreen(c: PlayerController, client: OpenSubsonicClient) {
                                 }
                         }
                     }
-                    val editable = !busy && !running && current.state != "imported"
+                    val editable = !busy && !running && !confirm && current.state != "imported"
                     if (current.state != "imported") {
                         SettingsGroup("LIBRARIES") {
                             current.inventory.libraries.forEach { library ->
@@ -341,68 +341,75 @@ internal fun PlexImportScreen(c: PlayerController, client: OpenSubsonicClient) {
                         current.state == "previewed" &&
                             previewMapping != null &&
                             runCatching { mapping() == previewMapping }.getOrDefault(false)
-                    if (canConfirm)
+                    if (confirm && canConfirm) {
                         Text(
-                            "Preview complete. Review the report above before confirming.",
-                            fontSize = 13.sp,
-                            color = Muted,
+                            "Import the previewed library and listener mappings? The full original snapshot will be preserved. Existing plays from this source will not be duplicated.",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
                         )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FlatButton(
-                            if (current.state == "imported") "Import another snapshot"
-                            else "Cancel import",
-                            {
-                                run {
-                                    api.cancelPlexImport(current.id)
-                                    status = null
-                                }
-                            },
-                            Modifier.weight(1f),
-                            enabled = !busy && !running,
-                        )
-                        if (current.state != "imported") {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             FlatButton(
-                                if (canConfirm) "Confirm import…" else "Preview import",
+                                "Back",
+                                { confirm = false },
+                                Modifier.weight(1f),
+                                enabled = !busy,
+                            )
+                            FlatButton(
+                                "Import",
                                 {
-                                    if (canConfirm) confirm = true
-                                    else
-                                        run {
-                                            val selected = mapping()
-                                            status = api.previewPlexImport(current.id, selected)
-                                            previewMapping = selected
-                                        }
+                                    confirm = false
+                                    run { status = api.commitPlexImport(current.id) }
                                 },
                                 Modifier.weight(1f),
-                                enabled =
-                                    !busy &&
-                                        !running &&
-                                        sections.isNotEmpty() &&
-                                        accounts.isNotEmpty(),
+                                enabled = !busy,
                                 primary = true,
                             )
+                        }
+                    } else {
+                        if (canConfirm)
+                            Text(
+                                "Preview complete. Review the report above before confirming.",
+                                fontSize = 13.sp,
+                                color = Muted,
+                            )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FlatButton(
+                                if (current.state == "imported") "Import another snapshot"
+                                else "Cancel import",
+                                {
+                                    run {
+                                        api.cancelPlexImport(current.id)
+                                        status = null
+                                    }
+                                },
+                                Modifier.weight(1f),
+                                enabled = !busy && !running,
+                            )
+                            if (current.state != "imported") {
+                                FlatButton(
+                                    if (canConfirm) "Confirm import…" else "Preview import",
+                                    {
+                                        if (canConfirm) confirm = true
+                                        else
+                                            run {
+                                                val selected = mapping()
+                                                status = api.previewPlexImport(current.id, selected)
+                                                previewMapping = selected
+                                            }
+                                    },
+                                    Modifier.weight(1f),
+                                    enabled =
+                                        !busy &&
+                                            !running &&
+                                            sections.isNotEmpty() &&
+                                            accounts.isNotEmpty(),
+                                    primary = true,
+                                )
+                            }
                         }
                     }
                 }
             }
         }
     }
-    if (confirm)
-        AlertDialog(
-            onDismissRequest = { confirm = false },
-            title = { Text("Import Plex data?") },
-            text = {
-                Text(
-                    "The previewed library and account mappings will be imported. The full original database will be preserved privately. Existing plays from this source will not be duplicated."
-                )
-            },
-            confirmButton = {
-                TextButton({
-                    confirm = false
-                    status?.let { current -> run { status = api.commitPlexImport(current.id) } }
-                }) {
-                    Text("Import")
-                }
-            },
-            dismissButton = { TextButton({ confirm = false }) { Text("Cancel") } },
-        )
 }
