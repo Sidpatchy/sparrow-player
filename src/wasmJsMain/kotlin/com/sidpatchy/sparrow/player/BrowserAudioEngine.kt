@@ -1,0 +1,76 @@
+package com.sidpatchy.sparrow.player
+
+import com.sidpatchy.sparrow.opensubsonic.*
+import kotlinx.browser.document
+import kotlinx.coroutines.await
+import org.w3c.dom.HTMLAudioElement
+
+class BrowserAudioEngine : AudioEngine {
+    private val audio =
+        (document.createElement("audio") as HTMLAudioElement).apply { preload = "metadata" }
+    private var source: Pair<OpenSubsonicClient, Track>? = null
+    private var transcoded = false
+    private var offset = 0L
+
+    private suspend fun open(
+        client: OpenSubsonicClient,
+        track: Track,
+        positionMs: Long,
+        format: String,
+    ) {
+        offset = if (format == "raw") 0 else positionMs / 1000 * 1000
+        audio.src = client.streamUrl(track.id, format, offset / 1000)
+        audio.load()
+        if (format == "raw" && positionMs > 0) audio.currentTime = positionMs / 1000.0
+        audio.play().await()
+    }
+
+    override suspend fun load(client: OpenSubsonicClient, track: Track, positionMs: Long) {
+        require(client.credentials !is Credentials.Bearer) {
+            "Use an API key or app password for browser playback"
+        }
+        source = client to track
+        transcoded = false
+        try {
+            open(client, track, positionMs, "raw")
+        } catch (failure: Exception) {
+            if (failure is kotlinx.coroutines.CancellationException) throw failure
+            transcoded = true
+            open(client, track, positionMs, "mp3")
+        }
+    }
+
+    override suspend fun pause(paused: Boolean) {
+        if (paused) audio.pause() else audio.play().await()
+    }
+
+    override suspend fun seek(positionMs: Long) {
+        if (!transcoded) audio.currentTime = positionMs / 1000.0
+        else {
+            val (client, track) = source ?: return
+            val paused = audio.paused
+            open(client, track, positionMs, "mp3")
+            if (paused) audio.pause()
+        }
+    }
+
+    override suspend fun volume(value: Int) {
+        audio.volume = value.coerceIn(0, 100) / 100.0
+    }
+
+    override suspend fun state(): AudioState {
+        check(audio.error == null) { "Browser audio failed" }
+        return AudioState(offset + (audio.currentTime * 1000).toLong(), audio.paused, audio.ended)
+    }
+
+    override suspend fun stop() {
+        close()
+    }
+
+    override fun close() {
+        audio.pause()
+        audio.removeAttribute("src")
+        audio.load()
+        source = null
+    }
+}

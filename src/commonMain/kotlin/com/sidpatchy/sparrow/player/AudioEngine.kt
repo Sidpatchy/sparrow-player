@@ -1,0 +1,26 @@
+package com.sidpatchy.sparrow.player
+
+import com.sidpatchy.sparrow.opensubsonic.OpenSubsonicClient
+import com.sidpatchy.sparrow.opensubsonic.Track
+
+interface AudioEngine {
+    suspend fun load(client: OpenSubsonicClient, track: Track, positionMs: Long)
+
+    suspend fun pause(paused: Boolean)
+
+    suspend fun seek(positionMs: Long)
+
+    suspend fun volume(value: Int)
+
+    suspend fun state(): AudioState
+
+    suspend fun stop()
+
+    fun close()
+}
+
+data class AudioState(
+    val positionMs: Long = 0,
+    val paused: Boolean = true,
+    val ended: Boolean = false,
+)
