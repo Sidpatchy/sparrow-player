@@ -549,6 +549,22 @@ class PlayerController(
         )
     }
 
+    suspend fun setupRequired(url: String): Boolean {
+        val api = SparrowClient(endpointClient(url, Credentials.CookieSession()))
+        return api.setupRequired()
+    }
+
+    fun setupServer(url: String, code: String, username: String, password: String) = task {
+        val connection = endpointClient(url, Credentials.Password(username.trim(), password))
+        SparrowClient(connection).completeSetup(code.trim(), username.trim(), password)
+        connectForLogin(connection, username.trim())
+        activeTab = "Settings"
+        showPage("Settings")
+        history.clear()
+        pushScreen()
+        showPage("Server")
+    }
+
     private suspend fun supportsBrowserSession(connection: OpenSubsonicClient): Boolean {
         if (connection.baseUrl != browserOrigin) return false
         return try {

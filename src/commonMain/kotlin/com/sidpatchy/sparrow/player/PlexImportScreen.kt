@@ -125,7 +125,7 @@ internal fun PlexImportScreen(c: PlayerController, client: OpenSubsonicClient) {
                                 singleLine = true,
                             )
                             Text(
-                                "Use a consistent standalone library database backup. The path is on the Sparrow server; audio files, Plex artwork bundles, analysis sidecars and companion databases are not contained in this snapshot.",
+                                "Use a consistent standalone library database backup. Choose a file on this device or enter a path on the Sparrow server. Audio files, Plex artwork bundles, analysis sidecars and companion databases are not contained in this snapshot.",
                                 fontSize = 13.sp,
                                 color = Muted,
                             )
@@ -140,6 +140,25 @@ internal fun PlexImportScreen(c: PlayerController, client: OpenSubsonicClient) {
                                 enabled = !busy && path.isNotBlank() && source.isNotBlank(),
                                 primary = true,
                             )
+                            if ("sparrowPlexUpload" in c.capabilities)
+                                FlatButton(
+                                    "Upload local database…",
+                                    {
+                                        run {
+                                            uploadLocalPlexSnapshot(api, source.trim())?.let {
+                                                status = it
+                                            }
+                                        }
+                                    },
+                                    Modifier.fillMaxWidth(),
+                                    enabled = !busy && source.isNotBlank(),
+                                )
+                            if (busy)
+                                Text(
+                                    "Copying or inspecting snapshot…",
+                                    color = Muted,
+                                    fontSize = 13.sp,
+                                )
                         }
                     }
                 } else {

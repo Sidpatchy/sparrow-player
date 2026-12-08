@@ -6,6 +6,31 @@ globalThis.sparrowOffline = (() => {
   const path = key => new URL("./_audio/" + encodeURIComponent(key), document.baseURI).href;
   const catalogPath = key => new URL("./_catalog/" + encodeURIComponent(key), document.baseURI).href;
   return {
+    uploadPlex(url, bearer) {
+      return new Promise((resolve, reject) => {
+        const input = document.createElement("input");
+        input.type = "file";
+        input.addEventListener("cancel", () => resolve(null), {once: true});
+        input.addEventListener("change", async () => {
+          const file = input.files?.[0];
+          if (!file) return resolve(null);
+          try {
+            if (!file.size || file.size > 8 * 1024 ** 3)
+              throw new Error("Choose a snapshot no larger than 8 GiB");
+            const target = new URL(url);
+            target.searchParams.set("filename", file.name);
+            const headers = {"Content-Type": "application/octet-stream"};
+            if (bearer) headers.Authorization = `Bearer ${bearer}`;
+            const response = await fetch(target, {method: "POST", body: file, headers, cache: "no-store", redirect: "error"});
+            if (!response.ok) throw new Error(`Upload failed (HTTP ${response.status})`);
+            resolve(await response.text());
+          } catch (error) {
+            reject(error);
+          }
+        }, {once: true});
+        input.click();
+      });
+    },
     pickPortrait() {
       return new Promise((resolve, reject) => {
         const input = document.createElement("input");

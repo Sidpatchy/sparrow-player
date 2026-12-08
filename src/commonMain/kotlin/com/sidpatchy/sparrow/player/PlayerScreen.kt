@@ -413,14 +413,32 @@ private fun Login(c: PlayerController, initialServer: String) {
     var password by remember { mutableStateOf("") }
     var apiKey by remember { mutableStateOf(c.savedConnection?.credentialKind == "apiKey") }
     var passwordFocused by remember { mutableStateOf(false) }
+    var setupRequired by remember(server) { mutableStateOf(false) }
+    var setupCode by remember(server) { mutableStateOf("") }
+    LaunchedEffect(server) {
+        delay(400)
+        if (server.isNotBlank()) {
+            try {
+                setupRequired = c.setupRequired(server)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                setupRequired = false
+            }
+        }
+    }
     val focus = LocalFocusManager.current
     val canSignIn =
-        !c.busy && server.isNotBlank() && password.isNotBlank() && (apiKey || user.isNotBlank())
+        !c.busy &&
+            server.isNotBlank() &&
+            password.isNotBlank() &&
+            (if (setupRequired) user.isNotBlank() && setupCode.isNotBlank() && password.length >= 8
+            else apiKey || user.isNotBlank())
     val signIn = {
-        if (
-            !c.busy && server.isNotBlank() && password.isNotBlank() && (apiKey || user.isNotBlank())
-        )
-            c.login(server, user, password, apiKey)
+        if (canSignIn) {
+            if (setupRequired) c.setupServer(server, setupCode, user, password)
+            else c.login(server, user, password, apiKey)
+        }
     }
     BrowserLoginEnterHandler(passwordFocused, signIn)
     Box(Modifier.fillMaxSize().padding(20.dp), contentAlignment = Alignment.Center) {
@@ -435,7 +453,11 @@ private fun Login(c: PlayerController, initialServer: String) {
                 LocalPalette.current.accent,
             )
             Text("Sparrow", fontSize = 38.sp, fontWeight = FontWeight.SemiBold)
-            Text("Connect to your music server", color = Muted, fontSize = 16.sp)
+            Text(
+                if (setupRequired) "Set up your music server" else "Connect to your music server",
+                color = Muted,
+                fontSize = 16.sp,
+            )
             OutlinedTextField(
                 server,
                 { server = it },
@@ -451,10 +473,31 @@ private fun Login(c: PlayerController, initialServer: String) {
                         }
                     ),
             )
+            if (setupRequired) {
+                Text(
+                    "Create the first administrator. Find the one-time setup code in the Sparrow server console.",
+                    color = Muted,
+                    fontSize = 14.sp,
+                )
+                OutlinedTextField(
+                    setupCode,
+                    { setupCode = it },
+                    Modifier.fillMaxWidth(),
+                    label = { Text("Setup code") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    enabled = !c.busy,
+                )
+            }
             OutlinedTextField(
                 user,
                 { user = it },
-                label = { Text(if (apiKey) "Username (optional)" else "Username") },
+                label = {
+                    Text(
+                        if (setupRequired) "Administrator username"
+                        else if (apiKey) "Username (optional)" else "Username"
+                    )
+                },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
                 enabled = !c.busy,
@@ -469,7 +512,7 @@ private fun Login(c: PlayerController, initialServer: String) {
             OutlinedTextField(
                 password,
                 { password = it },
-                label = { Text(if (apiKey) "API key" else "Password") },
+                label = { Text(if (!setupRequired && apiKey) "API key" else "Password") },
                 singleLine = true,
                 visualTransformation = PasswordVisualTransformation(),
                 modifier =
@@ -492,23 +535,25 @@ private fun Login(c: PlayerController, initialServer: String) {
                     ),
                 keyboardActions = KeyboardActions(onDone = { signIn() }),
             )
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(apiKey, { apiKey = it })
-                Text("Use API key")
-            }
+            if (!setupRequired)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(apiKey, { apiKey = it })
+                    Text("Use API key")
+                }
             FlatButton(
-                "Sign in",
+                if (setupRequired) "Create administrator" else "Sign in",
                 signIn,
                 modifier = Modifier.fillMaxWidth(),
                 enabled = canSignIn,
                 primary = true,
             )
-            FlatButton(
-                "Sign in with Authentik",
-                { c.loginOidc(server) },
-                modifier = Modifier.fillMaxWidth(),
-                enabled = !c.busy,
-            )
+            if (!setupRequired)
+                FlatButton(
+                    "Sign in with Authentik",
+                    { c.loginOidc(server) },
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !c.busy,
+                )
             c.deviceCode?.let {
                 Text("Enter code $it in your browser", fontWeight = FontWeight.Bold)
                 Button(c::openDeviceVerification) { Text("Open Authentik") }
