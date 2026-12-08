@@ -689,6 +689,8 @@ private fun Content(c: PlayerController, client: OpenSubsonicClient) {
                 }
             }
         c.page == "Search" -> Search(c, client)
+        c.page in chartPages -> ListeningChartPage(c, client)
+        c.page == "Import from Plex" -> PlexImportScreen(c, client)
         c.page == "Downloads" -> DownloadsPage(c)
         c.page in
             setOf(
@@ -1156,6 +1158,7 @@ private fun ArtistDetail(c: PlayerController, client: OpenSubsonicClient, artist
                     verticalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Column {
+                        Text(artist.name, fontSize = 26.sp, fontWeight = FontWeight.Bold)
                         Text(
                             "${albums.size} ${if (albums.size == 1) "release" else "releases"}",
                             fontSize = 15.sp,
@@ -1646,9 +1649,7 @@ private fun Search(c: PlayerController, client: OpenSubsonicClient) {
             }
         }
         if (query.isBlank()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("Find an artist, album or track.", color = Muted, fontSize = 15.sp)
-            }
+            ListeningChartMenu(c, client)
             return@Column
         }
         LazyColumn(state = rememberSessionList(c, c.scrollKey("results"))) {
@@ -1807,16 +1808,30 @@ private fun NowPlaying(
 ) {
     var sideQueueVisible by c::sideQueueVisible
     var menuOpen by remember { mutableStateOf(false) }
-    val waveform by
-        produceState<com.sidpatchy.sparrow.extensions.Waveform?>(null, client, track.id) {
-            value = null
-            if ("sparrowExperience" in c.capabilities)
-                try {
-                    value = SparrowClient(client).waveform(track.id)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {}
+    val inlineWaveform = remember(track.sparrowWaveform) { decodeWaveform(track) }
+    val fetched by
+        key(track.id, client) {
+            produceState<com.sidpatchy.sparrow.extensions.Waveform?>(
+                null,
+                client,
+                track.id,
+                track.sparrowWaveform,
+            ) {
+                if (
+                    inlineWaveform == null &&
+                        track.id !in c.waveformCache &&
+                        !c.offline &&
+                        "sparrowExperience" in c.capabilities
+                )
+                    try {
+                        val result = SparrowClient(client).waveform(track.id)
+                        if (result.peak.isNotEmpty()) value = result
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {}
+            }
         }
+    val waveform = inlineWaveform ?: c.waveformCache[track.id] ?: fetched
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val width = maxWidth
         val height = maxHeight

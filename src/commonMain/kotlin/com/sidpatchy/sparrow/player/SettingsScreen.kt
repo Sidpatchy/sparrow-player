@@ -46,8 +46,13 @@ internal fun SettingsGroup(title: String, content: @Composable ColumnScope.() ->
             fontSize = 16.sp,
             fontWeight = FontWeight.Bold,
         )
-        HorizontalDivider(color = Color.White.copy(alpha = .13f))
-        Column(content = content)
+        Column(
+            Modifier.fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(Color.White.copy(alpha = .06f))
+                .padding(vertical = 4.dp),
+            content = content,
+        )
     }
 }
 
@@ -177,58 +182,66 @@ internal fun Settings(c: PlayerController) {
                     Res.drawable.ic_library_music,
                 )
             else ->
-                Column {
-                    SettingsRow(
-                        "Account",
-                        c.profile?.username.orEmpty(),
-                        Res.drawable.ic_person,
-                        { c.navigate("Account") },
-                    )
-                    SettingsRow(
-                        "Source",
-                        c.client?.baseUrl.orEmpty(),
-                        Res.drawable.ic_library_music,
-                        { c.navigate("Source") },
-                    )
-                    SettingsRow(
-                        "Playback",
-                        "Audio and volume",
-                        Res.drawable.ic_volume_up,
-                        { c.navigate("Playback") },
-                    )
-                    SettingsRow(
-                        "Appearance",
-                        "Colors, navigation and player motion",
-                        Res.drawable.ic_settings,
-                        { c.navigate("Appearance") },
-                    )
-                    SettingsRow(
-                        "Downloads & Cache",
-                        "Offline quality, queue and storage",
-                        Res.drawable.ic_download,
-                        { c.navigate("Downloads & Cache") },
-                    )
-                    if (c.profile?.adminRole == true)
+                Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
+                    SettingsGroup("YOUR ACCOUNT") {
                         SettingsRow(
-                            "Server",
-                            "Manage library, scanning and users",
-                            Res.drawable.ic_settings,
-                            { c.navigate("Server") },
+                            "Account",
+                            c.profile?.username.orEmpty(),
+                            Res.drawable.ic_person,
+                            { c.navigate("Account") },
                         )
-                    SettingsRow(
-                        "About",
-                        "Sparrow Player",
-                        Res.drawable.ic_library_music,
-                        { c.navigate("About") },
-                    )
-                    SettingsDivider()
-                    SettingsRow(
-                        "Disconnect",
-                        "Sign out of this server",
-                        Res.drawable.ic_power_settings_new,
-                        { disconnect = true },
-                        destructive = true,
-                    )
+                        SettingsRow(
+                            "Connection",
+                            c.client?.baseUrl.orEmpty(),
+                            Res.drawable.ic_library_music,
+                            { c.navigate("Source") },
+                        )
+                    }
+                    SettingsGroup("PLAYER") {
+                        SettingsRow(
+                            "Playback",
+                            "Audio and volume",
+                            Res.drawable.ic_volume_up,
+                            { c.navigate("Playback") },
+                        )
+                        SettingsRow(
+                            "Appearance",
+                            "Colors, navigation and player motion",
+                            Res.drawable.ic_settings,
+                            { c.navigate("Appearance") },
+                        )
+                        SettingsRow(
+                            "Downloads & Cache",
+                            "Offline quality, queue and storage",
+                            Res.drawable.ic_download,
+                            { c.navigate("Downloads & Cache") },
+                        )
+                    }
+                    if (c.profile?.adminRole == true)
+                        SettingsGroup("ADMINISTRATION") {
+                            SettingsRow(
+                                "Server administration",
+                                "Manage library, scanning and users",
+                                Res.drawable.ic_settings,
+                                { c.navigate("Server") },
+                            )
+                        }
+                    SettingsGroup("ABOUT") {
+                        SettingsRow(
+                            "About",
+                            "Sparrow Player",
+                            Res.drawable.ic_library_music,
+                            { c.navigate("About") },
+                        )
+                        SettingsDivider()
+                        SettingsRow(
+                            "Disconnect",
+                            "Sign out of this server",
+                            Res.drawable.ic_power_settings_new,
+                            { disconnect = true },
+                            destructive = true,
+                        )
+                    }
                 }
         }
     }

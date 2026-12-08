@@ -82,6 +82,7 @@ fun main() {
                 .apply { attachPersistence(PlayerSessionStore(BrowserPlayerStorage)) }
         }
         LaunchedEffect(controller) { controller.restoreLastSession() }
+        SystemMediaSession(controller)
         DisposableEffect(controller) {
             val persist: (Event) -> Unit = { controller.persistNow() }
             window.addEventListener("pagehide", persist)

@@ -416,6 +416,11 @@ class PlayerController(
     var scanStatus by mutableStateOf<ScanStatus?>(null)
         private set
 
+    internal var plexImportStatus by
+        mutableStateOf<com.sidpatchy.sparrow.extensions.PlexImportStatus?>(null)
+    internal val waveformCache =
+        mutableStateMapOf<String, com.sidpatchy.sparrow.extensions.Waveform>()
+
     val current: Track?
         get() = queue.getOrNull(index)
 
@@ -1671,6 +1676,16 @@ class PlayerController(
         }
     }
 
+    internal fun stopFromSystem() = playback {
+        if (loaded) audio.stop()
+        loaded = false
+        playing = false
+        position = 0
+        resumePending = false
+        updatePlaybackClock(false)
+        dirty = true
+    }
+
     fun next() = playback { advance(false) }
 
     private suspend fun advance(automatic: Boolean, pauseAfter: Boolean = false) {
@@ -1814,6 +1829,27 @@ class PlayerController(
     }
 
     init {
+        scope.launch {
+            snapshotFlow { Triple(client, offline, queue.drop(index.coerceAtLeast(0)).take(2)) }
+                .collectLatest { (conn, isOffline, tracks) ->
+                    if (conn == null || isOffline) return@collectLatest
+                    for (track in tracks) {
+                        if (track.sparrowWaveform != null || track.id in waveformCache) continue
+                        try {
+                            if ("sparrowExperience" in capabilities) {
+                                val wave = SparrowClient(conn).waveform(track.id)
+                                if (wave.peak.isNotEmpty()) {
+                                    if (waveformCache.size >= 64)
+                                        waveformCache.remove(waveformCache.keys.first())
+                                    waveformCache[track.id] = wave
+                                }
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {}
+                    }
+                }
+        }
         scope.launch {
             while (isActive) {
                 delay(30.seconds)
@@ -1993,6 +2029,8 @@ class PlayerController(
     }
 
     suspend fun disconnect() {
+        plexImportStatus = null
+        waveformCache.clear()
         work?.cancelAndJoin()
         playbackLock.withLock {
             val session = client?.takeIf {

@@ -31,6 +31,7 @@ fun main() = application {
             .apply { attachPersistence(store) }
     }
     LaunchedEffect(controller) { controller.restoreLastSession() }
+    SystemMediaSession(controller)
     val state =
         rememberWindowState(
             placement =

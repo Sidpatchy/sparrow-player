@@ -114,6 +114,15 @@ internal fun Management(controller: PlayerController) {
         }
         if ("sparrowMetadata" in controller.capabilities)
             controller.client?.let { MetadataServerSettings(it, controller) }
+        if ("sparrowPlexImport" in controller.capabilities)
+            SettingsGroup("MIGRATION") {
+                SettingsRow(
+                    "Import from Plex",
+                    "Inspect, map, preview and preserve a Plex database",
+                    Res.drawable.ic_library_music,
+                    { controller.navigate("Import from Plex") },
+                )
+            }
         if ("sparrowPlayerSettings" in controller.capabilities)
             SettingsGroup("PLAYER SETTINGS") {
                 controller.sourceSettings?.let { source ->
