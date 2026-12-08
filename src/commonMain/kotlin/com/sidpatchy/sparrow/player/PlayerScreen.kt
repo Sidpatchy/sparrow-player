@@ -1113,12 +1113,28 @@ private fun ArtistDetail(c: PlayerController, client: OpenSubsonicClient, artist
                 when {
                     "compilation" in types -> "COMPILATIONS"
                     "live" in types -> "LIVE RELEASES"
+                    "soundtrack" in types -> "SOUNDTRACKS"
                     "single" in types || "ep" in types -> "SINGLES & EPS"
                     "album" in types -> "ALBUMS"
-                    else -> "OTHER RELEASES"
+                    types.isEmpty() -> "UNCLASSIFIED"
+                    else -> types.first().uppercase()
                 }
             }
-            listOf("ALBUMS", "SINGLES & EPS", "LIVE RELEASES", "COMPILATIONS", "OTHER RELEASES")
+            (listOf("ALBUMS", "SINGLES & EPS", "LIVE RELEASES", "COMPILATIONS", "SOUNDTRACKS") +
+                    grouped.keys
+                        .filter {
+                            it !in
+                                setOf(
+                                    "ALBUMS",
+                                    "SINGLES & EPS",
+                                    "LIVE RELEASES",
+                                    "COMPILATIONS",
+                                    "SOUNDTRACKS",
+                                    "UNCLASSIFIED",
+                                )
+                        }
+                        .sorted() +
+                    "UNCLASSIFIED")
                 .mapNotNull { title -> grouped[title]?.let { title to it } }
         } else listOf("RELEASES" to albums)
     LazyVerticalGrid(

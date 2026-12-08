@@ -12,6 +12,7 @@ import androidx.compose.ui.unit.sp
 import com.sidpatchy.sparrow.extensions.*
 import com.sidpatchy.sparrow.opensubsonic.OpenSubsonicClient
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 internal data class MetadataTarget(val scope: String, val id: String)
@@ -46,10 +47,18 @@ internal fun MetadataEditorSheet(
     val reverts = remember(target) { mutableStateListOf<String>() }
     var portrait by remember(target) { mutableStateOf<String?>(null) }
     var revertPortrait by remember(target) { mutableStateOf(false) }
+    var artworkOption by remember(target) { mutableStateOf<String?>(null) }
+    var revertArtwork by remember(target) { mutableStateOf(false) }
     var preview by remember(target) { mutableStateOf<TagPreview?>(null) }
     var busy by remember(target) { mutableStateOf(false) }
     var message by remember(target) { mutableStateOf("") }
-    val changed = edits.isNotEmpty() || reverts.isNotEmpty() || portrait != null || revertPortrait
+    val changed =
+        edits.isNotEmpty() ||
+            reverts.isNotEmpty() ||
+            portrait != null ||
+            revertPortrait ||
+            artworkOption != null ||
+            revertArtwork
 
     fun run(action: suspend () -> Unit) {
         if (busy) return
@@ -117,11 +126,15 @@ internal fun MetadataEditorSheet(
                                         reverts.toSet(),
                                         portrait,
                                         revertPortrait,
+                                        artworkOption,
+                                        revertArtwork,
                                     )
                                 edits.clear()
                                 reverts.clear()
                                 portrait = null
                                 revertPortrait = false
+                                artworkOption = null
+                                revertArtwork = false
                                 message = "Saved to catalog"
                                 c.refreshMetadata()
                             }
@@ -220,6 +233,8 @@ internal fun MetadataEditorSheet(
                                     chooseArtistPortrait()?.let {
                                         portrait = it
                                         revertPortrait = false
+                                        artworkOption = null
+                                        revertArtwork = false
                                     }
                                 }
                             },
@@ -234,6 +249,76 @@ internal fun MetadataEditorSheet(
                                 },
                                 enabled = !busy,
                             )
+                    }
+                }
+                if (
+                    "sparrowOnlineArtwork" in c.capabilities &&
+                        (target.scope == "artist" || target.scope == "edition")
+                ) {
+                    Text("Online artwork", fontWeight = FontWeight.Bold)
+                    FlatButton(
+                        "Find artwork online",
+                        {
+                            run {
+                                var status = api.refreshMetadata(target.scope, target.id)
+                                while (status.scanning) {
+                                    delay(1000)
+                                    status = client.scanStatus()
+                                }
+                                metadata = api.metadata(target.scope, target.id)
+                                message =
+                                    status.error
+                                        ?: if (metadata?.artworkOptions.isNullOrEmpty())
+                                            "No matching online artwork found"
+                                        else "Choose an image and save"
+                                c.refreshMetadata()
+                            }
+                        },
+                        Modifier.fillMaxWidth(),
+                        enabled = !busy,
+                    )
+                    if (data.selectedArtwork != null || artworkOption != null) {
+                        FlatButton(
+                            "Use detected artwork",
+                            {
+                                artworkOption = null
+                                revertArtwork = data.selectedArtwork != null
+                            },
+                            enabled = !busy,
+                        )
+                    }
+                    for (option in data.artworkOptions) {
+                        val selected =
+                            artworkOption == option.id ||
+                                (artworkOption == null &&
+                                    !revertArtwork &&
+                                    portrait == null &&
+                                    data.selectedArtwork == option.id)
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                        ) {
+                            Art(client, option.coverArt, Modifier.size(80.dp), size = 256)
+                            Column(Modifier.weight(1f)) {
+                                Text(option.label)
+                                Text(option.source, fontSize = 11.sp, color = Muted)
+                            }
+                            RadioButton(
+                                selected,
+                                onClick = {
+                                    artworkOption = option.id
+                                    portrait = null
+                                    revertPortrait = false
+                                    revertArtwork = false
+                                },
+                                enabled = !busy,
+                                modifier =
+                                    Modifier.semantics {
+                                        contentDescription = "Choose ${option.label}"
+                                    },
+                            )
+                        }
                     }
                 }
                 if (target.scope == "track" && settings.writeback) {
@@ -262,7 +347,7 @@ internal fun MetadataEditorSheet(
 }
 
 @Composable
-internal fun MetadataServerSettings(client: OpenSubsonicClient) {
+internal fun MetadataServerSettings(client: OpenSubsonicClient, controller: PlayerController) {
     val api = remember(client) { SparrowClient(client) }
     val coroutine = rememberCoroutineScope()
     var settings by remember(client) { mutableStateOf<MetadataSettings?>(null) }
@@ -279,6 +364,34 @@ internal fun MetadataServerSettings(client: OpenSubsonicClient) {
     }
     SettingsGroup("METADATA") {
         settings?.let { value ->
+            if ("sparrowOnlineArtwork" in controller.capabilities)
+                FlatButton(
+                    "Fetch missing metadata and artwork",
+                    {
+                        if (!busy) {
+                            busy = true
+                            coroutine.launch {
+                                try {
+                                    var status = api.refreshMetadata()
+                                    while (status.scanning) {
+                                        delay(1000)
+                                        status = client.scanStatus()
+                                    }
+                                    error = status.error ?: "Online metadata refresh complete"
+                                    controller.refreshMetadata()
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    error = e.message ?: "Unable to refresh metadata"
+                                } finally {
+                                    busy = false
+                                }
+                            }
+                        }
+                    },
+                    Modifier.fillMaxWidth().padding(15.dp),
+                    enabled = !busy,
+                )
             Row(
                 Modifier.fillMaxWidth().padding(15.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),

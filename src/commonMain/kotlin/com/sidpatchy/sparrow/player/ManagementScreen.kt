@@ -113,7 +113,7 @@ internal fun Management(controller: PlayerController) {
             }
         }
         if ("sparrowMetadata" in controller.capabilities)
-            controller.client?.let { MetadataServerSettings(it) }
+            controller.client?.let { MetadataServerSettings(it, controller) }
         if ("sparrowPlayerSettings" in controller.capabilities)
             SettingsGroup("PLAYER SETTINGS") {
                 controller.sourceSettings?.let { source ->
