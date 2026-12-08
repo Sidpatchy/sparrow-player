@@ -420,11 +420,49 @@ class PlayerController(
         get() = queue.getOrNull(index)
 
     private var loaded = false
+        set(value) {
+            field = value
+            if (!value) playbackPathTrack = null
+        }
+
     internal var localQuality by mutableStateOf<DownloadQuality?>(null)
         private set
 
     internal var streamQuality by mutableStateOf<DownloadQuality?>(null)
         private set
+
+    internal var playbackLocalRoute by mutableStateOf<Boolean?>(null)
+        private set
+
+    internal var playbackPathTrack by mutableStateOf<String?>(null)
+        private set
+
+    internal var playbackOutput by mutableStateOf<String?>(null)
+        private set
+
+    internal var metadataTarget by mutableStateOf<MetadataTarget?>(null)
+
+    internal val canEditMetadata: Boolean
+        get() = !offline && profile?.adminRole == true && "sparrowMetadata" in capabilities
+
+    internal fun refreshMetadata() = task {
+        val conn = requireNotNull(client)
+        selectedArtist?.let { showArtist(it) }
+        val album = selectedAlbum?.id?.let { conn.album(it) }
+        if (album != null) showAlbum(album, exactEdition = true, push = false)
+        val currentAlbum =
+            current?.albumId?.let { id ->
+                if (id == album?.id) album else conn.album(id)
+            }
+        val tracks = (album?.song.orEmpty() + currentAlbum?.song.orEmpty()).associateBy { it.id }
+        if (tracks.isNotEmpty()) {
+            queue = queue.map { old ->
+                tracks[old.id]?.copy(userRating = old.userRating, starred = old.starred) ?: old
+            }
+            persistQueue()
+        }
+        music.refreshSavedAlbums(conn)
+    }
 
     private var resumePending = false
     private var dirty = false
@@ -869,6 +907,7 @@ class PlayerController(
             if (reconnecting) sessionStore?.navigation(identity)?.let { restoreNavigation(it) }
             else restoreLocalSession(identity, saved)
             activeSession = identity
+            scope.launch { music.refreshSavedAlbums(connection) }
             sessionStore?.rememberConnection(identity)
             persistNow()
             if (rememberSecret && browserOrigin == null) {
@@ -1289,11 +1328,12 @@ class PlayerController(
             return
         }
         albums = emptyList()
+        selectedArtist = conn.artist(artist.id)
         groups =
             if ("sparrowEditions" in capabilities) SparrowClient(conn).albumGroups(artist.id)
             else emptyList()
         albums =
-            if (groups.isEmpty()) conn.artist(artist.id).album
+            if (groups.isEmpty()) requireNotNull(selectedArtist).album
             else {
                 val sparrow = SparrowClient(conn)
                 groups.mapNotNull { sparrow.albumGroup(it.id).album }
@@ -1532,6 +1572,7 @@ class PlayerController(
 
     private suspend fun startCurrent(resume: Boolean = false) {
         val track = current ?: return
+        playbackPathTrack = null
         updatePlaybackClock()
         audio.volume(volume)
         val previous = requireNotNull(client)
@@ -1588,7 +1629,7 @@ class PlayerController(
             if (localConnection) prefs.localPlaybackQuality else prefs.remotePlaybackQuality
         val cap = profile?.maxBitRate ?: 0
         val quality =
-            if (cap > 0 && requested.format == "original") DownloadQuality("mp3", cap)
+            if (cap > 0 && requested.format == "original") DownloadQuality("mp3", minOf(cap, 320))
             else if (cap > 0) requested.copy(kbps = minOf(requested.kbps, cap)) else requested
         val local = music.source(track, if (offline) null else quality)
         localQuality = if (local == null) null else music.library.copies[track.id]?.quality
@@ -1602,6 +1643,15 @@ class PlayerController(
             if (quality.format == "original") "raw" else quality.format,
             if (quality.format == "original") 0 else quality.kbps,
         )
+        if (local == null) {
+            val actual = audio.activeStreamFormat
+            if (actual != null && actual != "raw" && actual != quality.format)
+                streamQuality =
+                    DownloadQuality(actual, if (quality.format == "original") 192 else quality.kbps)
+        }
+        playbackPathTrack = track.id
+        playbackLocalRoute = if (local == null) localConnection else null
+        playbackOutput = audio.outputDescription
     }
 
     fun togglePlayback() = playback {
@@ -1976,6 +2026,7 @@ class PlayerController(
                     if (identity != null) sessionStore?.forget(identity)
                     savedConnection = null
                     loaded = false
+                    metadataTarget = null
                     resumePending = false
                     playing = false
                     client = null

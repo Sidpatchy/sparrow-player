@@ -16,6 +16,9 @@ class BrowserAudioEngine : AudioEngine {
     private var streamFormat = "raw"
     private var streamBitrate = 0
 
+    override val activeStreamFormat: String?
+        get() = streamFormat.takeIf { source != null && localUrl == null }
+
     private suspend fun open(
         client: OpenSubsonicClient,
         track: Track,

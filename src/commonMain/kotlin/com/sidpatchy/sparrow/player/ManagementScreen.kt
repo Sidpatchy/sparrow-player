@@ -112,6 +112,8 @@ internal fun Management(controller: PlayerController) {
                 }
             }
         }
+        if ("sparrowMetadata" in controller.capabilities)
+            controller.client?.let { MetadataServerSettings(it) }
         if ("sparrowPlayerSettings" in controller.capabilities)
             SettingsGroup("PLAYER SETTINGS") {
                 controller.sourceSettings?.let { source ->
@@ -364,6 +366,12 @@ private fun AdminPreferenceDialog(c: PlayerController, values: Map<String, Strin
                 }
                 PreferenceToggle("Animate album cover", edited.coverMotion) {
                     edited = edited.copy(coverMotion = it)
+                }
+                PreferenceToggle("Large release covers", edited.largeArtistCovers) {
+                    edited = edited.copy(largeArtistCovers = it)
+                }
+                PreferenceToggle("Group releases by type", edited.groupArtistReleases) {
+                    edited = edited.copy(groupArtistReleases = it)
                 }
                 Text("Background saturation · ${edited.backgroundSaturation}%")
                 Slider(

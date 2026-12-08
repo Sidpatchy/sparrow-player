@@ -3,6 +3,9 @@ package com.sidpatchy.sparrow.player
 import androidx.compose.animation.*
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -390,6 +393,11 @@ fun PlayerScreen(
                                 },
                             )
                         }
+                        controller.metadataTarget?.let { target ->
+                            controller.client?.let { client ->
+                                MetadataEditorSheet(controller, client, target)
+                            }
+                        }
                         ContextSheetOverlay(sheets)
                     }
                 }
@@ -559,13 +567,14 @@ private fun Header(c: PlayerController) {
             val title =
                 if (c.page == "Home") "Music"
                 else c.selectedAlbum?.name ?: c.selectedPlaylist?.name ?: c.page
-            Text(
-                title,
-                fontSize = 17.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            if (c.selectedArtist == null)
+                Text(
+                    title,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             if (c.page == "Home")
                 Text(
                     "on ${c.client?.baseUrl?.substringAfter("://")?.substringBefore('/')}",
@@ -1089,11 +1098,33 @@ private fun AlbumTile(
 @Composable
 private fun ArtistDetail(c: PlayerController, client: OpenSubsonicClient, artist: Artist) {
     val albums =
-        if (c.offline) c.albums else c.albums.distinctBy { it.sparrowAlbumGroupId ?: it.id }
+        (if (c.offline) c.albums else c.albums.distinctBy { it.sparrowAlbumGroupId ?: it.id })
+            .sortedWith(
+                compareByDescending<Album> { it.originalReleaseDate?.year ?: it.year ?: 0 }
+                    .thenByDescending { it.originalReleaseDate?.month ?: 0 }
+                    .thenByDescending { it.originalReleaseDate?.day ?: 0 }
+                    .thenBy { it.name.lowercase() }
+            )
+    val large = c.music.preferences.largeArtistCovers
+    val sections =
+        if (c.music.preferences.groupArtistReleases) {
+            val grouped = albums.groupBy { album ->
+                val types = album.releaseTypes.map { it.lowercase() }
+                when {
+                    "compilation" in types -> "COMPILATIONS"
+                    "live" in types -> "LIVE RELEASES"
+                    "single" in types || "ep" in types -> "SINGLES & EPS"
+                    "album" in types -> "ALBUMS"
+                    else -> "OTHER RELEASES"
+                }
+            }
+            listOf("ALBUMS", "SINGLES & EPS", "LIVE RELEASES", "COMPILATIONS", "OTHER RELEASES")
+                .mapNotNull { title -> grouped[title]?.let { title to it } }
+        } else listOf("RELEASES" to albums)
     LazyVerticalGrid(
-        GridCells.Adaptive(120.dp),
+        if (large) GridCells.Adaptive(150.dp) else GridCells.Fixed(1),
         Modifier.fillMaxSize(),
-        state = rememberSessionGrid(c, c.scrollKey("main")),
+        state = rememberSessionGrid(c, c.scrollKey(if (large) "artist-grid" else "artist-list")),
         contentPadding = PaddingValues(15.dp),
         horizontalArrangement = Arrangement.spacedBy(15.dp),
         verticalArrangement = Arrangement.spacedBy(15.dp),
@@ -1110,13 +1141,7 @@ private fun ArtistDetail(c: PlayerController, client: OpenSubsonicClient, artist
                 ) {
                     Column {
                         Text(
-                            artist.name,
-                            fontSize = 17.sp,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            "${albums.size} ${if (albums.size == 1) "album" else "albums"}",
+                            "${albums.size} ${if (albums.size == 1) "release" else "releases"}",
                             fontSize = 15.sp,
                             color = Muted,
                         )
@@ -1139,12 +1164,59 @@ private fun ArtistDetail(c: PlayerController, client: OpenSubsonicClient, artist
                         Control(Res.drawable.ic_playlist_add, "Add artist to queue") {
                             c.playArtists(listOf(artist), enqueue = true)
                         }
+                        if (c.canEditMetadata)
+                            Control(Res.drawable.ic_more_vert, "Edit artist metadata") {
+                                c.metadataTarget = MetadataTarget("artist", artist.id)
+                            }
                     }
                 }
             }
         }
-        item(span = { GridItemSpan(maxLineSpan) }) { Section("ALBUMS") }
-        items(albums, key = { it.id }) { AlbumTile(c, client, it, Modifier.fillMaxWidth()) }
+        sections.forEach { (title, releases) ->
+            item(span = { GridItemSpan(maxLineSpan) }) { Section(title) }
+            items(releases, key = { it.id }) { album ->
+                val year = album.originalReleaseDate?.year ?: album.year
+                if (large) {
+                    Column(Modifier.fillMaxWidth().clickable { c.openAlbum(album) }) {
+                        Art(
+                            client,
+                            album.coverArt,
+                            Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(4.dp)),
+                        )
+                        Text(
+                            album.name,
+                            Modifier.padding(top = 7.dp),
+                            fontSize = 15.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        year?.let { Text(it.toString(), color = Muted, fontSize = 13.sp) }
+                    }
+                } else {
+                    Row(
+                        Modifier.fillMaxWidth().clickable { c.openAlbum(album) },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Art(
+                            client,
+                            album.coverArt,
+                            Modifier.size(60.dp).clip(RoundedCornerShape(4.dp)),
+                            size = 128,
+                        )
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                album.name,
+                                fontSize = 16.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            year?.let { Text(it.toString(), color = Muted, fontSize = 13.sp) }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1275,10 +1347,22 @@ private fun AlbumDetail(c: PlayerController, client: OpenSubsonicClient, album: 
 @Composable
 private fun AlbumActions(c: PlayerController, album: Album, dismiss: () -> Unit) {
     var editions by remember(album.id) { mutableStateOf(false) }
+    var editTracks by remember(album.id) { mutableStateOf(false) }
     val group = c.selectedGroup
     val hasTracks = album.song.isNotEmpty()
-    ContextSheet(if (editions) "Editions" else album.name, dismiss) {
-        if (editions && group != null) {
+    ContextSheet(
+        if (editTracks) "Edit track metadata" else if (editions) "Editions" else album.name,
+        dismiss,
+    ) {
+        if (editTracks) {
+            MenuAction("Back", Res.drawable.ic_arrow_back) { editTracks = false }
+            album.song.forEach { track ->
+                MenuAction(track.title, Res.drawable.ic_settings, next = true) {
+                    dismiss()
+                    c.metadataTarget = MetadataTarget("track", track.id)
+                }
+            }
+        } else if (editions && group != null) {
             MenuAction("Back", Res.drawable.ic_arrow_back) { editions = false }
             group.edition.forEach { edition ->
                 val current = edition.id == album.id
@@ -1318,6 +1402,21 @@ private fun AlbumActions(c: PlayerController, album: Album, dismiss: () -> Unit)
                 }
             }
             DownloadButton(c, "album:${album.id}", album.name, album.song, inMenu = true)
+            if (c.canEditMetadata) {
+                album.sparrowAlbumGroupId?.let { id ->
+                    MenuAction("Edit release metadata", Res.drawable.ic_settings, next = true) {
+                        dismiss()
+                        c.metadataTarget = MetadataTarget("release", id)
+                    }
+                }
+                MenuAction("Edit edition metadata", Res.drawable.ic_settings, next = true) {
+                    dismiss()
+                    c.metadataTarget = MetadataTarget("edition", album.id)
+                }
+                MenuAction("Edit track metadata", Res.drawable.ic_settings, next = true) {
+                    editTracks = true
+                }
+            }
             if (group != null) {
                 HorizontalDivider(color = Color.White.copy(alpha = .13f))
                 if (group.edition.size > 1)
@@ -1353,11 +1452,13 @@ private fun TrackList(c: PlayerController, client: OpenSubsonicClient, tracks: L
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun TrackRow(
     c: PlayerController,
     client: OpenSubsonicClient,
     t: Track,
+    showAvailability: Boolean = false,
     onClick: () -> Unit,
 ) {
     Row(
@@ -1384,6 +1485,24 @@ private fun TrackRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+        }
+        if (showAvailability && t.id in c.music.library.copies) {
+            val saved = c.music.library.sets.any { set -> set.tracks.any { it.id == t.id } }
+            val label = if (saved) "Saved offline" else "Temporarily cached"
+            TooltipBox(
+                positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
+                tooltip = { PlainTooltip { Text(label) } },
+                state = rememberTooltipState(),
+            ) {
+                Icon(
+                    painterResource(
+                        if (saved) Res.drawable.ic_offline_saved else Res.drawable.ic_offline_cache
+                    ),
+                    label,
+                    Modifier.size(15.dp),
+                    tint = Muted,
+                )
+            }
         }
         Text(duration(t.duration * 1000L), fontSize = 13.sp, color = Muted)
     }
@@ -2031,11 +2150,15 @@ private fun QueuePanel(
             ) {
                 if (tab == 2)
                     items(suggestions) { song ->
-                        TrackRow(c, client, song) { c.play(suggestions, suggestions.indexOf(song)) }
+                        TrackRow(c, client, song, showAvailability = true) {
+                            c.play(suggestions, suggestions.indexOf(song))
+                        }
                     }
                 else
                     items(indices, key = { it }) { i ->
-                        TrackRow(c, client, c.queue[i]) { c.jumpToQueue(i) }
+                        TrackRow(c, client, c.queue[i], showAvailability = true) {
+                            c.jumpToQueue(i)
+                        }
                     }
             }
     }
@@ -2053,6 +2176,61 @@ private fun PlaybackControls(
     sideBySide: Boolean = false,
     menu: () -> Unit,
 ) {
+    val quality = (c.localQuality ?: c.streamQuality).takeIf { c.playbackPathTrack == track.id }
+    val local = quality != null && c.localQuality != null
+    val pinned = c.music.library.sets.any { set -> set.tracks.any { it.id == track.id } }
+    val codec =
+        quality?.takeUnless { it.format == "original" }?.format?.uppercase()
+            ?: track.suffix?.uppercase()
+            ?: "AUDIO"
+    val delivery =
+        when {
+            local && pinned -> "Playing from your download"
+            local -> "Playing from temporary cache"
+            quality == null -> "Playback source unknown"
+            c.playbackLocalRoute == true -> "Streaming over LAN"
+            else -> "Streaming remotely"
+        }
+    val encoding =
+        when {
+            quality == null -> "Encoding unknown"
+            !local && "sparrowEditions" !in c.capabilities ->
+                "Requested ${quality.label} · actual encoding unverified"
+            quality.format == "original" -> "Original $codec"
+            else -> "$codec transcode · ${quality.kbps} kbps target"
+        }
+    val summary = "$delivery · $encoding"
+    var pathOpen by remember(track.id) { mutableStateOf(false) }
+    if (pathOpen)
+        ContextSheet("Playback path", { pathOpen = false }) {
+            Column(
+                Modifier.fillMaxWidth().padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(summary, fontSize = 16.sp)
+                Text("Source", fontWeight = FontWeight.Bold)
+                Text(
+                    listOfNotNull(
+                            track.suffix?.uppercase(),
+                            track.bitRate?.let { "$it kbps" },
+                            (waveform?.samplingRate ?: track.samplingRate)?.let {
+                                "${it / 1000.0} kHz"
+                            },
+                            (waveform?.bitDepth ?: track.bitDepth)?.let { "$it-bit" },
+                        )
+                        .joinToString(" · "),
+                    color = Muted,
+                )
+                Text("Delivery", fontWeight = FontWeight.Bold)
+                Text(summary, color = Muted)
+                Text("Output", fontWeight = FontWeight.Bold)
+                Text(
+                    if (c.nativeClient) "FFmpeg decoder · Java Sound" else "Browser audio",
+                    color = Muted,
+                )
+                if (quality != null) c.playbackOutput?.let { Text(it, color = Muted) }
+            }
+        }
     Column(
         Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -2093,16 +2271,53 @@ private fun PlaybackControls(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text(
-                (c.localQuality ?: c.streamQuality)
-                    ?.takeUnless { it.format == "original" }
-                    ?.format
-                    ?.uppercase() ?: track.suffix?.uppercase() ?: "AUDIO",
-                fontSize = 13.sp,
-                color = Muted,
-                modifier = Modifier.weight(1f),
-                textAlign = TextAlign.End,
-            )
+            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+                val interaction = remember { MutableInteractionSource() }
+                val hovered by interaction.collectIsHoveredAsState()
+                val focused by interaction.collectIsFocusedAsState()
+                val tooltip = rememberTooltipState()
+                LaunchedEffect(hovered, focused, pathOpen) {
+                    if ((hovered || focused) && !pathOpen) {
+                        delay(500)
+                        tooltip.show()
+                    } else tooltip.dismiss()
+                }
+                TooltipBox(
+                    positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
+                    tooltip = { PlainTooltip { Text(summary) } },
+                    state = tooltip,
+                    enableUserInput = false,
+                    modifier =
+                        Modifier.clickable(
+                                interactionSource = interaction,
+                                indication = null,
+                                role = Role.Button,
+                            ) {
+                                tooltip.dismiss()
+                                pathOpen = true
+                            }
+                            .semantics { contentDescription = "Playback path: $summary" },
+                ) {
+                    Row(
+                        Modifier.padding(vertical = 5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.End),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(codec, fontSize = 13.sp, color = Muted)
+                        val dotColor =
+                            when {
+                                quality == null || !local && "sparrowEditions" !in c.capabilities ->
+                                    Muted
+                                quality.format == "original" -> Color(0xFF72D69B)
+                                else -> Color(0xFF78BFFF)
+                            }
+                        Box(
+                            if (local) Modifier.size(8.dp).background(dotColor, CircleShape)
+                            else Modifier.size(8.dp).border(1.5.dp, dotColor, CircleShape)
+                        )
+                    }
+                }
+            }
             Row {
                 (1..5).forEach { rating ->
                     val rated = (track.userRating ?: 0) >= rating
@@ -2118,16 +2333,8 @@ private fun PlaybackControls(
                 }
             }
             Box(Modifier.weight(1f)) {
-                if (c.localQuality != null) {
-                    val pinned =
-                        c.music.library.sets.any { set -> set.tracks.any { it.id == track.id } }
-                    Text(
-                        if (pinned) "Downloaded copy" else "Cached copy",
-                        fontSize = 13.sp,
-                        color = Muted,
-                    )
-                } else if (c.streamQuality?.format?.let { it != "original" } == true)
-                    Text("${c.streamQuality?.kbps} kbps", fontSize = 13.sp, color = Muted)
+                if (quality != null && quality.format != "original")
+                    Text("${quality.kbps} kbps", fontSize = 13.sp, color = Muted)
                 else
                     (waveform?.samplingRate ?: track.samplingRate)?.let {
                         Text(

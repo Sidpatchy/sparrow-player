@@ -6,6 +6,24 @@ globalThis.sparrowOffline = (() => {
   const path = key => new URL("./_audio/" + encodeURIComponent(key), document.baseURI).href;
   const catalogPath = key => new URL("./_catalog/" + encodeURIComponent(key), document.baseURI).href;
   return {
+    pickPortrait() {
+      return new Promise((resolve, reject) => {
+        const input = document.createElement("input");
+        input.type = "file";
+        input.accept = "image/jpeg,image/png,image/gif";
+        input.addEventListener("cancel", () => resolve(null), {once: true});
+        input.addEventListener("change", () => {
+          const file = input.files?.[0];
+          if (!file) return resolve(null);
+          if (file.size > 512 * 1024) return reject(new Error("Choose an image smaller than 512 KB"));
+          const reader = new FileReader();
+          reader.onerror = () => reject(new Error("Could not read image"));
+          reader.onload = () => resolve(String(reader.result).split(",")[1]);
+          reader.readAsDataURL(file);
+        }, {once: true});
+        input.click();
+      });
+    },
     async catalog(key) {
       if (!globalThis.caches) return null;
       const entry = await (await storage()).match(catalogPath(key));

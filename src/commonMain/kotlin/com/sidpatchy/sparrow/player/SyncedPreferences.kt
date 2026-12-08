@@ -16,6 +16,8 @@ internal fun DevicePreferences.sharedValues(): Map<String, String> =
     mapOf(
         "tabLabels" to tabLabels.toString(),
         "coverMotion" to coverMotion.toString(),
+        "largeArtistCovers" to largeArtistCovers.toString(),
+        "groupArtistReleases" to groupArtistReleases.toString(),
         "backgroundSaturation" to backgroundSaturation.toString(),
         "localPlaybackQuality" to localPlaybackQuality.preferenceValue(),
         "remotePlaybackQuality" to remotePlaybackQuality.preferenceValue(),
@@ -25,6 +27,10 @@ internal fun DevicePreferences.withSharedValues(values: Map<String, String>): De
     copy(
         tabLabels = values["tabLabels"]?.toBooleanStrictOrNull() ?: tabLabels,
         coverMotion = values["coverMotion"]?.toBooleanStrictOrNull() ?: coverMotion,
+        largeArtistCovers =
+            values["largeArtistCovers"]?.toBooleanStrictOrNull() ?: largeArtistCovers,
+        groupArtistReleases =
+            values["groupArtistReleases"]?.toBooleanStrictOrNull() ?: groupArtistReleases,
         backgroundSaturation =
             values["backgroundSaturation"]?.toIntOrNull()?.coerceIn(0, 100) ?: backgroundSaturation,
         localPlaybackQuality =

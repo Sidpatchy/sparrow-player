@@ -23,6 +23,15 @@ class NativeAudioEngine : AudioEngine {
     private var streamFormat = "raw"
     private var streamBitrate = 0
 
+    override val activeStreamFormat: String?
+        get() = streamFormat.takeIf { session != null && localFile == null }
+
+    override val outputDescription: String?
+        get() =
+            session?.line?.format?.let {
+                "${it.sampleRate / 1000} kHz · ${it.sampleSizeInBits}-bit PCM · ${it.channels} channels"
+            }
+
     private class Session(
         val decoder: FFmpegFrameGrabber,
         val line: SourceDataLine,

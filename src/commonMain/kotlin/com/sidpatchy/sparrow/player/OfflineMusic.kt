@@ -31,6 +31,8 @@ internal data class DevicePreferences(
     val remotePlaybackQuality: DownloadQuality = DownloadQuality("opus", 192),
     val systemTitleBar: Boolean = true,
     val syncPreferences: Boolean = true,
+    val largeArtistCovers: Boolean = false,
+    val groupArtistReleases: Boolean = true,
 )
 
 @Serializable
@@ -109,7 +111,7 @@ internal data class SavedMedia(
                     Artist(
                         requireNotNull(id),
                         albums.first().artist,
-                        albums.first().coverArt,
+                        albums.firstNotNullOfOrNull { it.sparrowArtistCoverArt },
                         albums.size,
                         album = albums,
                     )
@@ -119,7 +121,8 @@ internal data class SavedMedia(
         get() =
             sets
                 .flatMap { set ->
-                    listOfNotNull(set.coverArt) + set.tracks.mapNotNull { it.coverArt }
+                    listOfNotNull(set.coverArt, set.album?.sparrowArtistCoverArt) +
+                        set.tracks.mapNotNull { it.coverArt }
                 }
                 .toSet()
 }
@@ -192,6 +195,45 @@ internal class OfflineMusic(private val scope: CoroutineScope) {
     }
 
     fun pin(set: DownloadSet) = editSets { sets -> sets.filterNot { it.id == set.id } + set }
+
+    suspend fun refreshSavedAlbums(client: OpenSubsonicClient) {
+        val identity = owner ?: return
+        val existing = library.sets.filter { it.id.startsWith("album:") }
+        for (set in existing) {
+            try {
+                val album = client.album(set.id.substringAfter(':'))
+                if (owner != identity) return
+                val tracks = album.song.associateBy { it.id }
+                val oldCovers = library.pinnedCovers
+                album.sparrowArtistCoverArt?.let { id ->
+                    if (store?.artwork(identity, id) == null)
+                        store?.saveArtwork(identity, id, client.coverArt(id, 320))
+                }
+                if (owner != identity) return
+                update { latest ->
+                    latest.copy(
+                        sets =
+                            latest.sets.map {
+                                if (it.id != set.id) it
+                                else
+                                    it.copy(
+                                        name = album.name,
+                                        album = album.copy(song = emptyList()),
+                                        tracks =
+                                            it.tracks.map { track -> tracks[track.id] ?: track },
+                                    )
+                            }
+                    )
+                }
+                if (owner == identity)
+                    for (id in oldCovers - library.pinnedCovers) store?.removeArtwork(identity, id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // An unavailable edition keeps its last usable offline snapshot.
+            }
+        }
+    }
 
     fun unpin(id: String) = editSets { sets -> sets.filterNot { it.id == id } }
 

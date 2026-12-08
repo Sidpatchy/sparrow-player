@@ -77,16 +77,24 @@ local URL and fall back to the remote URL; administrators can advertise both
 and listeners can override them per device. The server identity is checked before
 connecting to an alternate URL. Browser sessions stay on their original origin.
 **Settings → Appearance** controls background saturation, bottom tab labels,
-cover motion and, on Linux, the system title bar.
+cover motion, artist release layout and grouping, and, on Linux, the system
+title bar. Artist pages default to a compact, newest-original-release-first
+discography, with optional large covers and release type sections.
 **Settings → Account** enables preference sync by default. Appearance and streaming
 preferences follow the listener account; download formats, cache budgets, endpoint
 overrides and window settings remain device-specific. Administrators can set
 defaults and edit listener preferences in Settings → Server.
-Casting controls indicate their unavailable state. Artists use
-available representative album artwork when no artist portrait is available.
-The server currently stores genre metadata, not distinct MusicBrainz style/mood
-or release-type classifications; compilation and soundtrack views use available
-artist/genre/title metadata. The same-origin web player stays signed in using a
+Casting controls indicate their unavailable state. Artist pages use dedicated
+portraits when available, otherwise a neutral artist icon. Now Playing's codec
+dot opens the playback path; green means original encoding, blue means
+transcoded, and gray means unknown. Filled dots are local copies and outlined
+dots are streams. The queue shows saved and temporary-cache availability icons
+without replacing the audio quality display.
+Administrators can edit artist, release, edition and track metadata through
+their detail menus, including artist portrait uploads and per-field reverts.
+Catalog saves do not modify files. Settings → Server enables optional,
+previewed FLAC and MP3 track tag write-back.
+The same-origin web player stays signed in using a
 revocable 30-day HttpOnly session cookie; passwords and API keys are not saved
 in browser storage. Linux desktop sign-ins use the system Secret Service through
 `secret-tool` when available; other browser connections keep credentials in

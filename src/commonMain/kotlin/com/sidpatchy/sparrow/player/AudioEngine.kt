@@ -4,6 +4,13 @@ import com.sidpatchy.sparrow.opensubsonic.OpenSubsonicClient
 import com.sidpatchy.sparrow.opensubsonic.Track
 
 interface AudioEngine {
+    /** Requested stream encoding after the engine's own fallback, if known. */
+    val activeStreamFormat: String?
+        get() = null
+
+    val outputDescription: String?
+        get() = null
+
     suspend fun load(
         client: OpenSubsonicClient,
         track: Track,

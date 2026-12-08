@@ -341,6 +341,22 @@ private fun AppearanceSettings(c: PlayerController) {
             c.music.configure(c.music.preferences.copy(tabLabels = it))
         }
     }
+    AppearanceSection("Artist pages") {
+        AppearanceToggle(
+            "Large release covers",
+            "Show a cover grid instead of a compact discography.",
+            prefs.largeArtistCovers,
+        ) {
+            c.music.configure(c.music.preferences.copy(largeArtistCovers = it))
+        }
+        AppearanceToggle(
+            "Group releases by type",
+            "Separate albums, singles, EPs, and other releases.",
+            prefs.groupArtistReleases,
+        ) {
+            c.music.configure(c.music.preferences.copy(groupArtistReleases = it))
+        }
+    }
     AppearanceSection("Motion") {
         AppearanceToggle(
             "Animate album cover",
