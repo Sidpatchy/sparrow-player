@@ -447,6 +447,7 @@ class PlayerController(
 
     internal fun refreshMetadata() = task {
         val conn = requireNotNull(client)
+        artists = conn.artists()
         selectedArtist?.let { showArtist(it) }
         val album = selectedAlbum?.id?.let { conn.album(it) }
         if (album != null) showAlbum(album, exactEdition = true, push = false)
@@ -1329,8 +1330,10 @@ class PlayerController(
         }
         albums = emptyList()
         selectedArtist = conn.artist(artist.id)
+        page = requireNotNull(selectedArtist).name
         groups =
-            if ("sparrowEditions" in capabilities) SparrowClient(conn).albumGroups(artist.id)
+            if ("sparrowEditions" in capabilities)
+                SparrowClient(conn).albumGroups(requireNotNull(selectedArtist).id)
             else emptyList()
         albums =
             if (groups.isEmpty()) requireNotNull(selectedArtist).album

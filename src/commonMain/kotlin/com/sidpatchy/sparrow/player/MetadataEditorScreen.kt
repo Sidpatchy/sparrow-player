@@ -50,6 +50,7 @@ internal fun MetadataEditorSheet(
     var artworkOption by remember(target) { mutableStateOf<String?>(null) }
     var revertArtwork by remember(target) { mutableStateOf(false) }
     var preview by remember(target) { mutableStateOf<TagPreview?>(null) }
+    var mergeEditor by remember(target) { mutableStateOf(false) }
     var busy by remember(target) { mutableStateOf(false) }
     var message by remember(target) { mutableStateOf("") }
     val changed =
@@ -86,6 +87,10 @@ internal fun MetadataEditorSheet(
         } catch (e: Exception) {
             message = e.message ?: "Unable to load metadata"
         }
+    }
+    if (mergeEditor) {
+        ArtistMergeSheet(c, client, target.id) { mergeEditor = false }
+        return
     }
     ContextSheet(
         if (preview != null) "Write tags to file" else "Edit ${target.scope} metadata",
@@ -213,6 +218,14 @@ internal fun MetadataEditorSheet(
                     }
                 }
                 if (target.scope == "artist") {
+                    if ("sparrowArtistMerge" in c.capabilities) {
+                        FlatButton(
+                            "Merge artists…",
+                            { mergeEditor = true },
+                            Modifier.fillMaxWidth(),
+                            enabled = !busy && !changed,
+                        )
+                    }
                     Text("Artist portrait", fontWeight = FontWeight.Bold)
                     Text(
                         when {
