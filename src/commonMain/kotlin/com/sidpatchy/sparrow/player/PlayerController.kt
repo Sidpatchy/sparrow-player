@@ -432,6 +432,9 @@ class PlayerController(
     var scanStatus by mutableStateOf<ScanStatus?>(null)
         private set
 
+    internal var metadataRefreshStarting by mutableStateOf(false)
+        private set
+
     internal var scanSettings by mutableStateOf<com.sidpatchy.sparrow.extensions.ScanSettings?>(null)
         private set
 
@@ -474,11 +477,13 @@ class PlayerController(
     internal val canEditMetadata: Boolean
         get() = !offline && profile?.adminRole == true && "sparrowMetadata" in capabilities
 
-    internal fun refreshMetadata() = task {
+    internal fun refreshMetadata() = task { reloadMetadata() }
+
+    private suspend fun reloadMetadata() {
         val conn = requireNotNull(client)
         artists = conn.artists()
-        selectedArtist?.let { showArtist(it) }
-        val album = selectedAlbum?.id?.let { conn.album(it) }
+        if (page != "Server") selectedArtist?.let { showArtist(it) }
+        val album = selectedAlbum?.id?.takeIf { page != "Server" }?.let { conn.album(it) }
         if (album != null) showAlbum(album, exactEdition = true, push = false)
         val currentAlbum =
             current?.albumId?.let { id ->
@@ -2015,7 +2020,13 @@ class PlayerController(
                 delay(1000)
                 if (page == "Server" && scanStatus?.scanning == true && !busy) {
                     try {
-                        client?.let { scanStatus = readScanStatus(it) }
+                        client?.let {
+                            val previous = scanStatus
+                            val next = readScanStatus(it)
+                            scanStatus = next
+                            if (previous?.operation == "metadata" && !next.scanning)
+                                refreshMetadata()
+                        }
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (failure: Exception) {
@@ -2141,7 +2152,10 @@ class PlayerController(
     private suspend fun refreshManagement() {
         val conn = requireNotNull(client)
         users = conn.users()
+        val previous = scanStatus
         scanStatus = readScanStatus(conn)
+        if (previous?.operation == "metadata" && previous.scanning && scanStatus?.scanning == false)
+            reloadMetadata()
         scanSettings = if ("sparrowScanSettings" in capabilities) SparrowClient(conn).scanSettings() else null
         sonicStatus = if ("sparrowSonicManagement" in capabilities)
             SonicClient(conn).analysisStatus() else null
@@ -2156,9 +2170,26 @@ class PlayerController(
 
     fun scan() = task { scanStatus = requireNotNull(client).startScan() }
 
-    private suspend fun readScanStatus(conn: OpenSubsonicClient): ScanStatus =
-        if ("sparrowScanReport" in capabilities) SparrowClient(conn).scanReport()
+    internal fun fetchMissingMetadata() = task {
+        val conn = requireNotNull(client)
+        metadataRefreshStarting = true
+        try {
+            val started = SparrowClient(conn).refreshMetadata()
+            scanStatus = started.copy(operation = "metadata")
+            if (!started.scanning) reloadMetadata()
+        } finally {
+            metadataRefreshStarting = false
+        }
+    }
+
+    private suspend fun readScanStatus(conn: OpenSubsonicClient): ScanStatus {
+        val status = if ("sparrowScanReport" in capabilities) SparrowClient(conn).scanReport()
         else conn.scanStatus()
+        // Older servers don't identify the kind of job; retain it for the request we started.
+        val previous = scanStatus
+        return if (status.operation == null && previous?.operation == "metadata" &&
+            previous.startedAt == status.startedAt) status.copy(operation = "metadata") else status
+    }
 
     fun fullScan() = task {
         scanStatus = SparrowClient(requireNotNull(client)).fullScan()

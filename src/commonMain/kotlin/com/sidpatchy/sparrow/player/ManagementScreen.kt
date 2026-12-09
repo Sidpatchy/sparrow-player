@@ -79,7 +79,7 @@ internal fun Management(controller: PlayerController) {
                         )
                     }
                 }
-                if (status?.scanning == true) {
+                if (status?.scanning == true && status.operation != "metadata") {
                     if (status.phase == "Indexing albums" && status.discovered > 0)
                         LinearProgressIndicator(
                             progress = { (status.completed.toFloat() / status.discovered).coerceIn(0f, 1f) },
@@ -92,7 +92,7 @@ internal fun Management(controller: PlayerController) {
                         )
                     else LinearProgressIndicator(Modifier.fillMaxWidth())
                 }
-                if (status != null && status.startedAt > 0) {
+                if (status != null && status.startedAt > 0 && status.operation != "metadata") {
                     Text(
                         "${status.completed} / ${status.discovered} albums processed · " +
                             "${status.unchanged} unchanged · ${status.failed} failed",
@@ -105,14 +105,16 @@ internal fun Management(controller: PlayerController) {
                         Text("Last progress: ${duration((now - status.updatedAt).coerceAtLeast(0L))} ago", color = Muted, fontSize = 13.sp)
                     if (status.phase == "Generating waveforms")
                         Text("${status.phaseCompleted} / ${status.phaseTotal} waveforms processed", color = Muted, fontSize = 13.sp)
+                    else if (status.phase?.startsWith("Checking ") == true)
+                        Text("${status.phaseCompleted} of ${status.phaseTotal} checked", color = Muted, fontSize = 13.sp)
                     status.currentPath?.takeIf { it.isNotBlank() }?.let {
                         Text(it, color = Muted, fontSize = 12.sp)
                     }
                 }
-                status?.error?.let {
+                status?.takeUnless { it.operation == "metadata" }?.error?.let {
                     Text(it, color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
                 }
-                if ((status?.issueCount ?: 0) > 0) {
+                if (status?.operation != "metadata" && (status?.issueCount ?: 0) > 0) {
                     TextButton({ showIssues = !showIssues }) {
                         Text(if (showIssues) "Hide errors" else "View errors (${status?.issueCount})")
                     }
@@ -123,7 +125,7 @@ internal fun Management(controller: PlayerController) {
                     }
                 }
                 FlatButton(
-                    if ((status?.issueCount ?: 0) > 0 && status?.scanning != true) "Retry scan" else "Scan library",
+                    if (status?.operation != "metadata" && (status?.issueCount ?: 0) > 0 && status?.scanning != true) "Retry scan" else "Scan library",
                     controller::scan,
                     Modifier.fillMaxWidth(),
                     enabled = status?.scanning != true && !controller.busy,
@@ -216,7 +218,7 @@ internal fun Management(controller: PlayerController) {
             }
         }
         if ("sparrowMetadata" in controller.capabilities)
-            controller.client?.let { MetadataServerSettings(it, controller) }
+            controller.client?.let { MetadataServerSettings(it, controller, now) }
         if ("sparrowProviderSettings" in controller.capabilities)
             SettingsGroup("SERVICES") {
                 SettingsRow("Provider settings", "MusicBrainz, AcoustID, artwork and share URLs",

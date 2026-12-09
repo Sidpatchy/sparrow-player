@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const net = require('node:net');
+const http = require('node:http');
 const { spawn, execFileSync } = require('node:child_process');
 const { chromium, firefox, webkit } = require('playwright');
 
@@ -544,6 +545,43 @@ async function run(engine, mobile) {
       if (queue?.entry?.length >= 2) break;
       assert(Date.now() < radioDeadline, 'Radio did not populate the queue');
       await pause(250);
+    }
+
+    // A slow provider must leave visible progress, even after leaving Settings.
+    let releaseLookup;
+    const slowLookup = new Promise(resolve => { releaseLookup = resolve; });
+    let requests = 0;
+    const provider = http.createServer(async (request, response) => {
+      const route = new URL(request.url, 'http://localhost').pathname;
+      if (route === '/release-group' && requests++ === 0) {
+        await slowLookup;
+        response.writeHead(400).end();
+      } else {
+        response.writeHead(200, {'Content-Type': 'application/json'});
+        response.end(route === '/artist' ? '{"count":1,"artists":[]}' : '{"count":0,"release-groups":[]}');
+      }
+    });
+    await new Promise(resolve => provider.listen(0, '127.0.0.1', resolve));
+    try {
+      await rest('setSparrowProviderSettings', {musicBrainzUrl: `http://127.0.0.1:${provider.address().port}`}, true);
+      await visit('Settings', {page: 'Server'}, mobile ? 900 : 650);
+      await click(btn('Fetch missing metadata and artwork'));
+      await page.getByText('Checking release metadata', {exact: true}).last().waitFor({timeout: 10000});
+      await page.getByText('0 of 2 checked', {exact: true}).waitFor({timeout: 10000});
+      await visit('Settings', {page: 'Server'}, mobile ? 900 : 650);
+      await page.getByText('0 of 2 checked', {exact: true}).waitFor({timeout: 10000});
+      releaseLookup();
+      await btn('View metadata issues (1)').waitFor({timeout: 30000});
+      await page.getByText('6 items checked in total', {exact: true}).waitFor();
+      await click(btn('View metadata issues (1)'));
+      await page.getByText(/Metadata provider returned HTTP 400/).waitFor();
+      const report = (await rest('getSparrowScanReport')).scanStatus;
+      assert.equal(report.operation, 'metadata');
+      assert.equal(report.metadataChecked, 6);
+      assert.equal(report.issueCount, 1);
+    } finally {
+      releaseLookup();
+      provider.close();
     }
 
     assert.deepEqual([...covered].sort(), [...expected].sort());
