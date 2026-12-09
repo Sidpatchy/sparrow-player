@@ -194,3 +194,8 @@ SPARROW_TEST_URL=http://127.0.0.1:4040 \
 SPARROW_TEST_USERNAME=demo SPARROW_TEST_PASSWORD=demo \
 ./gradlew desktopTest --rerun-tasks
 ```
+
+## License
+
+Sparrow Player is licensed under the [GNU Affero General Public License, version 3 only](LICENSE) (`AGPL-3.0-only`).
+The bundled [Material Symbols](MATERIAL_SYMBOLS_LICENSE) and [Inter fonts](src/commonMain/composeResources/files/inter-license.txt) retain their respective licenses.
