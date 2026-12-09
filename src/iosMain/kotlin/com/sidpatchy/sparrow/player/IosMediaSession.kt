@@ -3,9 +3,42 @@
 package com.sidpatchy.sparrow.player
 
 import androidx.compose.runtime.*
+import com.sidpatchy.sparrow.opensubsonic.OpenSubsonicClient
+import kotlinx.cinterop.addressOf
+import kotlinx.cinterop.usePinned
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import platform.Foundation.NSData
+import platform.Foundation.create
 import platform.MediaPlayer.*
+import platform.UIKit.UIImage
 import platform.darwin.dispatch_async
 import platform.darwin.dispatch_get_main_queue
+
+private data class CoverRequest(val client: OpenSubsonicClient, val id: String, val offline: Boolean)
+
+private fun PlayerController.coverRequest(): CoverRequest? {
+    val connection = client ?: return null
+    val id = current?.coverArt ?: return null
+    return CoverRequest(connection, id, offline)
+}
+
+private suspend fun coverImage(read: suspend () -> ByteArray?): UIImage? {
+    try {
+        val bytes = read() ?: return null
+        if (bytes.isEmpty()) return null
+        val data = bytes.usePinned { NSData.create(bytes = it.addressOf(0), length = bytes.size.toULong()) }
+        return UIImage.imageWithData(data)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        return null
+    }
+}
 
 @Composable
 internal fun IosMediaSession(c: PlayerController) {
@@ -33,18 +66,38 @@ internal fun IosMediaSession(c: PlayerController) {
         }
     }
     LaunchedEffect(c) {
-        // The lock screen still needs queue updates while UI frames are suspended.
-        snapshotFlow { Triple(c.current, c.playing, c.position / 1000) }.collect { (track, playing, elapsed) ->
-            info.nowPlayingInfo = track?.let {
-                mapOf(
-                    MPMediaItemPropertyTitle to it.title,
-                    MPMediaItemPropertyArtist to it.artist,
-                    MPMediaItemPropertyAlbumTitle to it.album.orEmpty(),
-                    MPMediaItemPropertyPlaybackDuration to it.duration,
-                    MPNowPlayingInfoPropertyElapsedPlaybackTime to elapsed,
-                    MPNowPlayingInfoPropertyPlaybackRate to if (playing) 1.0 else 0.0,
-                )
+        var cover by mutableStateOf<Pair<CoverRequest, MPMediaItemArtwork>?>(null)
+        launch {
+            snapshotFlow { c.coverRequest() }.collectLatest { request ->
+                cover = null
+                if (request == null) return@collectLatest
+                val image =
+                    withContext(Dispatchers.IO) {
+                        val cached = coverImage { c.music.artwork(request.id) }
+                        if (cached != null || request.offline) cached
+                        else coverImage { request.client.coverArt(request.id, 600) }
+                    } ?: return@collectLatest
+                cover = request to MPMediaItemArtwork(boundsSize = image.size) { size ->
+                    image.imageByPreparingThumbnailOfSize(size) ?: image
+                }
             }
         }
+        // Keep publishing while the UI is suspended. A new track's text needn't wait for the
+        // image, and a slow request for the previous album must never accompany that text.
+        snapshotFlow {
+            c.current?.let { track ->
+                buildMap<Any?, Any> {
+                    put(MPMediaItemPropertyTitle, track.title)
+                    put(MPMediaItemPropertyArtist, track.artist)
+                    put(MPMediaItemPropertyAlbumTitle, track.album.orEmpty())
+                    put(MPMediaItemPropertyPlaybackDuration, track.duration)
+                    put(MPNowPlayingInfoPropertyElapsedPlaybackTime, c.position / 1000)
+                    put(MPNowPlayingInfoPropertyPlaybackRate, if (c.playing) 1.0 else 0.0)
+                    cover?.let { (source, artwork) ->
+                        if (source == c.coverRequest()) put(MPMediaItemPropertyArtwork, artwork)
+                    }
+                }
+            }
+        }.collect { info.nowPlayingInfo = it }
     }
 }
