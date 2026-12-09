@@ -6,7 +6,7 @@ const os = require('node:os');
 const net = require('node:net');
 const http = require('node:http');
 const { spawn, execFileSync } = require('node:child_process');
-const { chromium, firefox, webkit } = require('playwright');
+const { chromium, devices, firefox, webkit } = require('playwright');
 const { expect } = require('playwright/test');
 
 const player = path.resolve(__dirname, '../..');
@@ -507,7 +507,7 @@ async function run(engine, mobile, layoutsOnly = false) {
       let compactPlayX;
       for (const layout of ['Compact player + queue', 'Large artwork + queue']) {
         await click(btn(/Player layout on this device/));
-        await click(btn(layout));
+        await click(page.getByRole('radio', {name: layout, exact: true}).or(btn(layout)));
         await btn(`Player layout on this device ${layout}`).waitFor();
         await click(expand);
         const queue = await reveal(upNext);
@@ -525,8 +525,37 @@ async function run(engine, mobile, layoutsOnly = false) {
       }
       await page.reload();
       await btn('Player layout on this device Large artwork + queue').waitFor();
+      // Keep the saved layout across reloads, as on a phone upgraded from a build
+      // that offered the picker on every device.
+      const saved = await context.storageState({indexedDB: true});
+      for (const deviceName of ['iPhone 13', 'Pixel 7', 'iPad Mini']) {
+        const device = await browser.newContext({...devices[deviceName], storageState: saved, serviceWorkers: 'block'});
+        try {
+          const screen = await device.newPage();
+          const button = name => screen.getByRole('button', {name, exact: true});
+          const tap = async name => {
+            const target = button(name);
+            await expect(target).toBeInViewport();
+            const box = await target.boundingBox();
+            await screen.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+          };
+          await screen.goto(f.origin + '/player/');
+          await screen.getByText('Background saturation', {exact: true}).first().waitFor();
+          if (deviceName === 'iPad Mini') {
+            await button('Player layout on this device Large artwork + queue').waitFor();
+          } else {
+            await expect(screen.getByRole('button', {name: /Player layout on this device/})).toHaveCount(0);
+            await tap('Field Artist Field Track');
+            await tap('Queue');
+            await expect(button('Show large artwork')).toBeInViewport();
+            await expect(button('UP NEXT')).toBeInViewport();
+          }
+        } finally {
+          await device.close();
+        }
+      }
       assert.deepEqual(errors, []);
-      console.log('PASS Now Playing: default artwork, on-demand queue, both saved layouts, portrait resize');
+      console.log('PASS Now Playing: desktop and iPad layouts, phone artwork default and on-demand queue');
       return;
     }
 

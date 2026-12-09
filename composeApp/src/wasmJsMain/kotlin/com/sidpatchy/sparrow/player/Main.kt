@@ -14,6 +14,14 @@ import org.w3c.dom.events.KeyboardEvent
 
 internal actual fun reducedMotion() = window.matchMedia("(prefers-reduced-motion: reduce)").matches
 
+internal actual val supportsNowPlayingLayouts: Boolean by lazy {
+    val navigator = window.navigator
+    val agent = navigator.userAgent
+    // iPadOS can request desktop sites and identify as a touch-capable Mac.
+    val ipad = "iPad" in agent || (navigator.platform == "MacIntel" && navigator.maxTouchPoints > 1)
+    ipad || !Regex("Android|iPhone|iPod|Mobile", RegexOption.IGNORE_CASE).containsMatchIn(agent)
+}
+
 @JsFun("() => globalThis.isSecureContext === true")
 private external fun browserSecureContext(): Boolean
 

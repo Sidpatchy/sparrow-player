@@ -53,6 +53,8 @@ internal fun mobileNetworkMetered() =
         .getSystemService(ConnectivityManager::class.java)
         .isActiveNetworkMetered
 
+internal actual val supportsNowPlayingLayouts = false
+
 internal actual fun reducedMotion() =
     Settings.Global.getFloat(
         SparrowApplication.instance.contentResolver,

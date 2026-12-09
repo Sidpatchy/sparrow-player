@@ -15,6 +15,8 @@ import kotlinx.coroutines.flow.collectLatest
 
 @Composable internal actual fun BrowserPlaybackShortcut(controller: PlayerController) {}
 
+internal actual val supportsNowPlayingLayouts = true
+
 internal actual fun reducedMotion() =
     java.awt.Toolkit.getDefaultToolkit().getDesktopProperty("gnome.Gtk/EnableAnimations") == false
 

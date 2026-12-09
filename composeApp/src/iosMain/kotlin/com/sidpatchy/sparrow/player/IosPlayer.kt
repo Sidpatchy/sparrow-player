@@ -42,6 +42,9 @@ private object IosStorage : MobileStorage() {
 
 internal actual fun reducedMotion() = UIAccessibilityIsReduceMotionEnabled()
 
+internal actual val supportsNowPlayingLayouts =
+    UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad
+
 private var metered = true
 
 internal fun mobileNetworkMetered() = metered

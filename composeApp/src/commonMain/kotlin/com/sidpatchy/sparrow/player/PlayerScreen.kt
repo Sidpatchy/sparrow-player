@@ -97,6 +97,7 @@ private val LocalOfflineMusic = staticCompositionLocalOf<OfflineMusic?> { null }
 private val LocalOffline = staticCompositionLocalOf { false }
 
 internal expect fun reducedMotion(): Boolean
+internal expect val supportsNowPlayingLayouts: Boolean
 internal val LocalMobilePlayer = staticCompositionLocalOf { false }
 internal val LocalIosPlayer = staticCompositionLocalOf { false }
 internal val LocalIosDock = staticCompositionLocalOf<(@Composable (Modifier) -> Unit)?> { null }
@@ -1805,7 +1806,7 @@ private fun NowPlaying(
     coverMotion: Modifier,
     collapse: () -> Unit,
 ) {
-    val preferred = c.music.preferences.nowPlayingLayout
+    val preferred = if (supportsNowPlayingLayouts) c.music.preferences.nowPlayingLayout else NowPlayingLayout.Artwork
     var queueVisible by remember(preferred) { mutableStateOf(preferred != NowPlayingLayout.Artwork) }
     var menuOpen by remember { mutableStateOf(false) }
     val inlineWaveform = remember(track.sparrowWaveform) { decodeWaveform(track) }
