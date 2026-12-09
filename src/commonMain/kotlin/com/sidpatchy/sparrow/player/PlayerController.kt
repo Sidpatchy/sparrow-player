@@ -1419,12 +1419,14 @@ class PlayerController(
         albums = emptyList()
         selectedArtist = conn.artist(artist.id)
         page = requireNotNull(selectedArtist).name
+        val includeAlbums = "sparrowAlbumGroupSummaries" in capabilities
         groups =
             if ("sparrowEditions" in capabilities)
-                SparrowClient(conn).albumGroups(requireNotNull(selectedArtist).id)
+                SparrowClient(conn).albumGroups(requireNotNull(selectedArtist).id, includeAlbums)
             else emptyList()
         albums =
             if (groups.isEmpty()) requireNotNull(selectedArtist).album
+            else if (includeAlbums) groups.mapNotNull { it.album }
             else {
                 val sparrow = SparrowClient(conn)
                 groups.mapNotNull { sparrow.albumGroup(it.id).album }
