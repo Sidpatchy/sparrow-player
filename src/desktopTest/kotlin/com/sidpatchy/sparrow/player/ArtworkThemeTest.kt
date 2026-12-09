@@ -57,6 +57,24 @@ class ArtworkThemeTest {
     }
 
     @Test
+    fun portraitBackdropKeepsNavyInkOnCreamPaper() {
+        val cover = ImageBitmap(64, 64)
+        val canvas = Canvas(cover)
+        val paint = Paint().apply { color = Color(0xFFF7DABB) }
+        canvas.drawRect(0f, 0f, 64f, 64f, paint)
+        paint.color = Color(0xFF29234C)
+        canvas.drawRect(36f, 9f, 52f, 28f, paint)
+        paint.color = Color(0xFFDD9A69)
+        canvas.drawRect(10f, 35f, 49f, 50f, paint)
+
+        val field = ultrablur(artworkTheme(cover).corners, .46f).toPixelMap()
+        val upperRight = field[53, 10]
+        val lowerLeft = field[10, 53]
+        assertTrue(upperRight.blue > upperRight.red)
+        assertTrue(lowerLeft.red > lowerLeft.blue)
+    }
+
+    @Test
     fun darkCoverRetainsVividDetailsAndMonochromeStaysNeutral() {
         val cover = ImageBitmap(64, 64)
         val canvas = Canvas(cover)

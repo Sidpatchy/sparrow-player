@@ -3,11 +3,14 @@ package com.sidpatchy.sparrow.player
 import androidx.compose.animation.*
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -46,6 +49,7 @@ import androidx.compose.ui.unit.sp
 import com.sidpatchy.sparrow.extensions.*
 import com.sidpatchy.sparrow.opensubsonic.*
 import com.sidpatchy.sparrow.sparrow_player.generated.resources.*
+import kotlin.math.abs
 import kotlin.math.roundToLong
 import kotlin.time.Clock
 import kotlinx.coroutines.*
@@ -95,6 +99,7 @@ private val LocalOffline = staticCompositionLocalOf { false }
 
 internal expect fun reducedMotion(): Boolean
 internal val LocalMobilePlayer = staticCompositionLocalOf { false }
+internal val LocalIosPlayer = staticCompositionLocalOf { false }
 
 @Composable
 internal fun artwork(client: OpenSubsonicClient, id: String?, size: Int): ImageBitmap? {
@@ -294,7 +299,9 @@ fun PlayerScreen(
                     LocalContextSheetState provides sheets,
                     LocalStatusTooltipState provides statusTooltips,
                 ) {
-                    Box(
+                    PlayerViewport(
+                        if (!expanded && detailCover != null) detailTheme else theme,
+                        controller.music.preferences.backgroundSaturation,
                         Modifier.fillMaxSize().focusRequester(playerFocus).focusable().pointerInput(
                             controller
                         ) {
@@ -307,10 +314,6 @@ fun PlayerScreen(
                             }
                         }
                     ) {
-                        ArtworkBackdrop(
-                            if (!expanded && detailCover != null) detailTheme else theme,
-                            saturation = controller.music.preferences.backgroundSaturation,
-                        )
                         if (controller.restoring) {
                             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                 Column(horizontalAlignment = Alignment.CenterHorizontally,
@@ -392,7 +395,9 @@ fun PlayerScreen(
                                 AnimatedVisibility(
                                     visible = expanded && current != null,
                                     enter = fadeIn(tween(300)),
-                                    exit = fadeOut(tween(250)),
+                                    exit = if (LocalIosPlayer.current && !reduceMotion)
+                                        slideOutVertically(tween(220)) { it } + fadeOut(tween(180))
+                                    else fadeOut(tween(if (reduceMotion) 0 else 250)),
                                     modifier = Modifier.fillMaxSize(),
                                 ) {
                                     val visibility = this
@@ -450,6 +455,20 @@ fun PlayerScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun PlayerViewport(
+    theme: ArtworkTheme,
+    saturation: Int,
+    controls: Modifier,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    Box(Modifier.fillMaxSize()) {
+        ArtworkBackdrop(theme, saturation)
+        val insets = if (LocalIosPlayer.current) Modifier.safeDrawingPadding().imePadding() else Modifier
+        Box(insets.then(controls), content = content)
     }
 }
 
@@ -536,23 +555,30 @@ private fun BottomNavigation(c: PlayerController) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val showLabels = c.music.preferences.tabLabels
         val stackLabels = showLabels && maxWidth < 640.dp
+        val ios = LocalIosPlayer.current
+        val bar =
+            if (ios) Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                .iosBar(CircleShape)
+                .padding(horizontal = 4.dp)
+            else Modifier.background(Color(0xFF1B1B1B).copy(alpha = .76f))
         Row(
-            Modifier.fillMaxWidth().height(50.dp).background(Color(0xFF1B1B1B).copy(alpha = .76f)),
+            Modifier.fillMaxWidth().then(bar).height(50.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             tabs.forEach { (name, icon) ->
+                val selected = c.activeTab == name
+                val tab =
+                    if (ios) Modifier.padding(vertical = 3.dp).clip(CircleShape)
+                        .background(if (selected) Color.White.copy(alpha = .14f) else Color.Transparent)
+                        .selectable(selected, enabled = !c.busy, role = Role.Tab) { c.navigate(name) }
+                    else Modifier.clickable(enabled = !c.busy, role = Role.Button) { c.navigate(name) }
                 Box(
-                    Modifier.weight(1f).fillMaxHeight().clickable(
-                        enabled = !c.busy,
-                        role = Role.Button,
-                    ) {
-                        c.navigate(name)
-                    },
+                    Modifier.weight(1f).fillMaxHeight().then(tab),
                     contentAlignment = Alignment.Center,
                 ) {
                     val tint =
-                        if (c.activeTab == name) TextPrimary else TextPrimary.copy(alpha = .40f)
+                        if (selected) TextPrimary else TextPrimary.copy(alpha = if (ios) .72f else .40f)
                     val contents: @Composable () -> Unit = {
                         Icon(
                             painterResource(icon),
@@ -1642,6 +1668,14 @@ internal fun duration(ms: Long): String {
 }
 
 @Composable
+private fun Modifier.iosBar(shape: RoundedCornerShape): Modifier {
+    val tint = lerp(LocalPalette.current.mini, Color.White, .13f)
+    return clip(shape)
+        .background(Brush.verticalGradient(listOf(tint.copy(alpha = .82f), Color.Black.copy(alpha = .42f))))
+        .border(1.dp, Color.White.copy(alpha = .17f), shape)
+}
+
+@Composable
 private fun MiniPlayer(
     c: PlayerController,
     client: OpenSubsonicClient,
@@ -1652,19 +1686,22 @@ private fun MiniPlayer(
     val displayPosition = rememberPlaybackPosition(c)
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val showPrevious = maxWidth >= 500.dp
-        Column(Modifier.fillMaxWidth().background(LocalPalette.current.mini)) {
+        val ios = LocalIosPlayer.current
+        val bar = if (ios) Modifier.padding(horizontal = 12.dp).iosBar(RoundedCornerShape(16.dp))
+        else Modifier.background(LocalPalette.current.mini)
+        Column(Modifier.fillMaxWidth().then(bar)) {
             LinearProgressIndicator(
                 progress = {
                     (displayPosition.value / (t.duration * 1000L).coerceAtLeast(1))
                         .toFloat()
                         .coerceIn(0f, 1f)
                 },
-                modifier = Modifier.fillMaxWidth().height(3.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = if (ios) 15.dp else 0.dp).height(3.dp),
                 color = LocalPalette.current.accent,
                 trackColor = Color.Transparent,
             )
             Row(
-                Modifier.fillMaxWidth().height(57.dp),
+                Modifier.fillMaxWidth().height(if (ios) 49.dp else 57.dp).padding(start = if (ios) 8.dp else 0.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Row(
@@ -1675,12 +1712,12 @@ private fun MiniPlayer(
                     Art(
                         client,
                         t.coverArt,
-                        coverMotion
-                            .size(57.dp)
+                        coverMotion.size(if (ios) 45.dp else 57.dp)
                             .clickable(enabled = t.albumId != null, role = Role.Button) {
                                 c.openTrackAlbum(t)
                             }
-                            .semantics { contentDescription = "Open ${t.album}" },
+                            .semantics { contentDescription = "Open ${t.album}" }
+                            .then(if (ios) Modifier.padding(4.dp).clip(RoundedCornerShape(5.dp)) else Modifier),
                         size = 320,
                     )
                     Column(
@@ -1770,6 +1807,7 @@ private fun NowPlaying(
             width.value / height.value.coerceAtLeast(1f) > if (width <= 500.dp) 1.4f else 1f
         val sideBySide = landscape && width > 500.dp && height > 680.dp
         val scroll = rememberSessionScroll(c, "player:scroll")
+        val dismiss = if (LocalIosPlayer.current) swipeDownToCollapse(scroll, collapse) else Modifier
         LaunchedEffect(sideBySide) {
             if (sideBySide) scroll.scrollTo(0)
         }
@@ -1785,7 +1823,7 @@ private fun NowPlaying(
         }
         if (sideBySide) {
             Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.Center) {
-                Box(Modifier.width(width / 2).fillMaxHeight()) {
+                Box(Modifier.width(width / 2).fillMaxHeight().then(dismiss)) {
                     PlayerPanel(
                         c,
                         client,
@@ -1814,7 +1852,7 @@ private fun NowPlaying(
                 }
             }
         } else {
-            Column(Modifier.fillMaxSize().verticalScroll(scroll)) {
+            Column(Modifier.fillMaxSize().then(dismiss).verticalScroll(scroll)) {
                 Box(Modifier.fillMaxWidth().height(panelHeight)) {
                     PlayerPanel(
                         c,
@@ -1850,6 +1888,45 @@ private fun NowPlaying(
 }
 
 @Composable
+internal fun swipeDownToCollapse(scroll: ScrollState, collapse: () -> Unit): Modifier {
+    val onCollapse by rememberUpdatedState(collapse)
+    val displacement = remember { mutableFloatStateOf(0f) }
+    val reduceMotion = reducedMotion()
+    return Modifier.pointerInput(scroll) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            if (scroll.canScrollBackward) return@awaitEachGesture
+            var dragging = false
+            try {
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    val change = event.changes.singleOrNull() ?: break
+                    if (change.id != down.id || change.isConsumed) break
+                    val delta = change.position - down.position
+                    if (!change.pressed) {
+                        if (dragging) {
+                            change.consume()
+                            if (delta.y >= 64.dp.toPx()) onCollapse()
+                        }
+                        break
+                    }
+                    if (!dragging) {
+                        if (delta.getDistance() <= viewConfiguration.touchSlop) continue
+                        // Leave horizontal scrubs and upward drags to the slider and queue.
+                        if (delta.y <= abs(delta.x)) break
+                        dragging = true
+                    }
+                    change.consume()
+                    displacement.floatValue = delta.y.coerceAtLeast(0f)
+                }
+            } finally {
+                displacement.floatValue = 0f
+            }
+        }
+    }.graphicsLayer { translationY = if (reduceMotion) 0f else displacement.floatValue * .65f }
+}
+
+@Composable
 private fun PlayerPanel(
     c: PlayerController,
     client: OpenSubsonicClient,
@@ -1865,11 +1942,13 @@ private fun PlayerPanel(
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val width = maxWidth
         val height = maxHeight
+        val iosPortrait = LocalIosPlayer.current && !landscape && !sideBySide
         val poster =
             when {
                 sideBySide -> minOf(height / 2.5f, width - 30.dp)
                 landscape && height <= 100.dp -> height
                 landscape -> minOf(width - 250.dp, height - 60.dp).coerceAtLeast(40.dp)
+                iosPortrait -> minOf(width - 32.dp, height - 330.dp, 560.dp).coerceAtLeast(1.dp)
                 width < 300.dp -> width
                 else -> minOf(width - 70.dp, 300.dp, (height - 300.dp).coerceAtLeast(110.dp))
             }
@@ -1987,8 +2066,16 @@ private fun PlayerPanel(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.SpaceBetween,
             ) {
-                Spacer(Modifier.height(if (width < 300.dp) 0.dp else 10.dp))
-                posterContent()
+                if (iosPortrait) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Box(Modifier.size(28.dp, 4.dp).background(Muted.copy(alpha = .48f), CircleShape))
+                        Spacer(Modifier.height(12.dp))
+                        posterContent()
+                    }
+                } else {
+                    Spacer(Modifier.height(if (width < 300.dp) 0.dp else 10.dp))
+                    posterContent()
+                }
                 Box(Modifier.widthIn(max = 500.dp).fillMaxWidth()) {
                     PlaybackControls(
                         c,
@@ -2335,7 +2422,7 @@ private fun PlaybackControls(
                     onClick = c::cycleRepeat,
                 )
         }
-        if (showVolume)
+        if (showVolume && !LocalIosPlayer.current)
             Row(
                 Modifier.fillMaxWidth(.85f).padding(horizontal = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -2478,15 +2565,16 @@ private fun Waveform(c: PlayerController, t: Track, peaks: List<Float>) {
 
 @Composable
 private fun WaveformTrack(peaks: List<Float>, progress: State<Float>, accent: Color) {
+    val ios = LocalIosPlayer.current
     val drawing =
-        remember(peaks, accent, progress) {
+        remember(peaks, accent, progress, ios) {
             Modifier.drawWithCache {
                 val center = size.height / 2
                 val waveformHalfHeight = 17.5.dp.toPx()
                 val path = Path()
                 // Match the amount of detail to the actual drawing width. Average neighboring
                 // loudness samples when shrinking, without inventing detail on older servers.
-                val count = minOf(peaks.size, (size.width / 2).toInt().coerceAtLeast(2))
+                val count = minOf(peaks.size, (size.width / 3.dp.toPx()).toInt().coerceAtLeast(2))
                 val amplitudes =
                     if (count < 2) {
                         floatArrayOf(1.5.dp.toPx(), 1.5.dp.toPx())
@@ -2539,18 +2627,18 @@ private fun WaveformTrack(peaks: List<Float>, progress: State<Float>, accent: Co
                         Offset(size.width, center),
                         1.dp.toPx(),
                     )
-                    drawPath(path, TextPrimary.copy(alpha = .40f))
+                    drawPath(path, TextPrimary.copy(alpha = if (ios) .24f else .40f))
                     clipRect(right = x) {
                         drawPath(path, accent)
                     }
                     drawLine(
                         TextPrimary,
-                        Offset(x, center - 18.dp.toPx()),
-                        Offset(x, center + 18.dp.toPx()),
+                        Offset(x, center - (if (ios) 3.dp else 18.dp).toPx()),
+                        Offset(x, center + (if (ios) 3.dp else 18.dp).toPx()),
                         strokeWidth = 2.dp.toPx(),
                         cap = StrokeCap.Round,
                     )
-                    drawCircle(TextPrimary, radius = 5.dp.toPx(), center = Offset(x, center))
+                    if (!ios) drawCircle(TextPrimary, radius = 5.dp.toPx(), center = Offset(x, center))
                 }
             }
         }

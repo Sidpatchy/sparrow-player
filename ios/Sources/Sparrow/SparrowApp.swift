@@ -13,7 +13,7 @@ private struct PlayerView: UIViewControllerRepresentable {
 struct SparrowApp: App {
     var body: some Scene {
         WindowGroup {
-            PlayerView().ignoresSafeArea()
+            PlayerView().ignoresSafeArea().preferredColorScheme(.dark)
         }
     }
 }

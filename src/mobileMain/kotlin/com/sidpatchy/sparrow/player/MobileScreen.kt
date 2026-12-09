@@ -9,9 +9,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 
 @Composable
-internal fun MobileScreen(c: PlayerController, navigation: ((Int, () -> Unit) -> Unit)? = null) {
-    Box(Modifier.fillMaxSize().background(Color(0xff111111)).safeDrawingPadding().imePadding()) {
-        CompositionLocalProvider(LocalMobilePlayer provides true) {
+internal fun MobileScreen(
+    c: PlayerController,
+    ios: Boolean = false,
+    navigation: ((Int, () -> Unit) -> Unit)? = null,
+) {
+    CompositionLocalProvider(LocalMobilePlayer provides true, LocalIosPlayer provides ios) {
+        val frame = if (ios) Modifier else Modifier.background(Color(0xff111111)).safeDrawingPadding().imePadding()
+        Box(Modifier.fillMaxSize().then(frame)) {
             PlayerScreen(c, initialServer = "", onNavigationChanged = navigation)
         }
     }

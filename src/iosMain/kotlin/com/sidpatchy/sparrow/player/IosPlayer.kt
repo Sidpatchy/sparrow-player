@@ -101,7 +101,7 @@ fun playerViewController(): UIViewController {
             }
         }
         IosMediaSession(c)
-        MobileScreen(c) { depth, action ->
+        MobileScreen(c, ios = true) { depth, action ->
             gesture.enabled = depth > 0 && !c.dialogOpen
             back.navigate = action
         }

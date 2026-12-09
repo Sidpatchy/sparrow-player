@@ -14,10 +14,13 @@ import androidx.compose.ui.graphics.colorspace.ColorSpaces
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import com.sidpatchy.sparrow.opensubsonic.OpenSubsonicClient
-import kotlin.math.exp
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cos
 import kotlin.math.hypot
-import kotlin.math.pow
 import kotlin.math.roundToInt
+import kotlin.math.sin
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -102,17 +105,26 @@ internal fun artworkTheme(bitmap: ImageBitmap): ArtworkTheme {
         global[bucket].add(color, weight)
         regional[corner][bucket].add(color, weight)
     }
+    // Adjacent hue bins often describe the same paper or sky. Give a second ink a chance
+    // to anchor its part of the field even when the paper occupies most of every quadrant.
     val chosen = mutableListOf<Int>()
     val corners = regional.map { region ->
         val index =
             global.indices.maxBy { i ->
-                (region[i].weight + global[i].weight * .12f) * if (i in chosen) .65f else 1f
+                var repeats = 0f
+                for (previous in chosen) {
+                    if (i >= hueBins || previous >= hueBins) {
+                        if (i == previous) repeats += 1f
+                    } else {
+                        val distance = abs(i - previous)
+                        repeats += (1f - minOf(distance, hueBins - distance) / 4f).coerceAtLeast(0f)
+                    }
+                }
+                (region[i].weight + global[i].weight * .08f) / (1f + 6f * repeats)
             }
         chosen.add(index)
         val hsl = (if (region[index].weight > 0) region[index] else global[index]).color().hsl()
-        val lightness =
-            if (hsl.saturation < .06f) .16f + hsl.lightness * .22f
-            else if (hsl.saturation > .8f) .30f else .33f
+        val lightness = .14f + .23f * hsl.lightness
         Color.hsl(hsl.hue, if (hsl.saturation < .06f) 0f else hsl.saturation, lightness)
     }
     val accentColor = global.maxBy { it.weight }.color().hsl()
@@ -121,10 +133,33 @@ internal fun artworkTheme(bitmap: ImageBitmap): ArtworkTheme {
     return ArtworkTheme(corners, accent, lerp(accent, Color.Black, .77f))
 }
 
-/**
- * Render a small aspect-corrected four-corner color field. Mix in Oklab to keep hue transitions
- * perceptually even; the vignette and dark anchor keep text legible.
- */
+private data class FieldColor(val light: Float, val chroma: Float, val hue: Float) {
+    fun blend(other: FieldColor, t: Float): FieldColor {
+        val amount = other.chroma * t
+        val mixedChroma = chroma * (1f - t) + amount
+        // Weight hue by chroma so gray paper never tints the colored ink beside it.
+        val angle = if (mixedChroma > .0001f) hue + (other.hue - hue) * amount / mixedChroma else 0f
+        return FieldColor(light + (other.light - light) * t, mixedChroma, angle)
+    }
+}
+
+private fun fieldColors(corners: List<Color>): List<FieldColor> {
+    val colors = corners.map {
+        val lab = it.convert(ColorSpaces.Oklab)
+        FieldColor(lab.red, hypot(lab.green, lab.blue), atan2(lab.blue, lab.green))
+    }
+    val hues = colors.filter { it.chroma >= .005f }.map { it.hue }.sorted()
+    if (hues.size < 2) return colors
+    // Unwrap the circle in the largest unused gap. Using the same arc for every row
+    // keeps, for example, navy-to-peach transitions purple without a seam halfway down.
+    val turn = (2 * PI).toFloat()
+    val start = hues[hues.indices.maxBy { i ->
+        hues[i] - (if (i == 0) hues.last() - turn else hues[i - 1])
+    }]
+    return colors.map { if (it.hue < start) it.copy(hue = it.hue + turn) else it }
+}
+
+/** A soft four-corner field with a little more light through the center than at the edges. */
 internal fun ultrablur(
     corners: List<Color>,
     aspect: Float,
@@ -134,57 +169,28 @@ internal fun ultrablur(
     val image = ImageBitmap(side, side)
     val canvas = Canvas(image)
     val paint = Paint().apply { isAntiAlias = false }
-    val lab = corners.map { it.convert(ColorSpaces.Oklab) }
-    val anchor = Color(0xFF272727).convert(ColorSpaces.Oklab)
-    val chroma = saturation.coerceIn(0, 100) / 40f
-    val axis = aspect.pow(.55f)
-    val dx = axis / maxOf(axis, 1f)
-    val dy = 1f / maxOf(axis, 1f)
-    val vx = aspect / maxOf(aspect, 1f)
-    val vy = 1f / maxOf(aspect, 1f)
-    fun smoothstep(from: Float, to: Float, value: Float): Float {
-        val t = ((value - from) / (to - from)).coerceIn(0f, 1f)
+    val inks = fieldColors(corners)
+    val saturationScale = saturation.coerceIn(0, 100) / 80f
+    fun ease(value: Float): Float {
+        val t = value.coerceIn(0f, 1f)
         return t * t * (3 - 2 * t)
     }
-    for (y in 0 until side) for (x in 0 until side) {
-        val u = x / (side - 1f)
+    for (y in 0 until side) {
         val v = y / (side - 1f)
-        var weight = 0f
-        var light = 0f
-        var a = 0f
-        var b = 0f
-        var nearest = 1f
-        for (i in lab.indices) {
-            val cx = u - i % 2
-            val cy = v - i / 2
-            val w = exp(-((cx * dx).pow(2) + (cy * dy).pow(2)) / .55f.pow(2))
-            weight += w
-            light += lab[i].red * w
-            a += lab[i].green * w * chroma
-            b += lab[i].blue * w * chroma
-            nearest = minOf(nearest, hypot(cx * vx, cy * vy))
+        val left = inks[0].blend(inks[2], ease(v))
+        val right = inks[1].blend(inks[3], ease(v))
+        val bend = .12f * sin(v * (2 * PI).toFloat())
+        for (x in 0 until side) {
+            val u = x / (side - 1f)
+            val ink = left.blend(right, ease(u + bend))
+            val radius = hypot((u - .5f) * aspect.coerceAtMost(1f), (v - .46f) / aspect.coerceAtLeast(1f))
+            val light = ink.light * (1.04f - .38f * ease(radius * 1.65f))
+            val chroma = ink.chroma * saturationScale
+            paint.color = Color(
+                light, chroma * cos(ink.hue), chroma * sin(ink.hue), colorSpace = ColorSpaces.Oklab
+            ).convert(ColorSpaces.Srgb)
+            canvas.drawRect(x.toFloat(), y.toFloat(), x + 1f, y + 1f, paint)
         }
-        val mix = 1 - exp(-weight)
-        val color =
-            Color(
-                    (anchor.red * (1 - mix) + light / weight * mix).coerceIn(0f, 1f),
-                    (a / weight * mix).coerceIn(-.5f, .5f),
-                    (b / weight * mix).coerceIn(-.5f, .5f),
-                    colorSpace = ColorSpaces.Oklab,
-                )
-                .convert(ColorSpaces.Srgb)
-        val center = hypot((u - .5f) * vx, (v - .5f) * vy)
-        val vignette =
-            (.45f + .55f * smoothstep(0f, .4f, nearest).pow(1.2f)) *
-                (1 - .4f * smoothstep(.4f, 1.1f, center))
-        val shade = .42f + .58f * vignette
-        paint.color =
-            Color(
-                color.red.coerceIn(0f, 1f) * shade,
-                color.green.coerceIn(0f, 1f) * shade,
-                color.blue.coerceIn(0f, 1f) * shade,
-            )
-        canvas.drawRect(x.toFloat(), y.toFloat(), x + 1f, y + 1f, paint)
     }
     return image
 }
@@ -224,15 +230,16 @@ internal fun ArtworkBackdrop(
             ((maxWidth.value / maxHeight.value.coerceAtLeast(1f)) * 10)
                 .roundToInt()
                 .coerceAtLeast(1) / 10f
-        Crossfade(theme.corners, animationSpec = tween(if (reducedMotion()) 0 else 160)) { corners
-            ->
-            if (corners.isNotEmpty()) {
-                val field =
-                    remember(corners, aspect, saturation) {
-                        ultrablur(corners, aspect, saturation)
-                    }
+        val corners = theme.corners
+        val field by produceState<ImageBitmap?>(null, corners, aspect, saturation) {
+            value = if (corners.isEmpty()) null else withContext(Dispatchers.Default) {
+                ultrablur(corners, aspect, saturation)
+            }
+        }
+        Crossfade(field, animationSpec = tween(if (reducedMotion()) 0 else 160)) { bitmap ->
+            if (bitmap != null) {
                 Image(
-                    field,
+                    bitmap,
                     null,
                     Modifier.fillMaxSize(),
                     contentScale = ContentScale.FillBounds,

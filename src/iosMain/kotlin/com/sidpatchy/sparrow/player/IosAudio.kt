@@ -86,9 +86,8 @@ internal class IosAudio : AudioEngine {
         player.seekToTime(CMTimeMake(positionMs, 1000))
     }
 
-    override suspend fun volume(value: Int) {
-        player.volume = value / 100f
-    }
+    // AVPlayer stays at unity gain. The hardware buttons and Control Center own volume on iOS.
+    override suspend fun volume(value: Int) = Unit
 
     private fun clearItem() {
         observer?.let { NSNotificationCenter.defaultCenter.removeObserver(it) }

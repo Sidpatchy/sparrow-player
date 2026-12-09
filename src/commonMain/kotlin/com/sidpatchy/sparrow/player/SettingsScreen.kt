@@ -162,7 +162,7 @@ internal fun Settings(c: PlayerController) {
                         { c.navigate("Downloads & Cache") },
                     )
                 }
-                Row(
+                if (!LocalIosPlayer.current) Row(
                     Modifier.fillMaxWidth().padding(14.dp, 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(13.dp),
