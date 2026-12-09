@@ -32,15 +32,15 @@ queue management, seeking, sign-in and settings use the shared controller.
   The Swift host wraps a Compose view controller. AVPlayer provides audio;
   the player requests MP3 when the selected stream encoding is Ogg Opus.
   Sign-in credentials use Keychain on iOS and Android Keystore-backed encryption on Android.
-- **Local Swift check with xtool:** Download the `ios-frameworks` artifact from
-  the matching iOS Actions build. Extract its `Frameworks.zip` **inside `ios/`**
+- **Local Swift check with xtool:** Manually run the **iOS** workflow with **xtool**
+  enabled and download `ios-frameworks`. Extract its `Frameworks.zip` **inside `ios/`**
   (it contains the XCFramework and bundled Compose fonts and drawables), then
   run `xtool dev build` from that directory. This uses the installed Darwin SDK.
   To use Xcode on macOS with the same inputs, run `xcodegen generate` in `ios/`
   and open `Sparrow.xcodeproj`. The deployment target is iOS 17.
 
-The **iOS** GitHub Actions workflow builds the framework and publishes
-`sparrow-ios-unsigned` on pull requests and `main`. An unsigned IPA is a build
+The **iOS** GitHub Actions workflow builds for iPhone devices and publishes only
+`sparrow-ios-unsigned` on pull requests and pushes to `main`. An unsigned IPA is a build
 artifact; physical devices require signing. The workflow checks out
 `Sidpatchy/sparrow-sdk` alongside the player using a read-only deploy key on the
 SDK repository. Its private key is the `SPARROW_SDK_DEPLOY_KEY` Actions secret
