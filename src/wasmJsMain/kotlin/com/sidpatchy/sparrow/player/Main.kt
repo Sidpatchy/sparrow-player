@@ -14,6 +14,9 @@ import org.w3c.dom.events.KeyboardEvent
 
 internal actual fun reducedMotion() = window.matchMedia("(prefers-reduced-motion: reduce)").matches
 
+@JsFun("() => globalThis.isSecureContext === true")
+private external fun browserSecureContext(): Boolean
+
 @Composable
 internal actual fun BrowserPlaybackShortcut(controller: PlayerController) {
     DisposableEffect(controller) {
@@ -76,6 +79,7 @@ fun main() {
                     browserHttpClient(),
                     BrowserAudioEngine(),
                     window.location.origin,
+                    browserSessionsAllowed = browserSecureContext(),
                 ) { url ->
                     window.open(url, "_blank")
                 }

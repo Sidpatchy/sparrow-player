@@ -17,6 +17,7 @@ class PlayerController(
     private val http: HttpClient,
     private val audio: AudioEngine,
     private val browserOrigin: String? = null,
+    internal val browserSessionsAllowed: Boolean = true,
     private val openBrowser: (String) -> Unit,
 ) {
     var client by mutableStateOf<OpenSubsonicClient?>(null)
@@ -566,7 +567,7 @@ class PlayerController(
     }
 
     private suspend fun supportsBrowserSession(connection: OpenSubsonicClient): Boolean {
-        if (connection.baseUrl != browserOrigin) return false
+        if (!browserSessionsAllowed || connection.baseUrl != browserOrigin) return false
         return try {
             connection.extensions().any { it.name == "sparrowWebSession" }
         } catch (_: SubsonicException) {

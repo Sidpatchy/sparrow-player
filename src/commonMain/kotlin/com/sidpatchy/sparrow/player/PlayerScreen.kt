@@ -458,6 +458,12 @@ private fun Login(c: PlayerController, initialServer: String) {
                 color = Muted,
                 fontSize = 16.sp,
             )
+            if (!c.browserSessionsAllowed)
+                Text(
+                    "HTTP browser access requires signing in again after reload. Offline downloads require HTTPS.",
+                    color = Muted,
+                    fontSize = 13.sp,
+                )
             OutlinedTextField(
                 server,
                 { server = it },
