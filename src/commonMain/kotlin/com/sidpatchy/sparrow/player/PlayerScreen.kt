@@ -542,6 +542,7 @@ private fun Header(c: PlayerController) {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun BottomNavigation(c: PlayerController, covered: Boolean) {
     val nativeBar = LocalNativeTabBar.current
@@ -559,8 +560,33 @@ private fun BottomNavigation(c: PlayerController, covered: Boolean) {
             "Downloads" to Res.drawable.ic_download,
             "Settings" to Res.drawable.ic_settings,
         )
+    val showLabels = c.music.preferences.tabLabels
+    if (LocalMobilePlayer.current) {
+        CompositionLocalProvider(LocalRippleConfiguration provides RippleConfiguration()) {
+            NavigationBar(
+                containerColor = MaterialTheme.colorScheme.surface,
+                // MobileScreen already insets the whole player above Android's system navigation.
+                windowInsets = WindowInsets(0, 0, 0, 0),
+            ) {
+                tabs.forEach { (name, icon) ->
+                    NavigationBarItem(
+                        selected = c.activeTab == name,
+                        onClick = { c.navigate(name) },
+                        enabled = !c.busy,
+                        icon = { Icon(painterResource(icon), if (showLabels) null else name) },
+                        label = if (showLabels) {
+                            { Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                        } else null,
+                        colors = NavigationBarItemDefaults.colors(
+                            indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = .24f),
+                        ),
+                    )
+                }
+            }
+        }
+        return
+    }
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val showLabels = c.music.preferences.tabLabels
         val stackLabels = showLabels && maxWidth < 640.dp
         Row(
             Modifier.fillMaxWidth().background(Color(0xFF1B1B1B).copy(alpha = .76f)).height(50.dp),
