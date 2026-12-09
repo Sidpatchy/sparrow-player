@@ -2543,8 +2543,11 @@ private fun Waveform(c: PlayerController, t: Track, peaks: List<Float>) {
             },
         )
         Text(
-            if (remaining) "-${duration(remainingSeconds * 1000)}" else duration(length),
-            Modifier.width(timeWidth + 8.dp).clickable(role = Role.Button) {
+            duration(if (remaining) remainingSeconds * 1000 else length),
+            Modifier.width(timeWidth + 8.dp).clickable(
+                role = Role.Button,
+                onClickLabel = if (remaining) "Show total duration" else "Show time remaining",
+            ) {
                 remaining = !remaining
             },
             maxLines = 1,
