@@ -121,6 +121,17 @@ internal fun PlayingTrackMenu(
         }
         when (page) {
             "track" -> {
+                if ("sparrowSonicDiscovery" in c.capabilities && !c.offline) {
+                    MenuAction("Start Radio", Res.drawable.ic_play_arrow) {
+                        dismiss()
+                        c.startRadio(seeded = true)
+                    }
+                    if (c.radioActive)
+                        MenuAction("Stop radio continuation", Res.drawable.ic_settings) {
+                            dismiss()
+                            c.endRadio()
+                        }
+                }
                 if (c.canEditMetadata)
                     MenuAction("Edit track metadata", Res.drawable.ic_settings, next = true) {
                         dismiss()

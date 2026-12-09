@@ -628,6 +628,12 @@ private fun Section(title: String, action: (() -> Unit)? = null) {
 @Composable
 private fun Home(c: PlayerController, client: OpenSubsonicClient) {
     LazyColumn(Modifier.fillMaxSize(), state = rememberSessionList(c, c.scrollKey("main"))) {
+        if ("sparrowSonicDiscovery" in c.capabilities && !c.offline) {
+            item {
+                FlatButton("Radio", { c.startRadio() }, Modifier.fillMaxWidth().padding(15.dp),
+                    enabled = !c.busy, primary = true)
+            }
+        }
         item { Section("MIXES FOR YOU") }
         item {
             if (c.mixes.isEmpty())

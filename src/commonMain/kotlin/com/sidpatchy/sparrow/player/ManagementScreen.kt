@@ -185,6 +185,36 @@ internal fun Management(controller: PlayerController) {
                 }
             }
         }
+        controller.sonicStatus?.let { status ->
+            SettingsGroup("SPARROW SONIC") {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PreferenceToggle("Enable Sparrow Sonic", status.enabled) {
+                        controller.setSonicEnabled(it)
+                    }
+                    PreferenceToggle("Pause audio analysis", status.paused) {
+                        controller.pauseSonic(it)
+                    }
+                    Text("${status.completed} / ${status.total} recordings analyzed", fontWeight = FontWeight.Medium)
+                    Text("${status.baseline} baseline · ${status.pending} pending · ${status.running} running · ${status.failed} failed",
+                        color = Muted, fontSize = 13.sp)
+                    if (status.unhashedTracks > 0)
+                        Text("${status.unhashedTracks} tracks need a library scan", color = Muted, fontSize = 13.sp)
+                    status.currentPath?.let { Text(it, color = Muted, fontSize = 12.sp) }
+                    status.workerError?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 13.sp) }
+                    if (status.failed > 0 || status.workerError != null)
+                        TextButton(controller::retrySonic, enabled = !controller.busy) { Text("Retry analysis") }
+                    controller.sonicFailures.forEach { failure ->
+                        SettingsDivider()
+                        Text(failure.path ?: failure.audioHash, fontSize = 13.sp)
+                        Text(failure.error, color = Muted, fontSize = 12.sp)
+                    }
+                    if (controller.sonicFailures.size.toLong() < status.failed)
+                        TextButton(controller::loadSonicFailures, enabled = !controller.busy) {
+                            Text(if (controller.sonicFailures.isEmpty()) "View analysis errors" else "More errors")
+                        }
+                }
+            }
+        }
         if ("sparrowMetadata" in controller.capabilities)
             controller.client?.let { MetadataServerSettings(it, controller) }
         if ("sparrowProviderSettings" in controller.capabilities)

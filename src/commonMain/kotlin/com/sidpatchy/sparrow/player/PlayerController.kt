@@ -6,6 +6,7 @@ import com.sidpatchy.sparrow.opensubsonic.*
 import io.ktor.client.HttpClient
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.seconds
+import kotlin.uuid.Uuid
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.conflate
@@ -55,6 +56,13 @@ class PlayerController(
 
     var repeatMode by mutableIntStateOf(0)
         private set
+
+    internal var radioActive by mutableStateOf(false)
+        private set
+    private var radioBatch: SonicRadioBatch? = null
+    private val heard = mutableListOf<SonicPlayedTrack>()
+    private val stationHeard = mutableListOf<SonicPlayedTrack>()
+    private var lastRecordedPlay = 0L
 
     var descending by mutableStateOf(false)
         private set
@@ -425,6 +433,11 @@ class PlayerController(
         private set
 
     internal var scanSettings by mutableStateOf<com.sidpatchy.sparrow.extensions.ScanSettings?>(null)
+        private set
+
+    internal var sonicStatus by mutableStateOf<SonicAnalysisStatus?>(null)
+        private set
+    internal var sonicFailures by mutableStateOf<List<SonicAnalysisFailure>>(emptyList())
         private set
 
     internal var plexImportStatus by
@@ -1571,6 +1584,7 @@ class PlayerController(
 
     fun append(tracks: List<Track>) = playback {
         if (tracks.isEmpty()) return@playback
+        stopRadio()
         queue = queue + tracks
         dirty = true
         scope.launch { persistQueue() }
@@ -1578,6 +1592,8 @@ class PlayerController(
 
     fun play(tracks: List<Track>, start: Int = 0) = playback {
         if (tracks.isEmpty()) return@playback
+        recordHeardTrack()
+        stopRadio()
         queue = tracks.toList()
         index = start.coerceIn(queue.indices)
         position = 0
@@ -1585,6 +1601,8 @@ class PlayerController(
     }
 
     internal fun clearPlayQueue() = playback {
+        recordHeardTrack()
+        stopRadio()
         audio.stop()
         queue = emptyList()
         index = 0
@@ -1605,11 +1623,95 @@ class PlayerController(
         val entries = queue
         return playback {
             if (queue === entries && target in queue.indices) {
+                recordHeardTrack()
                 index = target
                 position = 0
                 startCurrent()
             }
         }
+    }
+
+    private fun recordHeardTrack() {
+        val track = current ?: return
+        if (playStarted == 0L || playStarted == lastRecordedPlay || listenedMs <= 0) return
+        lastRecordedPlay = playStarted
+        val observation = SonicPlayedTrack(track.id,
+            (listenedMs.toDouble() / (track.duration * 1000L).coerceAtLeast(1)).coerceIn(0.0, 1.0))
+        heard.add(observation)
+        if (heard.size > 128) heard.removeAt(0)
+        if (radioActive) {
+            stationHeard.add(observation)
+            if (stationHeard.size > 128) stationHeard.removeAt(0)
+        }
+    }
+
+    private fun stopRadio() {
+        radioActive = false
+        radioBatch = null
+        stationHeard.clear()
+    }
+
+    internal fun endRadio() = playback { stopRadio() }
+
+    @OptIn(kotlin.uuid.ExperimentalUuidApi::class)
+    internal fun startRadio(seeded: Boolean = false) = playback {
+        if (offline || "sparrowSonicDiscovery" !in capabilities) return@playback
+        val seed = if (seeded) current ?: return@playback else null
+        val batch = try {
+            SonicClient(requireNotNull(client)).startRadio(
+                Uuid.random().toString(), seed?.id, heard.toList(), count = 15)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            error = safeError(failure)
+            return@playback
+        }
+        if (batch.entry.isEmpty()) {
+            error = "No tracks available for radio"
+            return@playback
+        }
+        if (seed == null) {
+            recordHeardTrack()
+            queue = batch.entry
+            index = 0
+            position = 0
+            startCurrent()
+        } else {
+            // Replace the upcoming queue only; keep the currently loaded audio uninterrupted.
+            queue = queue.take(index + 1) + batch.entry
+        }
+        shuffle = false
+        repeatMode = 0
+        radioBatch = batch
+        stationHeard.clear()
+        radioActive = true
+        dirty = true
+        scope.launch { persistQueue() }
+    }
+
+    private suspend fun extendRadio() {
+        val batch = radioBatch ?: return
+        if (offline) return
+        if ("sparrowSonicDiscovery" !in capabilities) {
+            stopRadio()
+            return
+        }
+        val next = try {
+            SonicClient(requireNotNull(client)).continueRadio(
+                batch.stationId, batch.revision, "${batch.stationId}:${batch.revision}",
+                stationHeard.toList(), count = 15)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            throw IllegalStateException("Unable to continue radio: ${safeError(failure)}", failure)
+        }
+        if (next.entry.isEmpty()) {
+            stopRadio()
+            return
+        }
+        queue = queue + next.entry
+        radioBatch = next
+        stationHeard.clear()
     }
 
     private suspend fun startCurrent(resume: Boolean = false) {
@@ -1723,6 +1825,7 @@ class PlayerController(
     fun next() = playback { advance(false) }
 
     private suspend fun advance(automatic: Boolean, pauseAfter: Boolean = false) {
+        recordHeardTrack()
         val stopAfter =
             pauseAfter ||
                 (automatic &&
@@ -1732,6 +1835,8 @@ class PlayerController(
                                 repeatMode == 2 ||
                                 queue.getOrNull(index + 1)?.albumId != current?.albumId ||
                                 index == queue.lastIndex)))
+        if (!stopAfter && radioActive && index == queue.lastIndex && repeatMode == 0)
+            extendRadio()
         if (automatic && repeatMode == 2 && current != null) {
             position = 0
             if (!stopAfter) startCurrent()
@@ -1780,6 +1885,7 @@ class PlayerController(
     fun previous() = playback {
         if (position > 3000 || index == 0) seekInternal(0)
         else {
+            recordHeardTrack()
             index--
             position = 0
             startCurrent()
@@ -1916,6 +2022,15 @@ class PlayerController(
                         error = safeError(failure)
                     }
                 }
+                if (page == "Server" && sonicStatus?.active == true && !busy) {
+                    try {
+                        client?.let { sonicStatus = SonicClient(it).analysisStatus() }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        error = safeError(failure)
+                    }
+                }
             }
         }
         scope.launch {
@@ -2028,6 +2143,9 @@ class PlayerController(
         users = conn.users()
         scanStatus = readScanStatus(conn)
         scanSettings = if ("sparrowScanSettings" in capabilities) SparrowClient(conn).scanSettings() else null
+        sonicStatus = if ("sparrowSonicManagement" in capabilities)
+            SonicClient(conn).analysisStatus() else null
+        sonicFailures = emptyList()
         librarySettings =
             if ("sparrowManagement" in capabilities) SparrowClient(conn).librarySettings() else null
     }
@@ -2048,6 +2166,28 @@ class PlayerController(
 
     internal fun saveScanSettings(value: com.sidpatchy.sparrow.extensions.ScanSettings) = task {
         scanSettings = SparrowClient(requireNotNull(client)).setScanSettings(value)
+    }
+
+    internal fun setSonicEnabled(enabled: Boolean) = task {
+        val conn = requireNotNull(client)
+        sonicStatus = SonicClient(conn).setEnabled(enabled)
+        capabilities = if (enabled) capabilities + setOf("sparrowSonicDiscovery", "sparrowSonicAnalysis")
+            else capabilities - setOf("sparrowSonicDiscovery", "sparrowSonicAnalysis")
+    }
+
+    internal fun pauseSonic(paused: Boolean) = task {
+        sonicStatus = SonicClient(requireNotNull(client)).setAnalysisPaused(paused)
+    }
+
+    internal fun retrySonic() = task {
+        sonicStatus = SonicClient(requireNotNull(client)).retryAnalysis()
+        sonicFailures = emptyList()
+    }
+
+    internal fun loadSonicFailures() = task {
+        sonicFailures = SonicClient(requireNotNull(client)).analysisFailures(
+            offset = sonicFailures.size
+        ).let { sonicFailures + it }
     }
 
     fun loadMoreTracks() = task {
@@ -2136,6 +2276,9 @@ class PlayerController(
                     client = null
                     profile = null
                     queue = emptyList()
+                    stopRadio()
+                    heard.clear()
+                    lastRecordedPlay = 0L
                     position = 0
                     updatePlaybackClock()
                     index = 0
@@ -2159,6 +2302,8 @@ class PlayerController(
                     users = emptyList()
                     librarySettings = null
                     scanStatus = null
+                    sonicStatus = null
+                    sonicFailures = emptyList()
                     capabilities = emptySet()
                     moreAlbums = false
                     history.clear()

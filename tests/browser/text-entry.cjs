@@ -527,6 +527,25 @@ async function run(engine, mobile) {
     await click(btn('Save'));
     await waitForPlaylist('Field test queue');
 
+    // Sonic is opt-in; verify the app can manage it and start a station.
+    await visit('Settings', {page: 'Server'});
+    const enabled = btn('Enable Sparrow Sonic');
+    await click(enabled);
+    const sonicDeadline = Date.now() + 5000;
+    while (!(await rest('getSparrowSonicAnalysisStatus')).sonicAnalysisStatus.enabled) {
+      assert(Date.now() < sonicDeadline, 'Sonic was not enabled from the app');
+      await pause(100);
+    }
+    await visit('Home', {page: 'Home'});
+    await click(btn('Radio'));
+    const radioDeadline = Date.now() + 10000;
+    while (true) {
+      const queue = (await rest('getPlayQueueByIndex')).playQueueByIndex;
+      if (queue?.entry?.length >= 2) break;
+      assert(Date.now() < radioDeadline, 'Radio did not populate the queue');
+      await pause(250);
+    }
+
     assert.deepEqual([...covered].sort(), [...expected].sort());
     assert.deepEqual(errors, []);
     console.log(`PASS ${engine.name()} ${mobile ? 'mobile' : 'desktop'}: ${covered.size} text field identities`);
