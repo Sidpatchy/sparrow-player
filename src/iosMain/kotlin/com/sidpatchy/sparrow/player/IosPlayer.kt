@@ -5,6 +5,7 @@
 
 package com.sidpatchy.sparrow.player
 
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.window.ComposeUIViewController
 import com.russhwolf.settings.KeychainSettings
@@ -54,7 +55,7 @@ private class BackGesture : NSObject() {
     }
 }
 
-fun playerViewController(): UIViewController {
+fun playerViewController(tabBarMaterial: () -> UIVisualEffect): UIViewController {
     val scope = MainScope()
     val audio = IosAudio()
     val c =
@@ -107,9 +108,11 @@ fun playerViewController(): UIViewController {
             }
         }
         IosMediaSession(c)
-        MobileScreen(c, ios = true) { depth, action ->
-            gesture.enabled = depth > 0 && !c.dialogOpen
-            back.navigate = action
+        CompositionLocalProvider(LocalNativeTabBar provides { modifier -> IosTabBar(c, modifier, tabBarMaterial) }) {
+            MobileScreen(c, ios = true) { depth, action ->
+                gesture.enabled = depth > 0 && !c.dialogOpen
+                back.navigate = action
+            }
         }
     }
         .also { it.view.addGestureRecognizer(gesture) }

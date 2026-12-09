@@ -10,7 +10,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -100,6 +99,7 @@ private val LocalOffline = staticCompositionLocalOf { false }
 internal expect fun reducedMotion(): Boolean
 internal val LocalMobilePlayer = staticCompositionLocalOf { false }
 internal val LocalIosPlayer = staticCompositionLocalOf { false }
+internal val LocalNativeTabBar = staticCompositionLocalOf<(@Composable (Modifier) -> Unit)?> { null }
 
 @Composable
 internal fun artwork(client: OpenSubsonicClient, id: String?, size: Int): ImageBitmap? {
@@ -389,7 +389,7 @@ fun PlayerScreen(
                                             ) {
                                                 expanded = true
                                             }
-                                        BottomNavigation(controller)
+                                        BottomNavigation(controller, covered = expanded || sheetOpen)
                                     }
                                 }
                                 AnimatedVisibility(
@@ -543,7 +543,14 @@ private fun Header(c: PlayerController) {
 }
 
 @Composable
-private fun BottomNavigation(c: PlayerController) {
+private fun BottomNavigation(c: PlayerController, covered: Boolean) {
+    val nativeBar = LocalNativeTabBar.current
+    if (nativeBar != null) {
+        val bar = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).height(52.dp)
+        // Native glass sits above the canvas; keep its space without covering a modal.
+        if (covered || c.dialogOpen || c.error != null) Spacer(bar) else nativeBar(bar)
+        return
+    }
     val tabs =
         listOf(
             "Home" to Res.drawable.ic_home,
@@ -555,30 +562,19 @@ private fun BottomNavigation(c: PlayerController) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val showLabels = c.music.preferences.tabLabels
         val stackLabels = showLabels && maxWidth < 640.dp
-        val ios = LocalIosPlayer.current
-        val bar =
-            if (ios) Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
-                .iosBar(CircleShape)
-                .padding(horizontal = 4.dp)
-            else Modifier.background(Color(0xFF1B1B1B).copy(alpha = .76f))
         Row(
-            Modifier.fillMaxWidth().then(bar).height(50.dp),
+            Modifier.fillMaxWidth().background(Color(0xFF1B1B1B).copy(alpha = .76f)).height(50.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             tabs.forEach { (name, icon) ->
                 val selected = c.activeTab == name
-                val tab =
-                    if (ios) Modifier.padding(vertical = 3.dp).clip(CircleShape)
-                        .background(if (selected) Color.White.copy(alpha = .14f) else Color.Transparent)
-                        .selectable(selected, enabled = !c.busy, role = Role.Tab) { c.navigate(name) }
-                    else Modifier.clickable(enabled = !c.busy, role = Role.Button) { c.navigate(name) }
                 Box(
-                    Modifier.weight(1f).fillMaxHeight().then(tab),
+                    Modifier.weight(1f).fillMaxHeight().clickable(enabled = !c.busy, role = Role.Button) { c.navigate(name) },
                     contentAlignment = Alignment.Center,
                 ) {
                     val tint =
-                        if (selected) TextPrimary else TextPrimary.copy(alpha = if (ios) .72f else .40f)
+                        if (selected) TextPrimary else TextPrimary.copy(alpha = .40f)
                     val contents: @Composable () -> Unit = {
                         Icon(
                             painterResource(icon),
