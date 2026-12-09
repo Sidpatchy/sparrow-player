@@ -1,0 +1,44 @@
+name: Sparrow
+options:
+  deploymentTarget:
+    iOS: "17.0"
+targets:
+  Sparrow:
+    type: application
+    platform: iOS
+    sources:
+      - Sources/Sparrow
+      - Assets.xcassets
+      - path: Frameworks/compose-resources
+        type: folder
+        buildPhase: resources
+    dependencies:
+      - framework: Frameworks/SparrowPlayer.xcframework
+        embed: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.sidpatchy.sparrow.player
+        INFOPLIST_FILE: Info.plist
+        GENERATE_INFOPLIST_FILE: YES
+        MARKETING_VERSION: 0.1.0
+        CURRENT_PROJECT_VERSION: 1
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+  SparrowUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [Tests]
+    dependencies:
+      - target: Sparrow
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.sidpatchy.sparrow.player.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: Sparrow
+schemes:
+  Sparrow:
+    build:
+      targets:
+        Sparrow: all
+    test:
+      targets: [SparrowUITests]

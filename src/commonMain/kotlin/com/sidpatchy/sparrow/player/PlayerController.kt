@@ -187,7 +187,7 @@ class PlayerController(
     }
 
     private var sessionStore: PlayerSessionStore? = null
-    internal val music = OfflineMusic(scope)
+    internal val music = OfflineMusic(scope, audio.supportsOggOpus)
     internal var offline by mutableStateOf(false)
         private set
 
@@ -398,6 +398,7 @@ class PlayerController(
         private set
 
     private fun updatePlaybackClock(running: Boolean = false, discontinuity: Boolean = true) {
+        if (!running && !discontinuity && !playbackClock.running && playbackClock.positionMs == position) return
         playbackClock =
             PlaybackClock(
                 position,

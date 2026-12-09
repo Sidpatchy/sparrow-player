@@ -11,16 +11,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Outline
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.clipPath
-import androidx.compose.ui.graphics.skiaCanvas
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.node.DelegatableNode
@@ -35,9 +30,6 @@ import androidx.compose.ui.unit.sp
 import com.sidpatchy.sparrow.sparrow_player.generated.resources.*
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.DrawableResource
-import org.jetbrains.skia.Canvas
-import org.jetbrains.skia.FilterTileMode
-import org.jetbrains.skia.ImageFilter
 
 /** Quiet desktop feedback for rows, artwork and buttons, without a Material ripple. */
 internal object DesktopIndication : IndicationNodeFactory {
@@ -150,33 +142,8 @@ internal fun ContextSheet(
     }
 }
 
-/** Sample the window before the sheet is drawn. Clip the filter output, not its input. */
 @Composable
-private fun sheetBackdrop(shape: RoundedCornerShape): Modifier {
-    val sigma = with(androidx.compose.ui.platform.LocalDensity.current) { 18.dp.toPx() }
-    val blur = remember(sigma) { ImageFilter.makeBlur(sigma, sigma, FilterTileMode.CLAMP) }
-    DisposableEffect(blur) { onDispose { blur.close() } }
-    return Modifier.drawWithCache {
-        val outline = shape.createOutline(size, layoutDirection, this)
-        val path =
-            Path().apply {
-                when (outline) {
-                    is Outline.Rounded -> addRoundRect(outline.roundRect)
-                    is Outline.Rectangle -> addRect(outline.rect)
-                    is Outline.Generic -> addPath(outline.path)
-                }
-            }
-        val layer = Canvas.SaveLayerRec(backdrop = blur)
-        onDrawBehind {
-            clipPath(path) {
-                val canvas = drawContext.canvas.skiaCanvas
-                canvas.saveLayer(layer)
-                canvas.restore()
-                drawRect(Color(0xBC151515))
-            }
-        }
-    }
-}
+internal expect fun sheetBackdrop(shape: RoundedCornerShape): Modifier
 
 /** Keep media menus in the same Compose surface and accessibility tree as the player. */
 @Composable

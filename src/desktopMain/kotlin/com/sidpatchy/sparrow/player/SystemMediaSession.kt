@@ -209,7 +209,7 @@ internal class MprisService(private val action: (String, Double) -> Unit) :
 }
 
 @Composable
-internal actual fun SystemMediaSession(controller: PlayerController) {
+internal fun SystemMediaSession(controller: PlayerController) {
     val scope = rememberCoroutineScope()
     val service = remember {
         runCatching {

@@ -195,7 +195,7 @@ internal fun rememberArtworkTheme(client: OpenSubsonicClient?, coverId: String?)
         return it
     }
     // Prefer an already decoded card image on the very first frame of navigation.
-    val card = LocalArtCache.current.entries.firstOrNull { it.key.first == coverId }?.value
+    val card = LocalArtCache.current.fallback(coverId)
     val bitmap = card ?: artwork(client, coverId, 150)
     return remember(themes, coverId, bitmap) {
         if (bitmap == null) ArtworkTheme()

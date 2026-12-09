@@ -54,15 +54,39 @@ import org.jetbrains.compose.resources.Font
 import org.jetbrains.compose.resources.decodeToImageBitmap
 import org.jetbrains.compose.resources.painterResource
 
-internal val LocalArtCache = staticCompositionLocalOf {
-    mutableMapOf<Pair<String, Int>, ImageBitmap>()
+internal class ArtworkCache {
+    private val images = linkedMapOf<Pair<String, Int>, ImageBitmap>()
+    private var pixels = 0L
+
+    operator fun get(key: Pair<String, Int>) = images[key]
+    fun fallback(id: String?) = images.entries.asSequence()
+        .filter { it.key.first == id }.maxByOrNull { it.key.second }?.value
+
+    operator fun set(key: Pair<String, Int>, bitmap: ImageBitmap) {
+        val area = bitmap.width.toLong() * bitmap.height
+        // 32 MiB of decoded RGBA artwork. Large Now Playing covers count at their actual size.
+        val budget = 8L * 1024 * 1024
+        if (area > budget) return
+        images.remove(key)?.let { pixels -= it.width.toLong() * it.height }
+        val iterator = images.iterator()
+        while (iterator.hasNext() && (pixels + area > budget || images.size >= 100)) {
+            val old = iterator.next().value
+            iterator.remove()
+            pixels -= old.width.toLong() * old.height
+        }
+        images[key] = bitmap
+        pixels += area
+    }
 }
+
+internal val LocalArtCache = staticCompositionLocalOf { ArtworkCache() }
 
 internal val LocalThemes = staticCompositionLocalOf { mutableMapOf<String, ArtworkTheme>() }
 private val LocalOfflineMusic = staticCompositionLocalOf<OfflineMusic?> { null }
 private val LocalOffline = staticCompositionLocalOf { false }
 
 internal expect fun reducedMotion(): Boolean
+internal val LocalMobilePlayer = staticCompositionLocalOf { false }
 
 @Composable
 internal fun artwork(client: OpenSubsonicClient, id: String?, size: Int): ImageBitmap? {
@@ -75,8 +99,8 @@ internal fun artwork(client: OpenSubsonicClient, id: String?, size: Int): ImageB
                 if (id != null && value == null)
                     try {
                         val bytes = if (offline) music?.artwork(id) else client.coverArt(id, size)
-                        val decoded = bytes?.decodeToImageBitmap() ?: return@produceState
-                        if (cache.size >= 100) cache.remove(cache.keys.first())
+                        if (bytes == null) return@produceState
+                        val decoded = withContext(Dispatchers.Default) { bytes.decodeToImageBitmap() }
                         cache[id to size] = decoded
                         value = decoded
                     } catch (e: CancellationException) {
@@ -98,7 +122,7 @@ internal fun Art(
     val cache = LocalArtCache.current
     val bitmap =
         artwork(client, id, size)
-            ?: cache.entries.filter { it.key.first == id }.maxByOrNull { it.key.second }?.value
+            ?: cache.fallback(id)
     val themes = LocalThemes.current
     LaunchedEffect(person, bitmap, id) {
         if (person && id != null && bitmap != null && id !in themes) {
@@ -138,7 +162,7 @@ internal fun Control(
     enabled: Boolean = true,
     selected: Boolean = false,
     iconSize: Dp = 24.dp,
-    hitSize: Dp = 44.dp,
+    hitSize: Dp = 48.dp,
     onClick: () -> Unit,
 ) {
     Box(
@@ -210,7 +234,7 @@ fun PlayerScreen(
         if (!controller.restoring && (connection == null || current == null)) expanded = false
     }
     val holder = rememberSaveableStateHolder()
-    val cache = remember(connection) { linkedMapOf<Pair<String, Int>, ImageBitmap>() }
+    val cache = remember(connection) { ArtworkCache() }
     val themes = remember(connection) { linkedMapOf<String, ArtworkTheme>() }
     val reduceMotion = reducedMotion()
     val moveCover = controller.music.preferences.coverMotion && !reduceMotion
@@ -972,7 +996,7 @@ private fun Albums(c: PlayerController, client: OpenSubsonicClient) {
                 horizontalArrangement = Arrangement.spacedBy(15.dp),
                 verticalArrangement = Arrangement.spacedBy(18.dp),
             ) {
-                items(items) { AlbumTile(c, client, it, Modifier.fillMaxWidth()) }
+                items(items, key = { it.id }) { AlbumTile(c, client, it, Modifier.fillMaxWidth()) }
                 if (c.moreAlbums)
                     item(span = { GridItemSpan(maxLineSpan) }) {
                         TextButton(c::loadMoreAlbums) { Text("Load more") }
@@ -2163,7 +2187,11 @@ private fun PlaybackControls(
                 Text(summary, color = Muted)
                 Text("Output", fontWeight = FontWeight.Bold)
                 Text(
-                    if (c.nativeClient) "FFmpeg decoder · Java Sound" else "Browser audio",
+                    when {
+                        LocalMobilePlayer.current -> "System audio"
+                        c.nativeClient -> "FFmpeg decoder · Java Sound"
+                        else -> "Browser audio"
+                    },
                     color = Muted,
                 )
                 if (quality != null) c.playbackOutput?.let { Text(it, color = Muted) }
@@ -2375,30 +2403,31 @@ private fun Waveform(c: PlayerController, t: Track, peaks: List<Float>) {
                 drag.value ?: ((progress.value * length / 1000).toLong() * 1000f / length)
             }
         }
-    val elapsed by
+    val elapsedSeconds by
         remember(progress, length) {
-            derivedStateOf { duration((progress.value * length).toLong()) }
+            derivedStateOf { (progress.value * length).toLong() / 1000 }
         }
     var remaining by c::remainingTime
-    val remainingTime by
+    val remainingSeconds by
         remember(progress, length) {
             derivedStateOf {
-                duration((length - progress.value * length).toLong().coerceAtLeast(0))
+                (length - progress.value * length).toLong().coerceAtLeast(0) / 1000
             }
         }
     val scope = rememberCoroutineScope()
     var finishSeek by remember(t.id, c.index) { mutableStateOf<Job?>(null) }
     val accent = LocalPalette.current.accent
     val timeTextStyle = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
-    val timeWidth = (duration(length).length * 8 + 4).dp
+    val timeWidth = with(LocalDensity.current) { 13.sp.toDp() * .65f * duration(length).length } + 4.dp
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(7.dp),
     ) {
         Text(
-            elapsed,
+            duration(elapsedSeconds * 1000),
             Modifier.width(timeWidth),
+            maxLines = 1,
             style = timeTextStyle,
             fontSize = 13.sp,
             fontWeight = FontWeight.SemiBold,
@@ -2434,10 +2463,11 @@ private fun Waveform(c: PlayerController, t: Track, peaks: List<Float>) {
             },
         )
         Text(
-            if (remaining) "-$remainingTime" else duration(length),
+            if (remaining) "-${duration(remainingSeconds * 1000)}" else duration(length),
             Modifier.width(timeWidth + 8.dp).clickable(role = Role.Button) {
                 remaining = !remaining
             },
+            maxLines = 1,
             style = timeTextStyle,
             fontSize = 13.sp,
             fontWeight = FontWeight.SemiBold,
@@ -2535,13 +2565,17 @@ private fun PlayerFooter(
     sideBySide: Boolean = false,
 ) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val hit = minOf(maxWidth / 7, 44.dp)
+        // Drop the inactive cast indicator before shrinking the five usable controls.
+        val showCast = maxWidth >= 48.dp * 6
+        val hit = minOf(maxWidth / (if (showCast) 6 else 5), 48.dp)
+        val centerCollapse = maxWidth >= hit * (if (sideBySide) 5 else 7)
         Row(
             Modifier.fillMaxWidth().height(54.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(Modifier.weight(1f), horizontalArrangement = Arrangement.Start) {
+            val side = if (centerCollapse) Modifier.weight(1f) else Modifier
+            Row(side, horizontalArrangement = Arrangement.Start) {
                 Control(
                     Res.drawable.ic_more_horiz,
                     "More",
@@ -2573,7 +2607,7 @@ private fun PlayerFooter(
                 iconSize = 32.dp,
                 onClick = collapse,
             )
-            Row(Modifier.weight(1f), horizontalArrangement = Arrangement.End) {
+            Row(side, horizontalArrangement = Arrangement.End) {
                 if (!sideBySide)
                     Control(
                         if (c.repeatMode == 2) Res.drawable.ic_repeat_one
@@ -2584,7 +2618,7 @@ private fun PlayerFooter(
                         iconSize = 28.dp,
                         onClick = c::cycleRepeat,
                     )
-                Control(
+                if (showCast) Control(
                     Res.drawable.ic_cast,
                     "Casting unavailable",
                     enabled = false,

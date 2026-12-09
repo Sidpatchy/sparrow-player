@@ -140,7 +140,8 @@ internal expect object MediaFiles {
     suspend fun metered(): Boolean
 }
 
-internal class OfflineMusic(private val scope: CoroutineScope) {
+internal class OfflineMusic(private val scope: CoroutineScope, supportsOggOpus: Boolean = true) {
+    val downloadFormats = if (supportsOggOpus) listOf("original", "opus", "mp3") else listOf("original", "mp3")
     private var store: PlayerSessionStore? = null
     private var owner: SavedConnection? = null
     private var worker: Job? = null
@@ -160,7 +161,9 @@ internal class OfflineMusic(private val scope: CoroutineScope) {
 
     fun attach(store: PlayerSessionStore) {
         this.store = store
-        preferences = store.preferences()
+        val saved = store.preferences()
+        preferences = if (saved.quality.format in downloadFormats) saved
+            else saved.copy(quality = saved.quality.copy(format = "mp3"))
     }
 
     suspend fun open(identity: SavedConnection) {

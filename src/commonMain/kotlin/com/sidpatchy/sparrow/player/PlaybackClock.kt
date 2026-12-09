@@ -21,13 +21,17 @@ internal data class PlaybackClock(
 /** Advance on Compose's display frame clock, independently of audio and network polling. */
 @Composable
 internal fun rememberPlaybackPosition(controller: PlayerController): State<Double> {
-    val clock = controller.playbackClock
+    val running by remember(controller) { derivedStateOf { controller.playbackClock.running } }
+    if (!running) {
+        return remember(controller) { derivedStateOf { controller.playbackClock.positionMs.toDouble() } }
+    }
+    // New samples steer the frame loop; only a seek or transport change restarts it.
+    val revision by remember(controller) { derivedStateOf { controller.playbackClock.revision } }
     val display =
-        remember(controller, clock.revision, clock.running) {
-            mutableDoubleStateOf(clock.projectedPosition())
+        remember(controller, revision) {
+            mutableDoubleStateOf(controller.playbackClock.projectedPosition())
         }
-    LaunchedEffect(controller, clock.revision, clock.running) {
-        if (!clock.running) return@LaunchedEffect
+    LaunchedEffect(controller, revision) {
         var lastFrame = withFrameNanos { it }
         while (true) {
             withFrameNanos { frame ->
@@ -39,7 +43,7 @@ internal fun rememberPlaybackPosition(controller: PlayerController): State<Doubl
                 val error = target - predicted
                 // Small clock corrections change the speed slightly instead of jerking the thumb.
                 display.doubleValue =
-                    if (!sample.running || sample.revision != clock.revision || abs(error) > 1000)
+                    if (!sample.running || abs(error) > 1000)
                         target
                     else
                         (predicted + error.coerceIn(-elapsed * .25, elapsed * .25)).coerceAtMost(
@@ -48,9 +52,5 @@ internal fun rememberPlaybackPosition(controller: PlayerController): State<Doubl
             }
         }
     }
-    return if (clock.running) display
-    else
-        remember(clock.positionMs) {
-            mutableDoubleStateOf(clock.positionMs.toDouble())
-        }
+    return display
 }

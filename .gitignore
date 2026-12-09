@@ -4,3 +4,8 @@ build/
 local.properties
 .idea/
 tests/browser/node_modules/
+ios/Frameworks/
+ios/.build/
+ios/.swiftpm/
+ios/Sparrow.xcodeproj/
+ios/xtool/

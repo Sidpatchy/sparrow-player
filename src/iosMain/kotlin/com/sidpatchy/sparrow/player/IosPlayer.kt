@@ -1,0 +1,110 @@
+@file:OptIn(
+    kotlinx.cinterop.ExperimentalForeignApi::class,
+    com.russhwolf.settings.ExperimentalSettingsImplementation::class,
+)
+
+package com.sidpatchy.sparrow.player
+
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.window.ComposeUIViewController
+import com.russhwolf.settings.KeychainSettings
+import com.sidpatchy.sparrow.opensubsonic.iosHttpClient
+import kotlinx.cinterop.ObjCAction
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import okio.Path.Companion.toPath
+import platform.Foundation.*
+import platform.Network.*
+import platform.UIKit.*
+import platform.darwin.NSObject
+import platform.darwin.dispatch_get_main_queue
+
+internal val mobileDataDirectory by lazy {
+    (NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, true)
+            .first() as String)
+        .toPath() / "Sparrow"
+}
+
+private object IosStorage : MobileStorage() {
+    private val secrets = KeychainSettings("com.sidpatchy.sparrow.player")
+
+    override suspend fun readCredential(connection: SavedConnection) =
+        secrets.getStringOrNull(connection.credentialId)
+
+    override suspend fun saveCredential(connection: SavedConnection, secret: String) =
+        secrets.putString(connection.credentialId, secret)
+
+    override suspend fun clearCredential(connection: SavedConnection) =
+        secrets.remove(connection.credentialId)
+}
+
+internal actual fun reducedMotion() = UIAccessibilityIsReduceMotionEnabled()
+
+private var metered = true
+
+internal fun mobileNetworkMetered() = metered
+
+private class BackGesture : NSObject() {
+    var navigate: () -> Unit = {}
+
+    @ObjCAction
+    fun handle(sender: UIScreenEdgePanGestureRecognizer) {
+        if (sender.state == UIGestureRecognizerStateEnded) navigate()
+    }
+}
+
+fun playerViewController(): UIViewController {
+    val scope = MainScope()
+    val audio = IosAudio()
+    val c =
+        PlayerController(scope, iosHttpClient(), audio) { url ->
+                NSURL.URLWithString(url)?.let {
+                    UIApplication.sharedApplication.openURL(it, emptyMap<Any?, Any>(), null)
+                }
+            }
+            .apply { attachPersistence(PlayerSessionStore(IosStorage)) }
+    val back = BackGesture()
+    val gesture =
+        UIScreenEdgePanGestureRecognizer(back, NSSelectorFromString("handle:")).apply {
+            edges = UIRectEdgeLeft
+            enabled = false
+        }
+    return ComposeUIViewController {
+        DisposableEffect(c) {
+            c.restoreLastSession()
+            val monitor = nw_path_monitor_create()
+            nw_path_monitor_set_queue(monitor, dispatch_get_main_queue())
+            nw_path_monitor_set_update_handler(monitor) { path ->
+                metered = nw_path_is_expensive(path) || nw_path_is_constrained(path)
+            }
+            nw_path_monitor_start(monitor)
+            val center = NSNotificationCenter.defaultCenter
+            val background =
+                center.addObserverForName(
+                    UIApplicationDidEnterBackgroundNotification,
+                    null,
+                    NSOperationQueue.mainQueue,
+                ) {
+                    c.persistNow()
+                }
+            onDispose {
+                center.removeObserver(background)
+                nw_path_monitor_cancel(monitor)
+                scope.launch {
+                    try {
+                        c.shutdown()
+                    } finally {
+                        scope.cancel()
+                    }
+                }
+            }
+        }
+        IosMediaSession(c)
+        MobileScreen(c) { depth, action ->
+            gesture.enabled = depth > 0 && !c.dialogOpen
+            back.navigate = action
+        }
+    }
+        .also { it.view.addGestureRecognizer(gesture) }
+}

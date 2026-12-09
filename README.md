@@ -1,8 +1,8 @@
 # Sparrow Player
 
 An album-first Kotlin Multiplatform player with shared Compose Multiplatform and
-Material 3 screens for Linux desktop and the browser. All server requests go
-through `sparrow-sdk`. Android and iOS remain source-set placeholders.
+Material 3 screens for Android, iOS, Linux desktop and the browser. All server
+requests go through `sparrow-sdk`.
 
 The UI follows the supplied Plexamp reference layouts: bottom Home, Library,
 Search, Downloads and Settings navigation; mix shelves and recent listening;
@@ -14,6 +14,43 @@ icons are Google's Material Symbols Rounded vector assets (Apache 2.0; see
 The shared Material 3 typography uses bundled Inter 4.1 fonts (SIL Open Font
 License 1.1; see `src/commonMain/composeResources/files/inter-license.txt`),
 with platform font fallback where needed.
+
+## Android and iOS
+
+Keep the matching `sparrow-sdk` checkout next to `sparrow-player` and use JDK 25.
+Both mobile apps open the same `PlayerScreen` as desktop and web. Downloads,
+queue management, seeking, sign-in and settings use the shared controller.
+
+- **Android:** Install Android SDK Platform 37 and set `ANDROID_HOME`. Run
+  `./gradlew :android:app:installDebug` with a device or emulator connected.
+  The APK is `android/app/build/outputs/apk/debug/app-debug.apk` (Android 8+).
+  Media3 provides audio focus, background playback and system media controls.
+  To use a server bound to the development machine's loopback interface, run
+  `adb reverse tcp:4040 tcp:4040` and enter `http://127.0.0.1:4040` in the app.
+- **iOS:** `./gradlew compileKotlinIosArm64 compileKotlinIosSimulatorArm64`
+  checks the shared UI, SDK and iOS adapters locally, including on Linux.
+  The Swift host wraps a Compose view controller. AVPlayer provides audio;
+  the player requests MP3 when the selected stream encoding is Ogg Opus.
+  Sign-in credentials use Keychain on iOS and Android Keystore-backed encryption on Android.
+- **Local Swift check with xtool:** Download the `ios-frameworks` artifact from
+  the matching iOS Actions build. Extract its `Frameworks.zip` **inside `ios/`**
+  (it contains the XCFramework and bundled Compose fonts and drawables), then
+  run `xtool dev build` from that directory. This uses the installed Darwin SDK.
+  To use Xcode on macOS with the same inputs, run `xcodegen generate` in `ios/`
+  and open `Sparrow.xcodeproj`. The deployment target is iOS 17.
+
+The **iOS** GitHub Actions workflow builds the framework and publishes
+`sparrow-ios-unsigned` on pull requests and `main`. An unsigned IPA is a build
+artifact; physical devices require signing. The workflow checks out
+`Sidpatchy/sparrow-sdk` alongside the player. If the SDK is private, set
+`SPARROW_SDK_READ_TOKEN` to a token with read access to that repository.
+
+For TestFlight, register `com.sidpatchy.sparrow.player` in App Store Connect.
+Configure the `testflight` GitHub environment with variables `APPLE_TEAM_ID`,
+`ASC_KEY_ID`, `ASC_ISSUER_ID`, and secrets `ASC_PRIVATE_KEY` (the `.p8` text),
+`IOS_DISTRIBUTION_P12`, `IOS_DISTRIBUTION_PASSWORD`, and `IOS_PROVISIONING_PROFILE`
+(the `.p12` and App Store distribution profile are base64 encoded). Dispatch the
+**iOS** workflow on `main` with **testflight** enabled to sign and upload.
 
 ## Linux
 

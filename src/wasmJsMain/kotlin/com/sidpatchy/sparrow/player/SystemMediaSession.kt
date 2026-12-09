@@ -39,7 +39,7 @@ private external fun mediaMetadata(title: String, artist: String, album: String,
 private external fun mediaState(state: String, duration: Double, position: Double)
 
 @Composable
-internal actual fun SystemMediaSession(controller: PlayerController) {
+internal fun SystemMediaSession(controller: PlayerController) {
     val track = controller.current
     var art by remember(track?.id, track?.coverArt) { mutableStateOf("") }
     LaunchedEffect(track?.id, track?.coverArt, controller.offline) {

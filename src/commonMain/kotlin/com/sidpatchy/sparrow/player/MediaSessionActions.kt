@@ -1,10 +1,7 @@
 package com.sidpatchy.sparrow.player
 
-import androidx.compose.runtime.Composable
 import com.sidpatchy.sparrow.opensubsonic.Track
 import kotlinx.coroutines.CancellationException
-
-@Composable internal expect fun SystemMediaSession(controller: PlayerController)
 
 internal suspend fun systemArtwork(controller: PlayerController, track: Track): ByteArray? {
     val id = track.coverArt ?: return null

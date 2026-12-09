@@ -1,0 +1,6 @@
+version: 1
+bundleID: com.sidpatchy.sparrow.player
+resources:
+  - Frameworks/compose-resources
+infoPath: Info.plist
+iconPath: Assets.xcassets/AppIcon.appiconset/Sparrow.png

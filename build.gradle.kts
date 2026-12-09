@@ -1,6 +1,9 @@
 import java.security.MessageDigest
+import org.jetbrains.kotlin.gradle.plugin.mpp.apple.XCFramework
 
 plugins {
+    id("com.android.kotlin.multiplatform.library") version "9.2.1"
+    id("com.android.application") version "9.2.1" apply false
     kotlin("multiplatform") version "2.4.20"
     kotlin("plugin.serialization") version "2.4.20"
     id("org.jetbrains.compose") version "1.12.1"
@@ -51,12 +54,44 @@ version = "0.1.0-SNAPSHOT"
 
 kotlin {
     jvm("desktop")
+    android {
+        namespace = "com.sidpatchy.sparrow.player"
+        compileSdk = 37
+        minSdk = 26
+        androidResources.enable = true
+    }
+    val iosFramework = project.XCFramework("SparrowPlayer")
+    listOf(iosArm64(), iosSimulatorArm64()).forEach { target ->
+        target.binaries.framework {
+            baseName = "SparrowPlayer"
+            iosFramework.add(this)
+        }
+    }
     wasmJs {
         browser()
         binaries.executable()
     }
     jvmToolchain(25)
     sourceSets {
+        listOf(getByName("desktopMain"), androidMain.get(), iosMain.get()).forEach {
+            it.kotlin.srcDir("src/composeInputMain/kotlin")
+        }
+        listOf(getByName("desktopMain"), wasmJsMain.get()).forEach {
+            it.kotlin.srcDir("src/skiaBackdropMain/kotlin")
+        }
+        listOf(androidMain.get(), iosMain.get()).forEach {
+            it.kotlin.srcDir("src/mobileMain/kotlin")
+            it.dependencies {
+                implementation("com.squareup.okio:okio:3.17.0")
+                implementation("io.github.vinceglb:filekit-dialogs:0.17.1")
+            }
+        }
+        androidMain.dependencies {
+            implementation("androidx.activity:activity-compose:1.13.0")
+            implementation("androidx.media3:media3-exoplayer:1.11.1")
+            implementation("androidx.media3:media3-session:1.11.1")
+        }
+        iosMain.dependencies { implementation("com.russhwolf:multiplatform-settings:1.3.0") }
         commonMain.dependencies {
             implementation("com.sidpatchy.sparrow:sparrow-extensions:0.1.0-SNAPSHOT")
             implementation(compose.runtime)

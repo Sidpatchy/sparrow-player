@@ -68,7 +68,7 @@ internal fun DownloadSettings(c: PlayerController) {
     var replace by remember { mutableStateOf(false) }
     SettingsGroup("DOWNLOAD QUALITY") {
         if (encoded) {
-            val formats = listOf("original", "opus", "mp3")
+            val formats = music.downloadFormats
             Choice("Format", quality.format.uppercase(), formats.map { it.uppercase() }) {
                 music.configure(prefs.copy(quality = quality.copy(format = formats[it])))
             }

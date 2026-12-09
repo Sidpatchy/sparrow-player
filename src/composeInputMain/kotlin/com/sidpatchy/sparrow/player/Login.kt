@@ -83,7 +83,7 @@ internal actual fun Login(c: PlayerController, initialServer: String) {
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
                 enabled = !c.busy,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
                 keyboardActions =
                     KeyboardActions(
                         onNext = {

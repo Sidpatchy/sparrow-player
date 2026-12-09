@@ -386,7 +386,7 @@ private fun AppearanceSettings(c: PlayerController) {
             c.music.configure(c.music.preferences.copy(coverMotion = it))
         }
     }
-    if (c.nativeClient)
+    if (c.nativeClient && !LocalMobilePlayer.current)
         AppearanceSection("Window") {
             AppearanceToggle(
                 "Show system title bar",
