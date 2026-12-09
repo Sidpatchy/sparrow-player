@@ -42,8 +42,9 @@ queue management, seeking, sign-in and settings use the shared controller.
 The **iOS** GitHub Actions workflow builds the framework and publishes
 `sparrow-ios-unsigned` on pull requests and `main`. An unsigned IPA is a build
 artifact; physical devices require signing. The workflow checks out
-`Sidpatchy/sparrow-sdk` alongside the player. If the SDK is private, set
-`SPARROW_SDK_READ_TOKEN` to a token with read access to that repository.
+`Sidpatchy/sparrow-sdk` alongside the player using a read-only deploy key on the
+SDK repository. Its private key is the `SPARROW_SDK_DEPLOY_KEY` Actions secret
+in the player repository.
 
 For TestFlight, register `com.sidpatchy.sparrow.player` in App Store Connect.
 Configure the `testflight` GitHub environment with variables `APPLE_TEAM_ID`,
