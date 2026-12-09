@@ -220,18 +220,27 @@ globalThis.sparrowTextEntry = (() => {
     const viewport = window.visualViewport;
     if (!viewport) return;
     const adjust = () => {
-      // Shrink the Compose layout when the mobile keyboard changes only the visual viewport.
-      if (viewport.scale === 1) {
-        document.body.style.height = `${Math.round(viewport.height)}px`;
-        requestAnimationFrame(() => {
-          const active = document.activeElement;
-          if (active?.matches(".sparrow-login input, .sparrow-login textarea"))
-            active.scrollIntoView({block: "nearest", inline: "nearest"});
-        });
-      }
+      const height = Math.round(viewport.height);
+      if (viewport.scale !== 1 || height <= 0 || document.body.style.height === `${height}px`) return false;
+      document.body.style.height = `${height}px`;
+      requestAnimationFrame(() => {
+        const active = document.activeElement;
+        if (active?.matches(".sparrow-login input, .sparrow-login textarea"))
+          active.scrollIntoView({block: "nearest", inline: "nearest"});
+      });
+      return true;
     };
-    viewport.addEventListener("resize", adjust);
-    viewport.addEventListener("scroll", adjust);
+    // Compose sizes its drawing buffer on window.resize. iOS keyboard events
+    // can resize only the visual viewport. Rebuild once the animation settles.
+    let settled;
+    const visualResize = () => {
+      clearTimeout(settled);
+      settled = setTimeout(() => {
+        if (adjust()) window.dispatchEvent(new Event("resize"));
+      }, 100);
+    };
+    viewport.addEventListener("resize", visualResize);
+    viewport.addEventListener("scroll", visualResize);
     window.addEventListener("resize", adjust);
     adjust();
   }

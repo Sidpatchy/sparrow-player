@@ -141,6 +141,33 @@ c.close()
   }
 }
 
+// Compose mirrors controls into an invisible accessibility tree. A successful
+// locator lookup does not prove that WebKit painted the corresponding frame.
+async function paintedPlayer(page) {
+  const {width, height} = page.viewportSize();
+  const frame = await page.screenshot({
+    clip: {x: 0, y: 0, width, height: Math.floor(height / 2)}, scale: 'css',
+  });
+  return page.evaluate(async png => {
+    const image = new Image();
+    image.src = `data:image/png;base64,${png}`;
+    await image.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = image.width;
+    canvas.height = image.height;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(image, 0, 0);
+    const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+    let dark = 0, light = 0;
+    for (let i = 0; i < pixels.length; i += 4) {
+      if (pixels[i] < 80 && pixels[i + 1] < 80 && pixels[i + 2] < 80) dark++;
+      if (pixels[i] > 160 && pixels[i + 1] > 160 && pixels[i + 2] > 160) light++;
+    }
+    // The fixture's dark player surface and light headings must both be visible.
+    return dark > canvas.width * canvas.height * .1 && light > 100;
+  }, frame.toString('base64'));
+}
+
 async function postLogin(engine = webkit) {
   const f = await fixture(true);
   const browser = await engine.launch();
@@ -185,10 +212,26 @@ async function postLogin(engine = webkit) {
     await page.goto(f.origin + '/player/');
     await field('login-username').fill(username);
     await field('login-password').fill(password);
+    // Playwright has no iOS keyboard. Deliver its visual-only resize events
+    // and verify that the actual drawing buffer follows the DOM login form.
+    const canvas = page.locator('canvas').first();
+    const height = await canvas.evaluate(el => el.height);
+    await page.evaluate(() => {
+      Object.defineProperty(visualViewport, 'height', {configurable: true, value: 480});
+      visualViewport.dispatchEvent(new Event('resize'));
+    });
+    await expect.poll(() => canvas.evaluate(el => el.height)).toBe(480 * 3);
     await page.getByRole('button', {name: 'Sign in', exact: true}).click();
+    await page.evaluate(() => {
+      delete visualViewport.height;
+      visualViewport.dispatchEvent(new Event('resize'));
+    });
+    await expect.poll(() => canvas.evaluate(el => el.height)).toBe(height);
     await page.getByRole('button', {name: 'Library', exact: true}).waitFor({timeout: 60000});
+    await expect.poll(() => paintedPlayer(page), {message: 'First signed-in frame was blank'}).toBe(true);
     await touch(page.getByRole('button', {name: 'Home', exact: true}));
     await page.getByText('MIXES FOR YOU', {exact: true}).waitFor({timeout: 30000});
+    await expect.poll(() => paintedPlayer(page), {message: 'Home did not paint'}).toBe(true);
     await page.screenshot({path: path.join(os.tmpdir(), 'sparrow-webkit-post-login.png')});
     const library = page.getByRole('button', {name: 'Library', exact: true});
     await touch(library);
@@ -206,6 +249,7 @@ async function postLogin(engine = webkit) {
     await page.reload();
     await page.getByRole('button', {name: 'Library', exact: true}).waitFor({timeout: 60000});
     assert.equal(await page.locator('form#sparrow-sign-in').count(), 0);
+    await expect.poll(() => paintedPlayer(page), {message: 'Restored session did not paint'}).toBe(true);
     await page.waitForFunction(() => navigator.serviceWorker?.controller != null, {}, {timeout: 30000});
     // Playwright cannot intercept requests from a service-worker-controlled
     // page. Retain the cookie session in a separate context for transport tests.

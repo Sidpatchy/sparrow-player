@@ -1,4 +1,5 @@
 import java.security.MessageDigest
+import org.jetbrains.compose.web.tasks.UnpackSkikoWasmRuntimeTask
 import org.jetbrains.kotlin.gradle.plugin.mpp.apple.XCFramework
 
 plugins {
@@ -8,6 +9,22 @@ plugins {
     kotlin("plugin.serialization") version "2.4.20"
     id("org.jetbrains.compose") version "1.12.1"
     id("org.jetbrains.kotlin.plugin.compose") version "2.4.20"
+}
+
+// CMP-10986 / WebKit 329421: Safari 27.2 can paint a white canvas when Skiko
+// calls Wasm in tail position. Keep the call inside try so minification cannot
+// turn it back into a tail call. Only modify the web build's extracted copy.
+tasks.withType<UnpackSkikoWasmRuntimeTask>().configureEach {
+    doLast {
+        val glue = outputDir.file("skiko.mjs").get().asFile
+        val source = glue.readText()
+        val wrapper = Regex("""\(\.\.\.a\) => (\((\w+) = loadedWasm\._\["\2"\]\)\(\.\.\.a\))""")
+        val patched = wrapper.replace(source) { match ->
+            "(...a) => { try { return ${match.groupValues[1]} } catch (e) { throw e } }"
+        }
+        check(patched != source) { "Skiko web exports changed; review the Safari rendering workaround" }
+        glue.writeText(patched)
+    }
 }
 
 tasks
