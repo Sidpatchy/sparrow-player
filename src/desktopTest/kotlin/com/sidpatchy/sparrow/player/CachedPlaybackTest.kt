@@ -43,15 +43,31 @@ class CachedPlaybackTest {
         val bytes = byteArrayOf(1, 2, 3, 4)
         val firstDownload = AtomicInteger()
         val finishDownload = CompletableDeferred<Unit>()
+        val pins = AtomicInteger()
         val http = playerServer { request, method ->
-            if (method == "downloadSparrowAudio") {
-                assertEquals("mp3", request.url.parameters["format"])
-                if (request.url.parameters["id"] == "1") {
-                    firstDownload.incrementAndGet()
-                    finishDownload.await()
+            val params = request.url.parameters
+            when (method) {
+                "stream" -> {
+                    if (params["format"] == "raw") assertNull(params["maxBitRate"])
+                    else {
+                        assertEquals("mp3", params["format"])
+                        assertEquals("192", params["maxBitRate"])
+                        if (params["id"] == "1") {
+                            firstDownload.incrementAndGet()
+                            finishDownload.await()
+                        }
+                    }
+                    respond(bytes, headers = headersOf(HttpHeaders.ContentType, "audio/mpeg"))
                 }
-                respond(bytes, headers = headersOf(HttpHeaders.ContentType, "audio/mpeg"))
-            } else null
+                "downloadSparrowAudio" -> {
+                    assertEquals("2", params["id"])
+                    assertEquals("mp3", params["format"])
+                    assertEquals("128", params["maxBitRate"])
+                    pins.incrementAndGet()
+                    respond(bytes, headers = headersOf(HttpHeaders.ContentType, "audio/mpeg"))
+                }
+                else -> null
+            }
         }
         val scope = CoroutineScope(coroutineContext + SupervisorJob())
         val audio = RecordingAudio()
@@ -82,7 +98,7 @@ class CachedPlaybackTest {
 
             c.skipFromSystem(forward = true).join()
             assertContentEquals(bytes, File(assertNotNull(audio.local)).readBytes())
-            assertEquals(DownloadQuality("mp3", 128), c.localQuality)
+            assertEquals(DownloadQuality("mp3", 192), c.localQuality)
             assertEquals("mp3", audio.format)
             assertNull(c.streamQuality)
             c.seek(9000).join()
@@ -103,6 +119,16 @@ class CachedPlaybackTest {
             assertEquals(0L, c.position)
             assertTrue(c.playing)
             assertNotNull(audio.local)
+
+            c.music.pin(DownloadSet("track:2", "Second", listOf(second), c.music.preferences.quality)).join()
+            awaitSnapshot { c.music.library.copies["2"]?.quality == DownloadQuality("mp3", 128) }
+            c.music.configure(c.music.preferences.copy(remotePlaybackQuality = DownloadQuality("original")))
+            awaitSnapshot { c.music.library.copies["1"]?.quality == DownloadQuality("original") }
+            c.skipFromSystem(forward = false).join()
+            assertNotNull(audio.local)
+            assertEquals(DownloadQuality("mp3", 128), c.localQuality)
+            assertEquals(1, pins.get())
+            assertEquals(listOf(second), c.music.library.downloadedTracks)
         } finally {
             scope.cancel()
             c.music.close(clear = true)
@@ -126,7 +152,11 @@ class CachedPlaybackTest {
                     saved.complete(request.body.toByteArray().decodeToString().parseUrlEncodedParameters())
                     null
                 }
-                "downloadSparrowAudio" -> {
+                "getUser" -> respond("""{"subsonic-response":{"status":"ok","user":{"username":"listener","downloadRole":true,"maxBitRate":96}}}""")
+                "stream" -> {
+                    assertEquals(localHost, request.url.host)
+                    assertEquals("mp3", request.url.parameters["format"])
+                    assertEquals("96", request.url.parameters["maxBitRate"])
                     if (downloadStarted.complete(Unit)) {
                         try { awaitCancellation() } finally { downloadCancelled.complete(Unit) }
                     }
@@ -148,6 +178,7 @@ class CachedPlaybackTest {
             c.login(endpoint, "listener", "test", true)
             awaitSnapshot { !c.busy }
             c.play(listOf(track)).join()
+            assertEquals(DownloadQuality("mp3", 96), c.streamQuality)
             awaitSnapshot { c.queueSyncMessage != null && downloadStarted.isCompleted }
             audio.playback = audio.playback.copy(buffering = true)
             awaitSnapshot { downloadCancelled.isCompleted && c.music.status == "Waiting for smooth playback" }

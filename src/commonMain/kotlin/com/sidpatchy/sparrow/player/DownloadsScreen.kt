@@ -99,6 +99,7 @@ internal fun DownloadSettings(c: PlayerController) {
             }
         }
     SettingsGroup("QUEUE PRECACHE") {
+        Text("Uses the local or remote streaming quality from Playback settings.", Modifier.padding(15.dp), color = Muted)
         val counts = listOf(0, 5, 10, 30, 50, 100)
         Choice("Tracks ahead", "${prefs.ahead}", counts.map { "$it" }) {
             music.configure(prefs.copy(ahead = counts[it]))

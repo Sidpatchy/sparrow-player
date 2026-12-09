@@ -3,12 +3,15 @@ package com.sidpatchy.sparrow.player
 import com.sidpatchy.sparrow.opensubsonic.*
 import kotlinx.browser.document
 import kotlinx.coroutines.await
+import org.w3c.dom.CanPlayTypeResult
+import org.w3c.dom.EMPTY
 import org.w3c.dom.HTMLAudioElement
 import org.w3c.dom.url.URL
 
 class BrowserAudioEngine : AudioEngine {
     private val audio =
         (document.createElement("audio") as HTMLAudioElement).apply { preload = "metadata" }
+    override val supportsOggOpus = audio.canPlayType("audio/ogg; codecs=\"opus\"") != CanPlayTypeResult.EMPTY
     private var source: Pair<OpenSubsonicClient, Track>? = null
     private var transcoded = false
     private var offset = 0L

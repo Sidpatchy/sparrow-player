@@ -8,6 +8,9 @@ import kotlinx.serialization.Serializable
 
 @Serializable
 internal data class DownloadQuality(val format: String = "opus", val kbps: Int = 128) {
+    val streamFormat get() = if (format == "original") "raw" else format
+    val streamBitrate get() = if (format == "original") 0 else kbps
+
     val label
         get() = if (format == "original") "Original" else "${format.uppercase()} · $kbps kbps"
 
@@ -315,6 +318,7 @@ internal class OfflineMusic(private val scope: CoroutineScope, private val suppo
         client: OpenSubsonicClient,
         queue: List<Track>,
         index: Int,
+        streamQuality: DownloadQuality,
         encoded: Boolean,
         allowed: Boolean,
         offline: Boolean,
@@ -342,10 +346,7 @@ internal class OfflineMusic(private val scope: CoroutineScope, private val suppo
             val nearby = if (prefs.cacheMiB == 0) emptyList() else window(queue, index)
             for (track in nearby) {
                 if (track.id in wanted) continue
-                val savedQuality =
-                    library.copies[track.id]?.quality
-                        ?: if (encoded) prefs.quality else DownloadQuality("original")
-                val quality = if (encoded) savedQuality.playableOnDevice(track, supportsOggOpus) else savedQuality
+                val quality = streamQuality.playableOnDevice(track, supportsOggOpus)
                 val bytes =
                     library.copies[track.id]?.takeIf { it.quality == quality }?.bytes
                         ?: quality.estimate(track)
@@ -396,7 +397,8 @@ internal class OfflineMusic(private val scope: CoroutineScope, private val suppo
                 status =
                     if (id in pinnedIds) "Downloading ${track.title}" else "Caching ${track.title}"
                 val url =
-                    if (quality.format == "original") client.downloadUrl(id)
+                    if (id !in pinnedIds) client.streamUrl(id, quality.streamFormat, maxBitRate = quality.streamBitrate)
+                    else if (quality.format == "original") client.downloadUrl(id)
                     else SparrowClient(client).downloadUrl(id, quality.format, quality.kbps)
                 val fileKey = key(identity, id, quality)
                 val size = MediaFiles.fetch(fileKey, client, url)

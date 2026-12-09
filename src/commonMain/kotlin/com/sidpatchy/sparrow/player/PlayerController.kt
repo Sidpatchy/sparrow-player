@@ -200,6 +200,16 @@ class PlayerController(
     internal val localConnection: Boolean
         get() = client?.baseUrl?.let { isLocalRoute(it, savedConnection) } == true
 
+    private val playbackQuality: DownloadQuality
+        get() {
+            val prefs = music.preferences
+            val requested = if (localConnection) prefs.localPlaybackQuality else prefs.remotePlaybackQuality
+            val cap = profile?.maxBitRate ?: 0
+            if (cap <= 0) return requested
+            return if (requested.format == "original") DownloadQuality("mp3", minOf(cap, 320))
+            else requested.copy(kbps = minOf(requested.kbps, cap))
+        }
+
     internal val nativeClient: Boolean
         get() = browserOrigin == null
 
@@ -247,7 +257,8 @@ class PlayerController(
                     offline,
                     queue,
                     deferTransfers,
-                    music.preferences.quality,
+                    playbackQuality,
+                    "sparrowDownloadTranscoding" in capabilities,
                     music.preferences.ahead,
                     music.preferences.behind,
                     music.preferences.cacheMiB,
@@ -269,6 +280,7 @@ class PlayerController(
                                 conn,
                                 entries,
                                 cursor,
+                                playbackQuality,
                                 "sparrowDownloadTranscoding" in capabilities,
                                 profile?.downloadRole == true,
                                 offline,
@@ -1822,14 +1834,7 @@ class PlayerController(
     }
 
     private suspend fun loadCurrent(track: Track) {
-        val prefs = music.preferences
-        val requested =
-            if (localConnection) prefs.localPlaybackQuality else prefs.remotePlaybackQuality
-        val cap = profile?.maxBitRate ?: 0
-        val capped =
-            if (cap > 0 && requested.format == "original") DownloadQuality("mp3", minOf(cap, 320))
-            else if (cap > 0) requested.copy(kbps = minOf(requested.kbps, cap)) else requested
-        val quality = capped.playableOnDevice(track, audio.supportsOggOpus)
+        val quality = playbackQuality.playableOnDevice(track, audio.supportsOggOpus)
         val local = music.source(track, if (offline || audio.prefersCachedAudio) null else quality)
         localQuality = local?.quality
         streamQuality = if (local == null) quality else null
@@ -1840,8 +1845,8 @@ class PlayerController(
             track,
             position,
             local?.path,
-            if (inputQuality.format == "original") "raw" else inputQuality.format,
-            if (inputQuality.format == "original") 0 else inputQuality.kbps,
+            inputQuality.streamFormat,
+            inputQuality.streamBitrate,
         )
         if (local == null) {
             val actual = audio.activeStreamFormat

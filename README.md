@@ -138,8 +138,9 @@ Sparrow servers advertising `sparrowDownloadTranscoding` can provide Opus or MP3
 other servers provide original files. The production web player caches its
 application shell on HTTPS or localhost. Clearing site data removes web downloads.
 **Settings → Playback** defaults local network streams to original quality and
-remote streams to Opus at 192 kbps. Both can be changed independently of download
-quality. On iOS, playback uses a playable download or queue-cache file first,
+remote streams to Opus at 192 kbps. Queue precaching uses the active streaming
+quality and refreshes temporary copies when it changes. Download quality applies
+only to explicitly saved music. On iOS, playback uses a playable download or queue-cache file first,
 even when connected. Streaming quality applies on a cache miss; iOS requests
 MP3 instead of Ogg Opus. Other players prefer the requested stream when a
 cached copy does not meet the selected quality.
