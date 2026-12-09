@@ -528,7 +528,7 @@ async function run(engine, mobile) {
     await waitForPlaylist('Field test queue');
 
     // Sonic is opt-in; verify the app can manage it and start a station.
-    await visit('Settings', {page: 'Server'});
+    await visit('Settings', {page: 'Server'}, mobile ? 550 : 350);
     const enabled = btn('Enable Sparrow Sonic');
     await click(enabled);
     const sonicDeadline = Date.now() + 5000;
