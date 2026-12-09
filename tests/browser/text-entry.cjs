@@ -12,7 +12,7 @@ const { expect } = require('playwright/test');
 const player = path.resolve(__dirname, '../..');
 const server = process.env.SPARROW_TEST_SERVER ||
   path.resolve(player, '../sparrow-server/build/install/sparrow-server/bin/sparrow-server');
-const distribution = path.join(player, 'build/dist/wasmJs/productionExecutable');
+const distribution = path.join(player, 'composeApp/build/dist/wasmJs/productionExecutable');
 const username = 'field-test';
 const password = 'Local-generated-password-2026!';
 const expected = new Set([
@@ -741,7 +741,7 @@ async function run(engine, mobile, layoutsOnly = false) {
 
 // Guard the inventory against introducing another canvas-only editable field.
 function assertInventory() {
-  const common = path.join(player, 'src/commonMain/kotlin/com/sidpatchy/sparrow/player');
+  const common = path.join(player, 'composeApp/src/commonMain/kotlin/com/sidpatchy/sparrow/player');
   const actual = new Set();
   for (const name of fs.readdirSync(common).filter(name => name.endsWith('.kt'))) {
     const code = fs.readFileSync(path.join(common, name), 'utf8');
@@ -753,7 +753,7 @@ function assertInventory() {
   const metadata = fs.readFileSync(path.join(common, 'MetadataEditorScreen.kt'), 'utf8')
     .split('private val fieldLabels =')[1].split('@Composable')[0];
   for (const match of metadata.matchAll(/"([^"]+)" to "/g)) actual.add(`metadata-${match[1]}`);
-  const login = fs.readFileSync(path.join(player, 'src/wasmJsMain/resources/text-entry.js'), 'utf8');
+  const login = fs.readFileSync(path.join(player, 'composeApp/src/wasmJsMain/resources/text-entry.js'), 'utf8');
   for (const match of login.matchAll(/entry\("([^"]+)",/g)) actual.add(match[1]);
   actual.add('login-api-key');
   assert.deepEqual([...actual].sort(), [...expected].sort(), 'Text field test inventory must match production fields');

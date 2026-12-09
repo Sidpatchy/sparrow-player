@@ -1,4 +1,4 @@
-plugins { id("com.android.application") }
+plugins { alias(libs.plugins.android.application) }
 
 android {
     namespace = "com.sidpatchy.sparrow.app"
@@ -12,4 +12,4 @@ android {
     }
 }
 
-dependencies { implementation(project(":")) }
+dependencies { implementation(project(":composeApp")) }

@@ -5,7 +5,7 @@ const http = require('node:http');
 const path = require('node:path');
 const {chromium, webkit} = require('playwright');
 
-const resources = path.resolve(__dirname, '../../src/wasmJsMain/resources');
+const resources = path.resolve(__dirname, '../../composeApp/src/wasmJsMain/resources');
 const template = fs.readFileSync(path.join(resources, 'offline-worker.js'), 'utf8');
 const legacy = `const shell = "sparrow-shell-legacy";
 self.addEventListener("install", e => e.waitUntil(caches.open(shell).then(c => c.addAll(["index.html", "app.js"]))));

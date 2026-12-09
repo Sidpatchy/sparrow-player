@@ -38,18 +38,18 @@ jobs:
       - name: Build iPhone device framework and Compose resources
         working-directory: sparrow-player
         run: |
-          mkdir -p ios/Frameworks
-          BUILT_PRODUCTS_DIR="$PWD/ios/Frameworks" UNLOCALIZED_RESOURCES_FOLDER_PATH=. \
+          mkdir -p iosApp/Frameworks
+          BUILT_PRODUCTS_DIR="$PWD/iosApp/Frameworks" UNLOCALIZED_RESOURCES_FOLDER_PATH=. \
             PLATFORM_NAME=iphoneos ARCHS=arm64 \
             ./gradlew --max-workers=1 -Pkotlin.native.disableCompilerDaemon=true \
               -Pkotlin.native.jvmArgs=-Xmx5g \
-              :linkReleaseFrameworkIosArm64 :syncComposeResourcesForIos
+              :composeApp:linkReleaseFrameworkIosArm64 :composeApp:syncComposeResourcesForIos
           xcodebuild -create-xcframework \
-            -framework "$PWD/build/bin/iosArm64/releaseFramework/SparrowPlayer.framework" \
-            -output "$PWD/ios/Frameworks/SparrowPlayer.xcframework"
+            -framework "$PWD/composeApp/build/bin/iosArm64/releaseFramework/SparrowPlayer.framework" \
+            -output "$PWD/iosApp/Frameworks/SparrowPlayer.xcframework"
       - name: Package framework for xtool
         if: inputs.xtool
-        working-directory: sparrow-player/ios
+        working-directory: sparrow-player/iosApp
         run: ditto -c -k --keepParent Frameworks "$RUNNER_TEMP/Frameworks.zip"
       - uses: actions/upload-artifact@v4
         if: inputs.xtool
@@ -57,7 +57,7 @@ jobs:
           name: ios-frameworks
           path: ${{ runner.temp }}/Frameworks.zip
       - name: Build unsigned device app
-        working-directory: sparrow-player/ios
+        working-directory: sparrow-player/iosApp
         run: |
           command -v xcodegen || brew install xcodegen
           xcodegen generate

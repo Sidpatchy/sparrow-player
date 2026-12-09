@@ -12,8 +12,15 @@ The view is side by side in wide windows and stacked in narrow windows. The
 icons are Google's Material Symbols Rounded vector assets (Apache 2.0; see
 `MATERIAL_SYMBOLS_LICENSE`).
 The shared Material 3 typography uses bundled Inter 4.1 fonts (SIL Open Font
-License 1.1; see `src/commonMain/composeResources/files/inter-license.txt`),
+License 1.1; see `composeApp/src/commonMain/composeResources/files/inter-license.txt`),
 with platform font fallback where needed.
+
+## Project layout
+
+- `composeApp/` is the Kotlin Multiplatform module. `composeApp/src/commonMain` contains the shared UI and controller; platform source sets provide Android, iOS, desktop and web implementations.
+- `androidApp/` is the Android application module. It packages `:composeApp` into an APK.
+- `iosApp/` is the Swift host for the `SparrowPlayer` framework, with XcodeGen and xtool project files.
+- `gradle/libs.versions.toml` pins Kotlin, Compose Multiplatform and Android Gradle plugin versions. Run Gradle commands from the repository root.
 
 ## Android and iOS
 
@@ -22,21 +29,21 @@ Both mobile apps open the same `PlayerScreen` as desktop and web. Downloads,
 queue management, seeking, sign-in and settings use the shared controller.
 
 - **Android:** Install Android SDK Platform 37 and set `ANDROID_HOME`. Run
-  `./gradlew :android:app:installDebug` with a device or emulator connected.
-  The APK is `android/app/build/outputs/apk/debug/app-debug.apk` (Android 8+).
+  `./gradlew :androidApp:installDebug` with a device or emulator connected.
+  The APK is `androidApp/build/outputs/apk/debug/androidApp-debug.apk` (Android 8+).
   Media3 provides audio focus, background playback and system media controls.
   To use a server bound to the development machine's loopback interface, run
   `adb reverse tcp:4040 tcp:4040` and enter `http://127.0.0.1:4040` in the app.
-- **iOS:** `./gradlew compileKotlinIosArm64 compileKotlinIosSimulatorArm64`
+- **iOS:** `./gradlew :composeApp:compileKotlinIosArm64 :composeApp:compileKotlinIosSimulatorArm64`
   checks the shared UI, SDK and iOS adapters locally, including on Linux.
   The Swift host wraps a Compose view controller. AVPlayer provides audio;
   the player requests MP3 when the selected stream encoding is Ogg Opus.
   Sign-in credentials use Keychain on iOS and Android Keystore-backed encryption on Android.
 - **Local Swift check with xtool:** Manually run the **iOS** workflow with **xtool**
-  enabled and download `ios-frameworks`. Extract its `Frameworks.zip` **inside `ios/`**
+  enabled and download `ios-frameworks`. Extract its `Frameworks.zip` **inside `iosApp/`**
   (it contains the XCFramework and bundled Compose fonts and drawables), then
   run `xtool dev build` from that directory. This uses the installed Darwin SDK.
-  To use Xcode on macOS with the same inputs, run `xcodegen generate` in `ios/`
+  To use Xcode on macOS with the same inputs, run `xcodegen generate` in `iosApp/`
   and open `Sparrow.xcodeproj`. The deployment target is iOS 17.
 
 The **iOS** GitHub Actions workflow builds for iPhone devices. Pull requests produce
@@ -58,15 +65,15 @@ Configure the `testflight` GitHub environment with variables `APPLE_TEAM_ID`,
 Keep `sparrow-sdk` next to this repository and use JDK 25 to build:
 
 ```sh
-./gradlew run
+./gradlew :composeApp:run
 ```
 
 Or build an application distribution containing the Java runtime and native
 FFmpeg decoder for Linux x86-64:
 
 ```sh
-./gradlew createDistributable
-build/compose/binaries/main/app/Sparrow/bin/Sparrow
+./gradlew :composeApp:createDistributable
+composeApp/build/compose/binaries/main/app/Sparrow/bin/Sparrow
 ```
 
 Audio is decoded in-process and played through the Linux Java Sound/ALSA audio
@@ -77,11 +84,12 @@ installation is required.
 ## Web
 
 ```sh
-./gradlew wasmJsBrowserDistribution
+./gradlew :composeApp:wasmJsBrowserDistribution
 ```
 
 Point Sparrow's `SPARROW_PLAYER_DIR` to the resulting
-`build/dist/wasmJs/productionExecutable` directory and restart the server.
+`composeApp/build/dist/wasmJs/productionExecutable` directory and restart the server.
+If upgrading from the root-module layout, update that path in your existing server configuration.
 Open `http://127.0.0.1:4040/player/` (including the trailing slash). This serves
 the player and API from the same origin. Remote deployments should use HTTPS.
 Modern Firefox and Chromium with WebAssembly GC and WebGL support are required.
@@ -186,16 +194,16 @@ the same account restores its saved context.
 
 ## Verification
 
-`./gradlew desktopTest` runs JVM tests; opt into a real-server playback check
+`./gradlew :composeApp:desktopTest` runs JVM tests; opt into a real-server playback check
 with a disposable instance and a track longer than 5 seconds:
 
 ```sh
 SPARROW_TEST_URL=http://127.0.0.1:4040 \
 SPARROW_TEST_USERNAME=demo SPARROW_TEST_PASSWORD=demo \
-./gradlew desktopTest --rerun-tasks
+./gradlew :composeApp:desktopTest --rerun-tasks
 ```
 
 ## License
 
 Sparrow Player is licensed under the [GNU Affero General Public License, version 3 only](LICENSE) (`AGPL-3.0-only`).
-The bundled [Material Symbols](MATERIAL_SYMBOLS_LICENSE) and [Inter fonts](src/commonMain/composeResources/files/inter-license.txt) retain their respective licenses.
+The bundled [Material Symbols](MATERIAL_SYMBOLS_LICENSE) and [Inter fonts](composeApp/src/commonMain/composeResources/files/inter-license.txt) retain their respective licenses.
