@@ -17,6 +17,8 @@ internal actual fun reducedMotion() = window.matchMedia("(prefers-reduced-motion
 @JsFun("() => globalThis.isSecureContext === true")
 private external fun browserSecureContext(): Boolean
 
+@JsFun("() => sparrowTextEntry.resizeViewport()") private external fun resizeViewport()
+
 @Composable
 internal actual fun BrowserPlaybackShortcut(controller: PlayerController) {
     DisposableEffect(controller) {
@@ -53,24 +55,9 @@ internal actual fun BrowserPlaybackShortcut(controller: PlayerController) {
     }
 }
 
-@Composable
-internal actual fun BrowserLoginEnterHandler(enabled: Boolean, submit: () -> Unit) {
-    val latestSubmit by rememberUpdatedState(submit)
-    DisposableEffect(enabled) {
-        val listener: (Event) -> Unit = { event ->
-            if (enabled && event is KeyboardEvent && event.key == "Enter" && !event.isComposing) {
-                event.preventDefault()
-                event.stopPropagation()
-                latestSubmit()
-            }
-        }
-        window.addEventListener("keydown", listener, true)
-        onDispose { window.removeEventListener("keydown", listener, true) }
-    }
-}
-
 @OptIn(ExperimentalComposeUiApi::class)
 fun main() {
+    resizeViewport()
     ComposeViewport(document.body!!) {
         val scope = rememberCoroutineScope()
         val controller = remember {

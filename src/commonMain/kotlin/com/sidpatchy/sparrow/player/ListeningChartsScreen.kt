@@ -148,17 +148,13 @@ internal fun ListeningChartPage(c: PlayerController, client: OpenSubsonicClient)
                         FilterChip(!decade, { decade = false }, { Text("Year") })
                         FilterChip(decade, { decade = true }, { Text("Decade") })
                     }
-                    OutlinedTextField(
+                    SparrowTextField(
+                        "release-year",
                         releaseYear,
                         { releaseYear = it.filter(Char::isDigit).take(4) },
+                        if (decade) "Decade start (e.g. 1990)" else "Release year (e.g. 1995)",
                         Modifier.fillMaxWidth(),
-                        label = {
-                            Text(
-                                if (decade) "Decade start (e.g. 1990)"
-                                else "Release year (e.g. 1995)"
-                            )
-                        },
-                        singleLine = true,
+                        kind = TextEntryKind.Number,
                     )
                 }
             }

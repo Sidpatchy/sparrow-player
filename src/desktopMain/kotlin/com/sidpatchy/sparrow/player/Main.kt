@@ -13,8 +13,6 @@ import java.net.URI
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collectLatest
 
-@Composable internal actual fun BrowserLoginEnterHandler(enabled: Boolean, submit: () -> Unit) {}
-
 @Composable internal actual fun BrowserPlaybackShortcut(controller: PlayerController) {}
 
 internal actual fun reducedMotion() =

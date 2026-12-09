@@ -338,7 +338,7 @@ class PlayerController(
 
     internal var shortcutBlocked = false
     internal var searchFocused = false
-    internal var dialogOpen = false
+    internal var dialogOpen by mutableStateOf(false)
     internal var keyboardNavigation = false
     internal val playbackShortcutEnabled: Boolean
         get() =

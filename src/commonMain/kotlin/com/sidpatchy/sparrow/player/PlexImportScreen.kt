@@ -110,19 +110,21 @@ internal fun PlexImportScreen(c: PlayerController, client: OpenSubsonicClient) {
                             Modifier.padding(15.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            OutlinedTextField(
+                            SparrowTextField(
+                                "plex-snapshot-path",
                                 path,
                                 { path = it },
+                                "Plex database path on server",
                                 Modifier.fillMaxWidth(),
-                                label = { Text("Plex database path on server") },
-                                singleLine = true,
+                                kind = TextEntryKind.Literal,
                             )
-                            OutlinedTextField(
+                            SparrowTextField(
+                                "plex-source",
                                 source,
                                 { source = it },
+                                "Stable Plex source name",
                                 Modifier.fillMaxWidth(),
-                                label = { Text("Stable Plex source name") },
-                                singleLine = true,
+                                kind = TextEntryKind.Literal,
                             )
                             Text(
                                 "Use a consistent standalone library database backup. Choose a file on this device or enter a path on the Sparrow server. Audio files, Plex artwork bundles, analysis sidecars and companion databases are not contained in this snapshot.",
@@ -300,11 +302,14 @@ internal fun PlexImportScreen(c: PlayerController, client: OpenSubsonicClient) {
                                 c.librarySettings?.roots?.forEach {
                                     Text("Sparrow root: $it", fontSize = 13.sp, color = Muted)
                                 }
-                                OutlinedTextField(
+                                SparrowTextField(
+                                    "plex-path-mapping",
                                     paths,
                                     { paths = it },
+                                    "Plex path => Sparrow path (one per line)",
                                     Modifier.fillMaxWidth(),
-                                    label = { Text("Plex path => Sparrow path (one per line)") },
+                                    kind = TextEntryKind.Literal,
+                                    singleLine = false,
                                     minLines = 3,
                                     enabled = editable,
                                 )

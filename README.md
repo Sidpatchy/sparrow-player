@@ -49,6 +49,34 @@ the player and API from the same origin. Remote deployments should use HTTPS.
 Modern Firefox and Chromium with WebAssembly GC and WebGL support are required.
 The browser uses native HTML audio, with an MP3 transcode fallback when needed.
 
+Web setup and sign-in use a styled native HTML form with standard username,
+current-password and new-password autocomplete semantics. All other editable
+text fields use native browser inputs or textareas inside the shared Compose
+layout, including numeric, URL and multiline fields. This preserves touch
+keyboard, selection and paste behavior without replacing Sparrow's visual theme.
+
+### Browser text-entry regression tests
+
+Build the web player and the sibling server's `installDist` first. The tests
+require Node.js 20+, FFmpeg and Python 3; they create isolated local server
+databases and synthetic music, never using an existing library.
+
+```sh
+cd tests/browser
+npm ci
+npx playwright install chromium firefox
+npm test
+npm test -- firefox
+```
+
+The default run exercises every field on desktop Chromium and a touch-enabled
+phone-sized Chromium viewport, including paste, focused input, multiline
+editing, setup, simulated autofill, and a reduced keyboard viewport. Firefox
+exercises the desktop fields using native keyboard input. `SPARROW_TEST_SERVER`
+can override the server binary path. A field inventory check rejects new
+untested textbox identities. Actual iOS/Android keyboard and password-manager
+UI behavior still requires testing on devices.
+
 ## Features
 
 Password/API key and Authentik device sign-in, album editions, artist and album

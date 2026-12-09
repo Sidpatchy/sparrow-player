@@ -267,12 +267,12 @@ internal fun PlayingTrackMenu(
             }
             "create",
             "saveQueue" -> {
-                OutlinedTextField(
+                SparrowTextField(
+                    "playlist-name",
                     name,
                     { name = it },
+                    "Playlist name",
                     Modifier.fillMaxWidth().padding(15.dp),
-                    label = { Text("Playlist name") },
-                    singleLine = true,
                 )
                 Text(
                     if (entries.size == 1) "1 track" else "${entries.size} tracks",

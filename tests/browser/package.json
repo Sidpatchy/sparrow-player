@@ -1,0 +1,10 @@
+{
+  "name": "sparrow-browser-tests",
+  "private": true,
+  "scripts": {
+    "test": "node text-entry.cjs"
+  },
+  "devDependencies": {
+    "playwright": "1.65.2"
+  }
+}

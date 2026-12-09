@@ -1,0 +1,368 @@
+// Exercise real application screens against an isolated, newly provisioned Sparrow server.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const os = require('node:os');
+const net = require('node:net');
+const { spawn, execFileSync } = require('node:child_process');
+const { chromium, firefox, webkit } = require('playwright');
+
+const player = path.resolve(__dirname, '../..');
+const server = process.env.SPARROW_TEST_SERVER ||
+  path.resolve(player, '../sparrow-server/build/install/sparrow-server/bin/sparrow-server');
+const distribution = path.join(player, 'build/dist/wasmJs/productionExecutable');
+const username = 'field-test';
+const password = 'Local-generated-password-2026!';
+const expected = new Set([
+  'server-url', 'setup-code', 'login-username', 'login-password', 'login-api-key',
+  'search', 'release-year', 'music-roots', 'local-endpoint', 'remote-endpoint',
+  'new-user-username', 'new-user-email', 'new-user-password',
+  'plex-snapshot-path', 'plex-source', 'plex-path-mapping', 'playlist-name',
+  'artist-merge-search', 'metadata-name', 'metadata-title', 'metadata-originalYear',
+  'metadata-releaseTypes', 'metadata-label', 'metadata-year', 'metadata-artist',
+  'metadata-genre', 'metadata-disc', 'metadata-position',
+]);
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+async function freePort() {
+  const listener = net.createServer();
+  await new Promise(resolve => listener.listen(0, '127.0.0.1', resolve));
+  const port = listener.address().port;
+  await new Promise(resolve => listener.close(resolve));
+  return port;
+}
+
+async function fixture() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sparrow-text-entry-'));
+  const port = await freePort();
+  const origin = `http://127.0.0.1:${port}`;
+  const env = {
+    ...process.env, SPARROW_DB: path.join(root, 'sparrow.sqlite'),
+    SPARROW_OFFLINE: 'true', SPARROW_HOST: '127.0.0.1', SPARROW_PORT: String(port),
+    SPARROW_PLAYER_DIR: distribution,
+  };
+  for (const name of Object.keys(env))
+    if (name === 'SPARROW_USERS' || name === 'SPARROW_MUSIC_ROOTS' || name === 'SPARROW_SCAN_ON_START' ||
+        name === 'SPARROW_POSTGRES_URL' || name === 'SPARROW_AUTH_KEY' || name.startsWith('SPARROW_OIDC_'))
+      delete env[name];
+  let processHandle;
+  try {
+    for (const [artist, album, title] of [
+      ['Field Artist', 'Field Album', 'Field Track'], ['Other Artist', 'Other Album', 'Other Track'],
+    ]) {
+      const folder = path.join(root, artist, album);
+      fs.mkdirSync(folder, {recursive: true});
+      execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'sine=duration=10',
+        '-metadata', `artist=${artist}`, '-metadata', `album_artist=${artist}`,
+        '-metadata', `album=${album}`, '-metadata', `title=${title}`, '-metadata', 'track=1',
+        '-metadata', 'date=1995', path.join(folder, '01.flac')]);
+      execFileSync(server, ['import', folder], {env});
+    }
+    const snapshot = path.join(root, 'plex.sqlite');
+    execFileSync('python3', ['-c', `import sqlite3,sys
+c=sqlite3.connect(sys.argv[1])
+c.executescript("""
+CREATE TABLE accounts(id INTEGER,name TEXT);
+INSERT INTO accounts VALUES(1,'Owner');
+CREATE TABLE library_sections(id INTEGER,name TEXT,section_type INTEGER);
+INSERT INTO library_sections VALUES(3,'Music',8);
+CREATE TABLE metadata_items(id INTEGER,library_section_id INTEGER,metadata_type INTEGER);
+CREATE TABLE metadata_item_views(account_id INTEGER,library_section_id INTEGER,metadata_type INTEGER);
+""")
+c.close()
+`, snapshot]);
+    processHandle = spawn(server, ['serve'], {env, stdio: ['ignore', 'pipe', 'pipe']});
+    let log = '';
+    processHandle.stdout.on('data', data => { log += data; });
+    processHandle.stderr.on('data', data => { log += data; });
+    let code;
+    for (let i = 0; i < 100; i++) {
+      code = log.match(/Sparrow first-time setup code: (\S+)/)?.[1];
+      if (processHandle.exitCode !== null) throw Error(log);
+      if (code && await fetch(origin + '/rest/getSparrowSetup.view?f=json').then(r => r.ok).catch(() => false)) break;
+      await pause(100);
+    }
+    assert(code, 'isolated server did not generate its setup code');
+    return {origin, root, code, snapshot, async close() {
+      if (processHandle.exitCode === null) {
+        const exited = new Promise(resolve => processHandle.once('exit', resolve));
+        processHandle.kill('SIGTERM');
+        await exited;
+      }
+      fs.rmSync(root, {recursive: true, force: true});
+    }};
+  } catch (error) {
+    if (processHandle) processHandle.kill('SIGTERM');
+    fs.rmSync(root, {recursive: true, force: true});
+    throw error;
+  }
+}
+
+async function run(engine, mobile) {
+  const f = await fixture();
+  const browser = await engine.launch(engine.name() === 'firefox' ? {
+    firefoxUserPrefs: {'webgl.force-enabled': true, 'webgl.disabled': false, 'gfx.webrender.software': true},
+  } : {});
+  const context = await browser.newContext({
+    viewport: mobile ? {width: 390, height: 844} : {width: 1100, height: 950},
+    isMobile: mobile, hasTouch: mobile, serviceWorkers: 'block',
+  });
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  const covered = new Set();
+  const btn = name => page.getByRole('button', {name, exact: typeof name === 'string'});
+  const input = field => page.locator(`[data-sparrow-field="${field}"]`);
+  const prefix = `sparrow.player.v1.${f.origin}\x1f${username}\x1f`;
+  const clip = engine.name() === 'chromium';
+  if (clip) await context.grantPermissions(['clipboard-read', 'clipboard-write'], {origin: f.origin});
+
+  // Canvas navigation uses native pointer/touch input. The editable nodes themselves are real DOM.
+  async function reveal(locator) {
+    await locator.waitFor({state: 'attached', timeout: 3000}).catch(() => {});
+    const viewport = page.viewportSize();
+    for (let i = 0; i < 45; i++) {
+      const box = await locator.boundingBox({timeout: 300}).catch(() => null);
+      if (box && box.width > 0 && box.height > 0 && box.y >= 0 && box.y + box.height <= viewport.height &&
+          await locator.evaluate(node => {
+            const rect = node.getBoundingClientRect();
+            const visible = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+            return visible === node || node.contains(visible) || !node.matches('input,textarea');
+          }).catch(() => false)) return box;
+      // Use the scrollable Compose surface outside the native textbox.
+      await page.mouse.move(viewport.width / 2 + Math.min(260, viewport.width / 2 - 6), viewport.height * .63);
+      await page.mouse.wheel(0, box && box.y < 0 ? -430 : 430);
+      await page.waitForTimeout(150);
+    }
+    throw Error(`Cannot reveal ${locator}`);
+  }
+  async function click(locator) {
+    if (mobile && !String(locator).includes('data-sparrow-field')) {
+      // Dismiss the simulated soft keyboard before tapping a canvas action.
+      await page.evaluate(() => {
+        const active = document.activeElement;
+        if (active?.matches('input,textarea') && !active.closest('form')) active.blur();
+      });
+      await page.waitForTimeout(120);
+    }
+    // Compose suspends its canvas accessibility mirror while a native interop element
+    // owns focus. A tap on the non-actionable header restores canvas navigation.
+    if (!await locator.count() && await page.evaluate(() => document.activeElement?.matches('input,textarea'))) {
+      const viewport = page.viewportSize();
+      if (mobile) await page.touchscreen.tap(viewport.width / 2, 24);
+      else await page.mouse.click(viewport.width / 2, 24);
+      await page.waitForTimeout(250);
+    }
+    const box = await reveal(locator);
+    const x = box.x + box.width / 2, y = box.y + box.height / 2;
+    if (mobile) await page.touchscreen.tap(x, y);
+    else await page.mouse.click(x, y);
+    await page.waitForTimeout(250);
+  }
+  async function edit(field, value, {restore = false, expectedValue = value} = {}) {
+    const locator = input(field);
+    await locator.waitFor({state: 'attached', timeout: 30000});
+    const previous = await locator.inputValue();
+    const tag = await locator.evaluate(node => node.tagName);
+    assert(['INPUT', 'TEXTAREA'].includes(tag), `${field} must be native`);
+    assert(await locator.evaluate(node => !!node.labels?.length), `${field} must have an associated label`);
+    await click(locator);
+    assert(await locator.evaluate(node => node.getRootNode().activeElement === node), `${field} did not retain focus`);
+    await page.keyboard.press('Control+A');
+    if (clip) {
+      await page.evaluate(text => navigator.clipboard.writeText(text), value);
+      await page.keyboard.press('Control+V');
+    } else await page.keyboard.insertText(value);
+    await page.waitForTimeout(150);
+    assert.equal(await locator.inputValue(), expectedValue, `${field} did not accept text`);
+    assert(await locator.evaluate(node => node.getRootNode().activeElement === node), `${field} lost focus after editing`);
+    if (mobile) {
+      await page.setViewportSize({width: 390, height: 420});
+      await page.waitForFunction(id => {
+        const node = document.querySelector(`[data-sparrow-field="${id}"]`);
+        if (!node || document.activeElement !== node) return false;
+        const rect = node.getBoundingClientRect();
+        return rect.top >= 0 && rect.bottom <= visualViewport.height &&
+          document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2) === node;
+      }, field, {timeout: 5000});
+      await page.setViewportSize({width: 390, height: 844});
+      await page.waitForTimeout(350);
+    }
+    covered.add(field);
+    if (restore) {
+      await page.keyboard.press('Control+A');
+      if (previous) await page.keyboard.insertText(previous);
+      else await page.keyboard.press('Backspace');
+      await page.waitForTimeout(150);
+      assert.equal(await locator.inputValue(), previous, `${field} did not restore value`);
+    }
+  }
+  async function rest(method, args = {}, write = false) {
+    const data = new URLSearchParams({u: username, p: password, v: '1.16.1', f: 'json', c: 'field-tests', ...args});
+    const response = await fetch(`${f.origin}/rest/${method}.view${write ? '' : '?' + data}`,
+      write ? {method: 'POST', body: data} : {});
+    const result = (await response.json())['subsonic-response'];
+    assert.equal(result.status, 'ok', JSON.stringify(result));
+    return result;
+  }
+  async function visit(tab, screen) {
+    await page.goto(f.origin + '/player/offline.js');
+    await page.evaluate(([key, tab, screen]) => sessionStorage.setItem(key + 'navigation',
+      JSON.stringify({tab, screen, history: [{page: tab}]})), [prefix, tab, screen]);
+    await page.goto(f.origin + '/player/');
+    await btn('Library').waitFor({timeout: 30000});
+  }
+  async function fields(values) {
+    for (const [field, value] of Object.entries(values)) await edit(field, value, {restore: true});
+  }
+
+  try {
+    await page.goto(f.origin + '/player/');
+    await btn('Create administrator').waitFor({timeout: 30000});
+    await edit('server-url', f.origin);
+    await input('setup-code').waitFor();
+    await edit('setup-code', f.code);
+    await edit('login-username', username);
+    assert.equal(await input('login-username').getAttribute('autocomplete'), 'username');
+    assert.equal(await input('login-password').getAttribute('autocomplete'), 'new-password');
+    assert.equal(await input('setup-code').getAttribute('type'), 'text');
+    assert.equal(await input('login-password').evaluate(node => node.form.id), 'sparrow-sign-in');
+    await edit('login-password', password);
+    await click(btn('Create administrator'));
+    await btn('Scan library').waitFor({timeout: 30000});
+    assert.equal((await rest('getUser', {username})).user.adminRole, true);
+
+    // Sign out, check API-key mode, then simulate a password manager that fills DOM values
+    // without dispatching input events. Native form submit must read those values.
+    await page.goto(f.origin + '/player/offline.js');
+    await page.evaluate(async username => {
+      await fetch('/rest/deleteSparrowSession.view', {method: 'POST',
+        body: new URLSearchParams({sessionUser: username, v: '1.16.1', f: 'json', c: 'field-tests'})});
+    }, username);
+    await page.goto(f.origin + '/player/');
+    await page.getByText('Use API key', {exact: true}).waitFor();
+    await page.getByText('Use API key', {exact: true}).click();
+    await edit('login-api-key', 'not-an-account-password');
+    assert.equal(await input('login-api-key').getAttribute('autocomplete'), 'off');
+    await page.getByText('Use API key', {exact: true}).click();
+    assert.equal(await input('login-password').getAttribute('autocomplete'), 'current-password');
+    await page.evaluate(([user, password]) => {
+      document.querySelector('[data-sparrow-field="login-username"]').value = user;
+      document.querySelector('[data-sparrow-field="login-password"]').value = password;
+    }, [username, password]);
+    await click(btn('Sign in'));
+    await btn('Library').waitFor({timeout: 30000});
+    assert(!await page.evaluate(secret => JSON.stringify(localStorage).includes(secret), password));
+
+    await visit('Search', {page: 'Search'});
+    await edit('search', 'Field Artist');
+    await btn('Clear search').waitFor();
+    await click(btn('Clear search'));
+    assert.equal(await input('search').inputValue(), '');
+    await visit('Search', {page: 'Top releases by year'});
+    await edit('release-year', '1995x', {expectedValue: '1995'});
+
+    await visit('Settings', {page: 'Server'});
+    await click(btn('Edit'));
+    await edit('music-roots', `${f.root}\n${f.root}/Field Artist`);
+    await click(btn('Cancel'));
+    await visit('Settings', {page: 'Server'});
+    await fields({'local-endpoint': 'http://127.0.0.1:4040', 'remote-endpoint': 'https://music.example.test'});
+    await click(btn('Add user'));
+    await edit('new-user-username', 'new-field-user');
+    await edit('new-user-email', 'listener@example.test');
+    await edit('new-user-password', 'new-listener-password');
+    assert.equal(await input('new-user-password').getAttribute('autocomplete'), 'new-password');
+    await click(btn('Cancel'));
+
+    await visit('Settings', {page: 'Import from Plex'});
+    await edit('plex-snapshot-path', f.snapshot);
+    await edit('plex-source', 'field-test-plex');
+    await click(btn('Inspect snapshot'));
+    await btn(/Review all .* source tables/).waitFor();
+    await edit('plex-path-mapping', `/plex/music => ${f.root}\n/another => ${f.root}/Other Artist`);
+    await click(btn('Cancel import'));
+
+    const album = (await rest('search3', {query: 'Field Album'})).searchResult3.album[0];
+    const artist = (await rest('getArtist', {id: album.artistId})).artist;
+    await visit('Library', {page: artist.name, artistId: artist.id});
+    await click(btn('Edit artist metadata'));
+    await fields({'metadata-name': 'Corrected artist'});
+    await click(btn('Merge artists…'));
+    await edit('artist-merge-search', 'Other Artist');
+
+    await visit('Library', {page: 'Album', albumId: album.id});
+    await click(btn('Album actions'));
+    await click(btn('Edit release metadata'));
+    await fields({'metadata-title': 'Corrected album', 'metadata-originalYear': '2000', 'metadata-releaseTypes': 'Album;Live'});
+
+    await visit('Library', {page: 'Album', albumId: album.id});
+    await click(btn('Album actions'));
+    await click(btn('Edit edition metadata'));
+    await fields({'metadata-label': 'Corrected edition', 'metadata-year': '2001'});
+
+    await visit('Library', {page: 'Album', albumId: album.id});
+    await click(btn('Album actions'));
+    await click(btn('Edit track metadata'));
+    await click(btn(/Field Track/));
+    await fields({'metadata-title': 'Corrected track', 'metadata-artist': 'Corrected performer',
+      'metadata-genre': 'Jazz', 'metadata-disc': '2', 'metadata-position': '3'});
+
+    await visit('Library', {page: 'Album', albumId: album.id});
+    await click(btn('Play album'));
+    await click(btn('Field Artist Field Track'));
+    await click(btn('More'));
+    await click(btn('Add to Playlist…'));
+    await click(btn('New Playlist…'));
+    await edit('playlist-name', 'Field test playlist');
+    await click(btn('Save'));
+    assert((await rest('getPlaylists')).playlists.playlist.some(p => p.name === 'Field test playlist'));
+    await click(btn('More'));
+    await click(btn('Save Play Queue as Playlist…'));
+    await edit('playlist-name', 'Field test queue');
+    await click(btn('Save'));
+    assert((await rest('getPlaylists')).playlists.playlist.some(p => p.name === 'Field test queue'));
+
+    assert.deepEqual([...covered].sort(), [...expected].sort());
+    assert.deepEqual(errors, []);
+    console.log(`PASS ${engine.name()} ${mobile ? 'mobile' : 'desktop'}: ${covered.size} text field identities`);
+  } catch (error) {
+    console.error('Covered before failure:', [...covered].sort());
+    console.error(await page.locator('body').ariaSnapshot());
+    console.error('Active element:', await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 300)));
+    await page.screenshot({path: path.join(os.tmpdir(), `sparrow-text-entry-failure-${engine.name()}-${mobile?'mobile':'desktop'}.png`)});
+    throw error;
+  } finally {
+    await browser.close();
+    await f.close();
+  }
+}
+
+// Guard the inventory against introducing another canvas-only editable field.
+function assertInventory() {
+  const common = path.join(player, 'src/commonMain/kotlin/com/sidpatchy/sparrow/player');
+  const actual = new Set();
+  for (const name of fs.readdirSync(common).filter(name => name.endsWith('.kt'))) {
+    const code = fs.readFileSync(path.join(common, name), 'utf8');
+    assert(!/\b(?:OutlinedTextField|BasicTextField|BasicSecureTextField|TextField)\s*\(/.test(code),
+      `${name} bypasses SparrowTextField`);
+    for (const match of code.matchAll(/SparrowTextField\(\s*"([^"]+)"/g))
+      if (match[1] !== 'metadata-$field') actual.add(match[1]);
+  }
+  const metadata = fs.readFileSync(path.join(common, 'MetadataEditorScreen.kt'), 'utf8')
+    .split('private val fieldLabels =')[1].split('@Composable')[0];
+  for (const match of metadata.matchAll(/"([^"]+)" to "/g)) actual.add(`metadata-${match[1]}`);
+  const login = fs.readFileSync(path.join(player, 'src/wasmJsMain/resources/text-entry.js'), 'utf8');
+  for (const match of login.matchAll(/entry\("([^"]+)",/g)) actual.add(match[1]);
+  actual.add('login-api-key');
+  assert.deepEqual([...actual].sort(), [...expected].sort(), 'Text field test inventory must match production fields');
+}
+
+(async () => {
+  assertInventory();
+  const mode = process.argv[2] || 'all';
+  if (mode === 'all' || mode === 'desktop') await run(chromium, false);
+  if (mode === 'all' || mode === 'mobile') await run(chromium, true);
+  if (mode === 'firefox') await run(firefox, false);
+  if (mode === 'webkit') await run(webkit, true);
+})().catch(error => { console.error(error); process.exitCode = 1; });

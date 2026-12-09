@@ -466,20 +466,24 @@ internal fun EndpointFields(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Text(explanation, color = Muted, fontSize = 14.sp)
-        OutlinedTextField(
+        SparrowTextField(
+            "local-endpoint",
             localText,
             { localText = it },
-            label = { Text("Local URL") },
-            placeholder = { Text("http://192.168.0.100:4040") },
-            singleLine = true,
+            label = "Local URL",
+            placeholder = "http://192.168.0.100:4040",
+            kind = TextEntryKind.Url,
+            enabled = enabled,
             modifier = Modifier.fillMaxWidth(),
         )
-        OutlinedTextField(
+        SparrowTextField(
+            "remote-endpoint",
             remoteText,
             { remoteText = it },
-            label = { Text("Remote URL") },
-            placeholder = { Text("https://music.example.com") },
-            singleLine = true,
+            label = "Remote URL",
+            placeholder = "https://music.example.com",
+            kind = TextEntryKind.Url,
+            enabled = enabled,
             modifier = Modifier.fillMaxWidth(),
         )
         FlatButton(

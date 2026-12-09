@@ -177,23 +177,24 @@ internal fun MetadataEditorSheet(
                         edits[field]
                             ?: if (field in reverts) original.detected.orEmpty()
                             else original.effective.orEmpty()
-                    OutlinedTextField(
+                    SparrowTextField(
+                        "metadata-$field",
                         value,
                         { new ->
                             reverts.remove(field)
                             if (new == original.effective.orEmpty()) edits.remove(field)
                             else edits[field] = new
                         },
+                        label,
                         Modifier.fillMaxWidth(),
-                        label = { Text(label) },
+                        kind =
+                            if (field in setOf("originalYear", "year", "disc", "position"))
+                                TextEntryKind.Number
+                            else TextEntryKind.Text,
                         enabled = !busy,
-                        singleLine = true,
-                        supportingText = {
-                            Text(
-                                if (field == "releaseTypes") "Separate types with ; (Album;Live)"
-                                else "Detected: ${original.detected ?: "Unknown"}"
-                            )
-                        },
+                        supportingText =
+                            if (field == "releaseTypes") "Separate types with ; (Album;Live)"
+                            else "Detected: ${original.detected ?: "Unknown"}",
                     )
                     if (original.override != null || field in edits) {
                         Row {

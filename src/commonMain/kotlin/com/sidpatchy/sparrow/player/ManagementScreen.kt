@@ -7,7 +7,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sidpatchy.sparrow.opensubsonic.User
@@ -228,16 +227,22 @@ internal fun Management(controller: PlayerController) {
             onDismissRequest = cancel,
             title = { Text("Music folders") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(
+                    Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
                     Text(
                         "Enter absolute paths on the server, one directory per line.",
                         color = Muted,
                     )
-                    OutlinedTextField(
+                    SparrowTextField(
+                        "music-roots",
                         rootText,
                         { rootText = it },
-                        label = { Text("Music roots") },
+                        label = "Music roots",
                         modifier = Modifier.fillMaxWidth(),
+                        kind = TextEntryKind.Literal,
+                        singleLine = false,
                         minLines = 3,
                         maxLines = 6,
                     )
@@ -270,14 +275,30 @@ internal fun Management(controller: PlayerController) {
             onDismissRequest = { newUser = false },
             title = { Text("Add local user") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(name, { name = it }, label = { Text("Username") })
-                    OutlinedTextField(email, { email = it }, label = { Text("Email") })
-                    OutlinedTextField(
+                Column(
+                    Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    SparrowTextField(
+                        "new-user-username",
+                        name,
+                        { name = it },
+                        "Username",
+                        kind = TextEntryKind.Literal,
+                    )
+                    SparrowTextField(
+                        "new-user-email",
+                        email,
+                        { email = it },
+                        "Email",
+                        kind = TextEntryKind.Email,
+                    )
+                    SparrowTextField(
+                        "new-user-password",
                         password,
                         { password = it },
-                        label = { Text("Password") },
-                        visualTransformation = PasswordVisualTransformation(),
+                        label = "Password",
+                        kind = TextEntryKind.NewPassword,
                     )
                 }
             },

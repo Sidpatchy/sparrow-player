@@ -3,3 +3,4 @@
 build/
 local.properties
 .idea/
+tests/browser/node_modules/

@@ -1,0 +1,178 @@
+@font-face {
+  font-family: SparrowInter;
+  src: url("composeResources/com.sidpatchy.sparrow.sparrow_player.generated.resources/font/inter_regular.ttf") format("truetype");
+  font-weight: 400;
+  font-display: swap;
+}
+@font-face {
+  font-family: SparrowInter;
+  src: url("composeResources/com.sidpatchy.sparrow.sparrow_player.generated.resources/font/inter_semibold.ttf") format("truetype");
+  font-weight: 600;
+  font-display: swap;
+}
+.sparrow-entry, .sparrow-login {
+  font-family: SparrowInter, system-ui, sans-serif;
+  color: white;
+  color-scheme: dark;
+  --accent: #e5a00d;
+  --muted: rgba(255,255,255,.6);
+  --outline: #938f99;
+}
+.sparrow-entry, .sparrow-login, .sparrow-entry *, .sparrow-login * { box-sizing: border-box; }
+.sparrow-entry {
+  width: 100%;
+  height: 100%;
+  position: relative;
+  padding-top: 8px;
+  min-width: 0;
+}
+.sparrow-entry[hidden], .sparrow-login [hidden] { display: none !important; }
+.sparrow-entry fieldset {
+  margin: 0;
+  padding: 0 15px;
+  border: 1px solid var(--outline);
+  border-radius: 3px;
+  min-inline-size: 0;
+  height: 100%;
+  position: relative;
+}
+.sparrow-entry legend {
+  height: 0;
+  max-width: 0;
+  overflow: hidden;
+  padding: 0;
+  font-size: 11px;
+  white-space: nowrap;
+  visibility: hidden;
+}
+.sparrow-entry label {
+  position: absolute;
+  left: 16px;
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: 17px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: calc(100% - 32px);
+  pointer-events: none;
+}
+.sparrow-entry[data-filled="true"] legend,
+.sparrow-entry:has(input:not(:placeholder-shown)) legend,
+.sparrow-entry:has(textarea:not(:placeholder-shown)) legend,
+.sparrow-entry:focus-within legend {
+  max-width: calc(100% - 8px);
+  padding: 0 4px;
+  visibility: visible;
+  height: 0;
+}
+.sparrow-entry[data-filled="true"] label,
+.sparrow-entry:has(input:not(:placeholder-shown)) label,
+.sparrow-entry:has(textarea:not(:placeholder-shown)) label,
+.sparrow-entry:focus-within label {
+  top: 0;
+  left: 15px;
+  font-size: 11px;
+}
+.sparrow-entry:focus-within fieldset { border: 2px solid var(--accent); padding: 0 14px; }
+.sparrow-entry:focus-within label { color: var(--accent); }
+.sparrow-entry input, .sparrow-entry textarea {
+  appearance: none;
+  -webkit-appearance: none;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: white;
+  caret-color: var(--accent);
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  margin: 0;
+  font: 400 17px/22px SparrowInter, system-ui, sans-serif;
+  letter-spacing: normal;
+  min-width: 0;
+  user-select: text;
+  -webkit-user-select: text;
+  touch-action: auto;
+}
+.sparrow-entry textarea { resize: none; padding: 13px 0; overflow-y: auto; }
+.sparrow-entry input::placeholder, .sparrow-entry textarea::placeholder { color: var(--muted); opacity: 1; }
+.sparrow-entry input:disabled, .sparrow-entry textarea:disabled { opacity: .5; }
+.sparrow-entry input:autofill, .sparrow-entry input:-webkit-autofill {
+  -webkit-text-fill-color: white;
+  box-shadow: 0 0 0 100px #111 inset;
+}
+.sparrow-entry[data-filled="false"]:not(:focus-within) input::placeholder {
+  opacity: 0;
+}
+.sparrow-entry.search { padding: 0; }
+.sparrow-entry.search fieldset { padding: 0; border: 0; }
+.sparrow-entry.search label, .sparrow-entry.search legend { display: none; }
+.sparrow-entry.search input { font-size: 16px; caret-color: white; }
+.sparrow-entry.search input::-webkit-search-cancel-button { -webkit-appearance: none; }
+.sparrow-entry.search[data-filled="false"] input::placeholder { opacity: 1 !important; }
+.sparrow-login {
+  width: 100%;
+  height: 100%;
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: #111;
+  display: flex;
+  padding: max(20px, env(safe-area-inset-top)) max(20px, env(safe-area-inset-right))
+           max(20px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
+}
+.sparrow-login form {
+  width: min(100%, 380px);
+  margin: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.sparrow-login h1 { font-size: 38px; line-height: 46px; font-weight: 600; margin: 0; }
+.sparrow-login p { font-size: 16px; line-height: 22px; margin: 0; color: var(--muted); }
+.sparrow-login .detail { font-size: 13px; line-height: 18px; }
+.sparrow-login .sparrow-entry { height: 64px; flex-shrink: 0; }
+.sparrow-login .logo { color: var(--accent); width: 42px; height: 42px; }
+.sparrow-login button {
+  appearance: none;
+  border: 0;
+  border-radius: 5px;
+  min-height: 38px;
+  padding: 8px 15px;
+  font: 400 14px/20px SparrowInter, system-ui, sans-serif;
+  color: white;
+  background: rgba(255,255,255,.07);
+  cursor: pointer;
+}
+.sparrow-login button[type="submit"] { background: rgba(255,255,255,.14); }
+.sparrow-login button:focus-visible { outline: 2px solid var(--accent); }
+.sparrow-login button:disabled, .sparrow-login button[data-incomplete="true"] { color: var(--muted); }
+.sparrow-login button:active { background: rgba(255,255,255,.2); }
+.sparrow-login .api-choice { display: flex; align-items: center; gap: 12px; min-height: 48px; font-size: 17px; padding: 0 12px; }
+.sparrow-login .api-choice input {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 20px;
+  height: 20px;
+  border: 2px solid var(--muted);
+  border-radius: 2px;
+  background: transparent;
+  margin: 0;
+}
+.sparrow-login .api-choice input:checked {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.sparrow-login .api-choice input:checked::after {
+  content: "";
+  display: block;
+  width: 10px;
+  height: 5px;
+  border-left: 2px solid #111;
+  border-bottom: 2px solid #111;
+  transform: translate(2px, 4px) rotate(-45deg);
+}
+.sparrow-login .api-choice input:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.sparrow-login .error { color: #ffb4ab; font-size: 14px; line-height: 20px; }
+.sparrow-login progress { width: 100%; height: 4px; accent-color: var(--accent); }

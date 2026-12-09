@@ -153,12 +153,12 @@ internal fun ArtistMergeSheet(
                         }
                     }
                 }
-                OutlinedTextField(
+                SparrowTextField(
+                    "artist-merge-search",
                     query,
                     { query = it },
+                    "Find another artist",
                     Modifier.fillMaxWidth(),
-                    label = { Text("Find another artist") },
-                    singleLine = true,
                     enabled = !busy,
                 )
                 val matches = artists.filter {
