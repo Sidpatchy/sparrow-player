@@ -106,7 +106,14 @@ class NativeAudioEngine : AudioEngine {
                 if (seekMs > 0 && serverOffset == 0L && (localSource != null || format == "raw"))
                     decoder.setAudioTimestamp(seekMs * 1000)
                 line = AudioSystem.getSourceDataLine(outputFormat)
-                line.open(outputFormat)
+                if (localSource == null) {
+                    // The decoder reads the network only while the output line has space.
+                    // Keep two seconds of decoded audio available across short network gaps.
+                    val bufferFrames = (outputFormat.frameRate * 2).toInt()
+                    line.open(outputFormat, bufferFrames * outputFormat.frameSize)
+                } else {
+                    line.open(outputFormat)
+                }
                 val playing =
                     Session(
                         decoder,

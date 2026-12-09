@@ -4,6 +4,8 @@ import androidx.compose.runtime.snapshots.Snapshot
 import com.sidpatchy.sparrow.opensubsonic.*
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.*
+import io.ktor.client.plugins.HttpRequestTimeoutException
+import io.ktor.client.request.*
 import io.ktor.http.*
 import java.io.File
 import java.util.UUID
@@ -41,30 +43,16 @@ class CachedPlaybackTest {
         val bytes = byteArrayOf(1, 2, 3, 4)
         val firstDownload = AtomicInteger()
         val finishDownload = CompletableDeferred<Unit>()
-        val http = HttpClient(MockEngine { request ->
-            val method = request.url.encodedPath.substringAfterLast('/').substringBefore('.')
+        val http = playerServer { request, method ->
             if (method == "downloadSparrowAudio") {
                 assertEquals("mp3", request.url.parameters["format"])
                 if (request.url.parameters["id"] == "1") {
                     firstDownload.incrementAndGet()
                     finishDownload.await()
                 }
-                return@MockEngine respond(bytes, headers = headersOf(HttpHeaders.ContentType, "audio/mpeg"))
-            }
-            val body = when (method) {
-                "getOpenSubsonicExtensions" ->
-                    ""","openSubsonicExtensions":[{"name":"sparrowDownloadTranscoding","versions":[1]}]"""
-                "getUser" -> ""","user":{"username":"listener","downloadRole":true}"""
-                "getScanStatus" -> ""","scanStatus":{"scanning":false}"""
-                "getAlbumList2" -> ""","albumList2":{}"""
-                "getPlayQueue" -> ""","playQueue":{}"""
-                "getArtists" -> ""","artists":{}"""
-                "getPlaylists" -> ""","playlists":{}"""
-                "getGenres" -> ""","genres":{}"""
-                else -> ""
-            }
-            respond("""{"subsonic-response":{"status":"ok"$body}}""")
-        })
+                respond(bytes, headers = headersOf(HttpHeaders.ContentType, "audio/mpeg"))
+            } else null
+        }
         val scope = CoroutineScope(coroutineContext + SupervisorJob())
         val audio = RecordingAudio()
         val c = PlayerController(scope, http, audio) {}
@@ -73,13 +61,7 @@ class CachedPlaybackTest {
         val second = Track("2", "Second", suffix = "flac", duration = 60)
         val tracks = listOf(first, second, first)
         try {
-            val storage = object : PlayerStorage {
-                val values = mutableMapOf<String, String>()
-                override fun read(key: String) = values[key]
-                override fun write(key: String, value: String) { values[key] = value }
-                override fun remove(key: String) { values.remove(key) }
-            }
-            c.attachPersistence(PlayerSessionStore(storage))
+            c.attachPersistence(memoryStore())
             c.music.configure(c.music.preferences.copy(unmeteredOnly = false))
             c.login(endpoint, "listener", "test", true)
             withTimeout(5000) { while (c.busy) yield() }
@@ -127,6 +109,106 @@ class CachedPlaybackTest {
             http.close()
         }
     }
+
+    @Test
+    fun timedOutSaveRetriesLatestQueueWhileBufferingGetsPriorityOverTransfers() = runBlocking<Unit> {
+        val saves = AtomicInteger()
+        val downloadStarted = CompletableDeferred<Unit>()
+        val downloadCancelled = CompletableDeferred<Unit>()
+        val saved = CompletableDeferred<Parameters>()
+        val localHost = "${UUID.randomUUID()}.example"
+        val http = playerServer(localRoute = "https://$localHost") { request, method ->
+            when (method) {
+                "savePlayQueue" -> {
+                    assertEquals(localHost, request.url.host)
+                    if (saves.incrementAndGet() == 1) throw HttpRequestTimeoutException(request)
+                    assertEquals(HttpMethod.Post, request.method)
+                    saved.complete(request.body.toByteArray().decodeToString().parseUrlEncodedParameters())
+                    null
+                }
+                "downloadSparrowAudio" -> {
+                    if (downloadStarted.complete(Unit)) {
+                        try { awaitCancellation() } finally { downloadCancelled.complete(Unit) }
+                    }
+                    respond(byteArrayOf(1), headers = headersOf(HttpHeaders.ContentType, "audio/mpeg"))
+                }
+                else -> null
+            }
+        }
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val audio = RecordingAudio()
+        val c = PlayerController(scope, http, audio) {}
+        val endpoint = "https://${UUID.randomUUID()}.example"
+        val track = Track("1", "First", duration = 60)
+        val tracks = listOf(track, Track("2", "Second", duration = 60), track)
+        val store = memoryStore()
+        try {
+            c.attachPersistence(store)
+            c.music.configure(c.music.preferences.copy(unmeteredOnly = false))
+            c.login(endpoint, "listener", "test", true)
+            awaitSnapshot { !c.busy }
+            c.play(listOf(track)).join()
+            awaitSnapshot { c.queueSyncMessage != null && downloadStarted.isCompleted }
+            audio.playback = audio.playback.copy(buffering = true)
+            awaitSnapshot { downloadCancelled.isCompleted && c.music.status == "Waiting for smooth playback" }
+            assertTrue(c.playing)
+            assertNull(c.error)
+            assertFalse(c.offline)
+
+            c.append(tracks.drop(1)).join()
+            c.seek(7100).join()
+            c.togglePlayback().join()
+            awaitSnapshot { c.music.library.copies.size == 2 }
+            val identity = assertNotNull(store.connection())
+            awaitSnapshot { store.playback(identity)?.position == 7100L }
+            assertEquals(tracks, store.queue(identity)?.tracks)
+            awaitSnapshot { saved.isCompleted && c.queueSyncMessage == null }
+            assertEquals(listOf("1", "2", "1"), saved.await().getAll("id"))
+            assertEquals("7100", saved.await()["position"])
+            assertEquals(2, saves.get())
+            assertEquals(1, audio.loads)
+            assertFalse(c.playing)
+        } finally {
+            scope.cancel()
+            c.music.close(clear = true)
+            http.close()
+        }
+    }
+
+    private fun memoryStore() = PlayerSessionStore(object : PlayerStorage {
+        val values = mutableMapOf<String, String>()
+        override fun read(key: String) = values[key]
+        override fun write(key: String, value: String) { values[key] = value }
+        override fun remove(key: String) { values.remove(key) }
+    })
+
+    private fun playerServer(
+        localRoute: String? = null,
+        handle: suspend MockRequestHandleScope.(HttpRequestData, String) -> HttpResponseData?,
+    ) = HttpClient(MockEngine { request ->
+        val method = request.url.encodedPath.substringAfterLast('/').substringBefore('.')
+        handle(request, method) ?: run {
+            val body = when (method) {
+                "getOpenSubsonicExtensions" -> {
+                    val extensions = listOfNotNull("formPost", "sparrowDownloadTranscoding",
+                        localRoute?.let { "sparrowPlayerSettings" })
+                    ""","openSubsonicExtensions":[${extensions.joinToString { """{"name":"$it","versions":[1]}""" }}]"""
+                }
+                "getSparrowSource" -> ""","source":{"id":"fixture","local":"$localRoute"}"""
+                "getSparrowServerIdentity" -> ""","serverIdentity":{"id":"fixture"}"""
+                "getSparrowPlayerPreferences" -> ""","preferences":{}"""
+                "getUser" -> ""","user":{"username":"listener","downloadRole":true}"""
+                "getScanStatus" -> ""","scanStatus":{"scanning":false}"""
+                "getAlbumList2" -> ""","albumList2":{}"""
+                "getPlayQueue" -> ""","playQueue":{}"""
+                "getArtists" -> ""","artists":{}"""
+                "getPlaylists" -> ""","playlists":{}"""
+                "getGenres" -> ""","genres":{}"""
+                else -> ""
+            }
+            respond("""{"subsonic-response":{"status":"ok"$body}}""")
+        }
+    })
 
     private suspend fun awaitSnapshot(ready: () -> Boolean) = withTimeout(5000) {
         while (!ready()) {

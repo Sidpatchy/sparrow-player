@@ -2136,6 +2136,7 @@ private fun QueuePanel(
             }
         }
     Column(modifier.padding(vertical = 8.dp)) {
+        c.queueSyncMessage?.let { Text(it, Modifier.padding(horizontal = 15.dp), color = Muted) }
         Row(Modifier.fillMaxWidth().padding(horizontal = 15.dp)) {
             listOf("BACK TO", "UP NEXT", "RELATED").forEachIndexed { i, label ->
                 Column(

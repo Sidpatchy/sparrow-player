@@ -4,10 +4,12 @@ import androidx.compose.runtime.*
 import com.sidpatchy.sparrow.extensions.*
 import com.sidpatchy.sparrow.opensubsonic.*
 import io.ktor.client.HttpClient
+import io.ktor.client.plugins.HttpRequestTimeoutException
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.seconds
 import kotlin.uuid.Uuid
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.sync.Mutex
@@ -244,6 +246,7 @@ class PlayerController(
                     client,
                     offline,
                     queue,
+                    deferTransfers,
                     music.preferences.quality,
                     music.preferences.ahead,
                     music.preferences.behind,
@@ -269,6 +272,7 @@ class PlayerController(
                                 "sparrowDownloadTranscoding" in capabilities,
                                 profile?.downloadRole == true,
                                 offline,
+                                deferTransfers,
                             ) { index == cursor }
                         }
                     }
@@ -460,8 +464,14 @@ class PlayerController(
     private var loaded = false
         set(value) {
             field = value
-            if (!value) playbackPathTrack = null
+            if (!value) {
+                playbackPathTrack = null
+                deferTransfers = false
+            }
         }
+
+    private var deferTransfers by mutableStateOf(false)
+    private var steadyPlaybackMs = 0L
 
     internal var localQuality by mutableStateOf<DownloadQuality?>(null)
         private set
@@ -500,7 +510,7 @@ class PlayerController(
             queue = queue.map { old ->
                 tracks[old.id]?.copy(userRating = old.userRating, starred = old.starred) ?: old
             }
-            persistQueue()
+            requestQueueSave()
         }
         music.refreshSavedAlbums(conn)
     }
@@ -513,6 +523,9 @@ class PlayerController(
     private var work: Job? = null
     private val playbackLock = Mutex()
     private val queueSaveLock = Mutex()
+    private val queueSaveRequests = Channel<Unit>(Channel.CONFLATED)
+    internal var queueSyncMessage by mutableStateOf<String?>(null)
+        private set
 
     private fun safeError(failure: Throwable): String =
         when (failure) {
@@ -721,7 +734,12 @@ class PlayerController(
                     if (url == connection.baseUrl) connection
                     else endpointClient(url, connection.credentials)
                 try {
-                    withTimeout(2500) { candidate.ping() }
+                    withTimeout(2500) {
+                        candidate.ping()
+                        // Form POST support is negotiated per client. Don't put an entire
+                        // queue in the URL after switching to another verified route.
+                        if (candidate !== connection) candidate.extensions()
+                    }
                     return candidate
                 } catch (_: TimeoutCancellationException) {
                     // Try the next address.
@@ -1626,8 +1644,7 @@ class PlayerController(
         if (tracks.isEmpty()) return@playback
         stopRadio()
         queue = queue + tracks
-        dirty = true
-        scope.launch { persistQueue() }
+        requestQueueSave()
     }
 
     fun play(tracks: List<Track>, start: Int = 0) = playback {
@@ -1654,9 +1671,8 @@ class PlayerController(
         submitted = false
         playStarted = 0
         updatePlaybackClock()
-        dirty = true
         sleepTimer()
-        scope.launch { persistQueue() }
+        requestQueueSave()
     }
 
     fun jumpToQueue(target: Int): Job {
@@ -1725,8 +1741,7 @@ class PlayerController(
         radioBatch = batch
         stationHeard.clear()
         radioActive = true
-        dirty = true
-        scope.launch { persistQueue() }
+        requestQueueSave()
     }
 
     private suspend fun extendRadio() {
@@ -1803,8 +1818,7 @@ class PlayerController(
             playStarted = Clock.System.now().toEpochMilliseconds()
         }
         resumePending = false
-        dirty = true
-        scope.launch { persistQueue() }
+        requestQueueSave()
     }
 
     private suspend fun loadCurrent(track: Track) {
@@ -1849,8 +1863,7 @@ class PlayerController(
             position = state.positionMs.coerceAtLeast(0)
             playing = !playing
             updatePlaybackClock(playing && !state.buffering)
-            dirty = true
-            scope.launch { persistQueue() }
+            requestQueueSave()
         }
     }
 
@@ -1861,7 +1874,7 @@ class PlayerController(
         position = 0
         resumePending = false
         updatePlaybackClock(false)
-        dirty = true
+        requestQueueSave()
     }
 
     fun next() = playback { advance(false) }
@@ -1897,8 +1910,7 @@ class PlayerController(
         playStarted = 0
         submitted = false
         updatePlaybackClock(false)
-        dirty = true
-        scope.launch { persistQueue() }
+        requestQueueSave()
     }
 
     private suspend fun advance(automatic: Boolean, pauseAfter: Boolean = false, keepPaused: Boolean = false) {
@@ -1939,8 +1951,7 @@ class PlayerController(
                 loaded = false
                 playing = false
                 updatePlaybackClock()
-                dirty = true
-                scope.launch { persistQueue() }
+                requestQueueSave()
             }
         }
         if (stopAfter) {
@@ -1953,9 +1964,8 @@ class PlayerController(
             submitted = false
             playStarted = 0
             updatePlaybackClock()
-            dirty = true
             sleepTimer()
-            scope.launch { persistQueue() }
+            requestQueueSave()
         }
     }
 
@@ -1986,8 +1996,7 @@ class PlayerController(
             position = state.positionMs.coerceAtLeast(0)
             updatePlaybackClock(playing && !state.buffering && !state.paused && !state.ended)
         }
-        dirty = true
-        scope.launch { persistQueue() }
+        requestQueueSave()
     }
 
     fun changeVolume(value: Int) {
@@ -1995,29 +2004,40 @@ class PlayerController(
         if (loaded) playback { audio.volume(value) }
     }
 
-    private suspend fun persistQueue() {
-        try {
-            save()
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (failure: Exception) {
-            if (unreachable(failure) && music.library.copies.isNotEmpty()) {
-                val previous = client
+    private fun requestQueueSave() {
+        dirty = true
+        queueSaveRequests.trySend(Unit)
+    }
+
+    private suspend fun syncQueue() {
+        snapshotFlow { client.takeUnless { offline || restoring } }.collectLatest { connection ->
+            queueSyncMessage = null
+            if (connection == null) return@collectLatest
+            var retrySeconds = 3
+            queueSaveRequests.trySend(Unit)
+            for (request in queueSaveRequests) {
+                if (!dirty || offline || restoring || client !== connection) continue
                 try {
-                    refreshRoute()
+                    save()
+                    queueSyncMessage = null
+                    retrySeconds = 3
                 } catch (e: CancellationException) {
                     throw e
-                } catch (_: Exception) {}
-                if (client !== previous) {
-                    try {
-                        save()
-                        return
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {}
+                } catch (failure: Exception) {
+                    if (client !== connection) continue
+                    if (failure is HttpRequestTimeoutException || unreachable(failure) ||
+                        failure is HttpFailure && (failure.status == 429 || failure.status in 500..599)) {
+                        // The local checkpoint and audio engine are independent of server sync.
+                        // Let skips/edits coalesce while waiting; retry even if playback stopped.
+                        queueSyncMessage = "Queue sync delayed. Retrying…"
+                        delay(retrySeconds.seconds)
+                        retrySeconds = (retrySeconds * 2).coerceAtMost(60)
+                        queueSaveRequests.trySend(Unit)
+                    } else {
+                        queueSyncMessage = "Could not save the play queue: ${safeError(failure)}"
+                    }
                 }
-                enterOffline()
-            } else error = "Could not save the play queue: ${safeError(failure)}"
+            }
         }
     }
 
@@ -2033,14 +2053,15 @@ class PlayerController(
 
     private suspend fun save() = queueSaveLock.withLock {
         if (!dirty || offline) return@withLock
-        val connection = client
+        val connection = client ?: return@withLock
+        val owner = activeSession
         // New playback samples and queue changes can arrive during a network request.
         // Clear the current dirty flag before sending, so those changes stay pending.
         dirty = false
         try {
-            connection?.saveQueue(queue, index, position, "indexBasedQueue" in capabilities)
+            connection.saveQueue(queue, index, position, "indexBasedQueue" in capabilities)
         } catch (failure: Exception) {
-            if (client == connection) dirty = true
+            if (activeSession?.server == owner?.server && activeSession?.username == owner?.username) dirty = true
             throw failure
         }
     }
@@ -2116,10 +2137,11 @@ class PlayerController(
                 }
             }
         }
+        scope.launch { syncQueue() }
         scope.launch {
             while (isActive) {
-                delay(5.seconds)
-                if (loaded && dirty) persistQueue()
+                delay(30.seconds)
+                if (dirty) queueSaveRequests.trySend(Unit)
             }
         }
         scope.launch {
@@ -2134,6 +2156,15 @@ class PlayerController(
                             if (position != state.positionMs) dirty = true
                             position = state.positionMs
                             playing = !state.paused && !state.ended
+                            if (!playing || localQuality != null) {
+                                deferTransfers = false
+                            } else if (state.buffering) {
+                                deferTransfers = true
+                                steadyPlaybackMs = 0
+                            } else if (deferTransfers) {
+                                if (elapsed in 1..2500) steadyPlaybackMs += elapsed
+                                if (steadyPlaybackMs >= 10_000) deferTransfers = false
+                            }
                             updatePlaybackClock(playing && !state.buffering, discontinuity = false)
                             val track = current
                             if (
@@ -2191,9 +2222,8 @@ class PlayerController(
                                     if (playing) audio.pause(true)
                                     playing = false
                                     updatePlaybackClock()
-                                    dirty = true
                                     sleepTimer()
-                                    scope.launch { persistQueue() }
+                                    requestQueueSave()
                                 }
                             } else if (state.ended) {
                                 advance(true)

@@ -75,7 +75,7 @@ globalThis.sparrowOffline = (() => {
       try {
         const response = await fetch(url, {
           headers: bearer ? {Authorization: `Bearer ${bearer}`} : {},
-          signal: controller.signal, cache: "no-store"
+          signal: controller.signal, cache: "no-store", priority: "low"
         });
         const type = response.headers.get("content-type") || "";
         if (!response.ok || !/^(audio\/|application\/(ogg|octet-stream))/.test(type))

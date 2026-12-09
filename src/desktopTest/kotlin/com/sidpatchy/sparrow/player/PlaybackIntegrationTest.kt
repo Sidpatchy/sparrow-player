@@ -37,6 +37,11 @@ class PlaybackIntegrationTest {
                 withTimeout(15_000) {
                     while (engine.state().positionMs < 500) delay(250)
                 }
+                val started = engine.state().positionMs
+                client.saveQueue(album.song, 0, started, indexed = true)
+                withTimeout(5000) {
+                    while (engine.state().positionMs < started + 3500) delay(100)
+                }
                 engine.pause(true)
                 assertTrue(engine.state().paused)
                 engine.seek(2000)

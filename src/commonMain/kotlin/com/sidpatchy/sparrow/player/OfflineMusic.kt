@@ -318,6 +318,7 @@ internal class OfflineMusic(private val scope: CoroutineScope, private val suppo
         encoded: Boolean,
         allowed: Boolean,
         offline: Boolean,
+        deferTransfers: Boolean,
         isCurrentWindow: () -> Boolean,
     ) {
         val identity = owner ?: return
@@ -373,6 +374,10 @@ internal class OfflineMusic(private val scope: CoroutineScope, private val suppo
             }
             if (prefs.pauseTransfers) {
                 status = "Transfers paused"
+                return
+            }
+            if (deferTransfers) {
+                status = "Waiting for smooth playback"
                 return
             }
             val pinnedIds = pinned.mapTo(mutableSetOf()) { it.first.id }
