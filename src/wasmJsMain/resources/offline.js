@@ -101,6 +101,10 @@ globalThis.sparrowOffline = (() => {
     }
   };
 })();
-if ("serviceWorker" in navigator)
-  navigator.serviceWorker.register("./offline-worker.js", {updateViaCache: "none"})
-    .then(registration => registration.update()).catch(() => {});
+// Register only after the first screen/session is ready, so initial shell
+// prefetching does not compete with rendering and authentication.
+globalThis.sparrowRegisterOffline = () => {
+  if ("serviceWorker" in navigator)
+    navigator.serviceWorker.register("./offline-worker.js", {updateViaCache: "none"})
+      .then(registration => registration.update()).catch(() => {});
+};

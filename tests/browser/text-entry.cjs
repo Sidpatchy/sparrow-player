@@ -152,7 +152,16 @@ async function postLogin(engine = webkit) {
     });
     page = await context.newPage();
     page.on('pageerror', error => errors.push(error.message));
-    await page.goto(f.origin + '/player/');
+    let releasePlayer;
+    const loadingGate = new Promise(resolve => { releasePlayer = resolve; });
+    const playerScript = /\/player\/sparrow-player\.js(?:\?|$)/;
+    await page.route(playerScript, async route => {
+      await loadingGate;
+      await route.continue();
+    });
+    await page.goto(f.origin + '/player/', {waitUntil: 'commit'});
+    await page.locator('#sparrow-loading').waitFor({timeout: 10000});
+    releasePlayer();
     const field = id => page.locator(`[data-sparrow-field="${id}"]`);
     const touch = async locator => {
       await locator.waitFor({timeout: 30000});
@@ -160,6 +169,8 @@ async function postLogin(engine = webkit) {
       await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
     };
     await page.getByRole('button', {name: 'Create administrator'}).waitFor({timeout: 60000});
+    await page.unroute(playerScript);
+    assert.equal(await page.locator('#sparrow-loading').count(), 0);
     await field('setup-code').fill(f.code);
     await field('login-username').fill(username);
     await field('login-password').fill(password);

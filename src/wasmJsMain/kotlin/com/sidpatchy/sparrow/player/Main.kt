@@ -19,6 +19,10 @@ private external fun browserSecureContext(): Boolean
 
 @JsFun("() => sparrowTextEntry.resizeViewport()") private external fun resizeViewport()
 
+@JsFun("() => globalThis.sparrowStartupReady()") private external fun startupReady()
+
+@JsFun("() => globalThis.sparrowRegisterOffline()") private external fun registerOffline()
+
 @Composable
 internal actual fun BrowserPlaybackShortcut(controller: PlayerController) {
     DisposableEffect(controller) {
@@ -73,6 +77,10 @@ fun main() {
                 .apply { attachPersistence(PlayerSessionStore(BrowserPlayerStorage)) }
         }
         LaunchedEffect(controller) { controller.restoreLastSession() }
+        LaunchedEffect(Unit) { startupReady() }
+        LaunchedEffect(controller.restoring) {
+            if (!controller.restoring) registerOffline()
+        }
         SystemMediaSession(controller)
         DisposableEffect(controller) {
             val persist: (Event) -> Unit = { controller.persistNow() }

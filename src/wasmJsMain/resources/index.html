@@ -8,5 +8,11 @@
 <style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#111}canvas{display:block}</style>
 <link rel="stylesheet" href="text-entry.css?build=BUILD_ID">
 </head>
-<body><script src="startup.js?build=BUILD_ID"></script><script src="offline.js?build=BUILD_ID"></script><script src="text-entry.js?build=BUILD_ID"></script><script type="module" src="sparrow-player.js?build=BUILD_ID"></script></body>
+<body>
+<section id="sparrow-loading" role="status" style="position:fixed;inset:0;display:grid;place-content:center;text-align:center;padding:24px;background:#111;color:#eee;font:16px system-ui;z-index:2147483646">
+<h2 style="margin:0 0 12px">Sparrow</h2>
+<p>Loading the player…</p>
+</section>
+<script src="startup.js?build=BUILD_ID"></script><script src="offline.js?build=BUILD_ID"></script><script src="text-entry.js?build=BUILD_ID"></script><script type="module" src="sparrow-player.js?build=BUILD_ID"></script>
+</body>
 </html>
