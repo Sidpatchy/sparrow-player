@@ -10,6 +10,7 @@ internal enum class TextEntryKind {
     Email,
     Username,
     NewPassword,
+    Token,
     Number,
     Search,
 }

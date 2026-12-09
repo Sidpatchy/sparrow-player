@@ -29,6 +29,7 @@ internal data class ScreenBookmark(
     val groupId: String? = null,
     val albumCount: Int = 0,
     val returnToPlayer: Boolean = false,
+    val trackCount: Int = 0,
 )
 
 @Serializable internal data class SavedScroll(val index: Int = 0, val offset: Int = 0)

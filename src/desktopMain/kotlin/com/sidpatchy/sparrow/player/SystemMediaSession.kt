@@ -247,7 +247,9 @@ internal actual fun SystemMediaSession(controller: PlayerController) {
     LaunchedEffect(controller, service, track?.id, track?.coverArt) {
         snapshotFlow {
             MediaState(
-                controller.current,
+                controller.current?.let { current ->
+                    current.copy(artist = current.displayArtist(controller.music.preferences.romanizedArtists))
+                },
                 controller.playing,
                 controller.position,
                 controller.index < controller.queue.lastIndex || controller.repeatMode == 1,

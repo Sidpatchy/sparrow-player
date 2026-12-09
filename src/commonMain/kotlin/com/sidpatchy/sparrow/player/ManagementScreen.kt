@@ -11,6 +11,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sidpatchy.sparrow.opensubsonic.User
 import com.sidpatchy.sparrow.sparrow_player.generated.resources.*
+import kotlin.time.Clock
+import kotlinx.coroutines.delay
 
 @Composable
 internal fun Management(controller: PlayerController) {
@@ -20,11 +22,22 @@ internal fun Management(controller: PlayerController) {
         }
     var editRoots by remember { mutableStateOf(false) }
     var showIssues by remember { mutableStateOf(false) }
+    var now by remember { mutableStateOf(Clock.System.now().toEpochMilliseconds()) }
+    LaunchedEffect(controller.scanStatus?.scanning) {
+        while (controller.scanStatus?.scanning == true) {
+            now = Clock.System.now().toEpochMilliseconds()
+            delay(1000)
+        }
+    }
+    var providerSettings by remember { mutableStateOf(false) }
+    var podcastStorage by remember { mutableStateOf(false) }
+    var oidcSettings by remember { mutableStateOf(false) }
     var newUser by remember { mutableStateOf(false) }
     var deactivate by remember { mutableStateOf<User?>(null) }
-    DisposableEffect(editRoots, newUser, deactivate, controller.editingPreferences != null) {
+    var permissions by remember { mutableStateOf<User?>(null) }
+    DisposableEffect(editRoots, newUser, deactivate, permissions, providerSettings, podcastStorage, oidcSettings, controller.editingPreferences != null) {
         controller.dialogOpen =
-            editRoots || newUser || deactivate != null || controller.editingPreferences != null
+            editRoots || newUser || deactivate != null || permissions != null || providerSettings || podcastStorage || oidcSettings || controller.editingPreferences != null
         onDispose { controller.dialogOpen = false }
     }
     SettingsPage(controller) {
@@ -85,9 +98,11 @@ internal fun Management(controller: PlayerController) {
                             "${status.unchanged} unchanged · ${status.failed} failed",
                         fontSize = 13.sp,
                     )
-                    val elapsed = ((if (status.scanning) status.updatedAt else status.finishedAt) -
+                    val elapsed = ((if (status.scanning) now else status.finishedAt) -
                         status.startedAt).coerceAtLeast(0L)
                     Text("Elapsed: ${duration(elapsed)}", color = Muted, fontSize = 13.sp)
+                    if (status.scanning)
+                        Text("Last progress: ${duration((now - status.updatedAt).coerceAtLeast(0L))} ago", color = Muted, fontSize = 13.sp)
                     if (status.phase == "Generating waveforms")
                         Text("${status.phaseCompleted} / ${status.phaseTotal} waveforms processed", color = Muted, fontSize = 13.sp)
                     status.currentPath?.takeIf { it.isNotBlank() }?.let {
@@ -163,12 +178,26 @@ internal fun Management(controller: PlayerController) {
                     PreferenceToggle("Fetch metadata online during scans", settings.onlineMetadata) {
                         controller.saveScanSettings(settings.copy(onlineMetadata = it))
                     }
+                    Choice("Parallel album scans", settings.workers.toString(), listOf("1", "2", "3", "4")) {
+                        controller.saveScanSettings(settings.copy(workers = it + 1))
+                    }
                     Text("Disabling online metadata keeps scans local. You can still start an explicit online refresh.", color = Muted, fontSize = 12.sp)
                 }
             }
         }
         if ("sparrowMetadata" in controller.capabilities)
             controller.client?.let { MetadataServerSettings(it, controller) }
+        if ("sparrowProviderSettings" in controller.capabilities)
+            SettingsGroup("SERVICES") {
+                SettingsRow("Provider settings", "MusicBrainz, AcoustID, artwork and share URLs",
+                    Res.drawable.ic_settings, { providerSettings = true })
+                if ("sparrowPodcastStorage" in controller.capabilities)
+                    SettingsRow("Podcast storage", "Change where downloaded podcast audio is stored",
+                        Res.drawable.ic_download, { podcastStorage = true })
+                if ("sparrowOidcSettings" in controller.capabilities)
+                    SettingsRow("OpenID Connect", "Configure Authentik or another OpenID Connect provider",
+                        Res.drawable.ic_person, { oidcSettings = true })
+            }
         if ("sparrowPlexImport" in controller.capabilities)
             SettingsGroup("MIGRATION") {
                 SettingsRow(
@@ -223,8 +252,12 @@ internal fun Management(controller: PlayerController) {
                         IconButton({ menuOpen = true }, enabled = !controller.busy) {
                             Symbol(Res.drawable.ic_more_horiz, "Manage ${user.username}")
                         }
-                        if (menuOpen)
-                            ContextSheet("Manage ${user.username}", { menuOpen = false }) {
+                             if (menuOpen)
+                                 ContextSheet("Manage ${user.username}", { menuOpen = false }) {
+                                 MenuAction("Permissions & quality", Res.drawable.ic_settings, next = true) {
+                                     menuOpen = false
+                                     permissions = user
+                                 }
                                 if ("sparrowPlayerSettings" in controller.capabilities)
                                     MenuAction(
                                         "Player preferences",
@@ -272,6 +305,18 @@ internal fun Management(controller: PlayerController) {
     }
     controller.editingPreferences?.let { values ->
         AdminPreferenceDialog(controller, values)
+    }
+    if (providerSettings)
+        controller.client?.let { ProviderSettingsDialog(it) { providerSettings = false } }
+    if (podcastStorage)
+        controller.client?.let { PodcastStorageDialog(it) { podcastStorage = false } }
+    if (oidcSettings)
+        controller.client?.let { OidcSettingsDialog(it) { oidcSettings = false } }
+    permissions?.let { user ->
+        UserPermissionsDialog(user, { permissions = null }) { roles, bitrate ->
+            controller.saveUserPermissions(user, roles, bitrate)
+            permissions = null
+        }
     }
     if (editRoots) {
         val settings = controller.librarySettings

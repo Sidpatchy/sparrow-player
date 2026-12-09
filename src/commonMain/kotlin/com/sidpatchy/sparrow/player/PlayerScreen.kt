@@ -1360,7 +1360,7 @@ private fun TrackList(c: PlayerController, client: OpenSubsonicClient, tracks: L
         Toolbar(c, { c.play(tracks) }, { c.play(tracks.shuffled()) }, { c.append(tracks) })
         LazyColumn(state = rememberSessionList(c, c.scrollKey("main"))) {
             items(tracks.size) { i -> TrackRow(c, client, tracks[i]) { c.play(tracks, i) } }
-            if (!c.offline && c.page == "Tracks" && tracks.isNotEmpty() && tracks.size % 100 == 0) {
+            if (!c.offline && c.page == "Tracks" && c.moreTracks) {
                 item {
                     TextButton(c::loadMoreTracks, enabled = !c.busy, modifier = Modifier.fillMaxWidth()) {
                         Text("Load more tracks")

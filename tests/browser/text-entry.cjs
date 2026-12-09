@@ -21,6 +21,24 @@ const expected = new Set([
   'artist-merge-search', 'metadata-name', 'metadata-romanizedName', 'metadata-title', 'metadata-originalYear',
   'metadata-releaseTypes', 'metadata-label', 'metadata-year', 'metadata-artist',
   'metadata-genre', 'metadata-disc', 'metadata-position',
+  'provider-musicbrainz-url', 'provider-acoustid-url', 'provider-user-agent',
+  'provider-acoustid-key', 'provider-fanart-key', 'provider-public-url',
+  'podcast-directory',
+  'oidc-issuer', 'oidc-client-id', 'oidc-client-secret', 'oidc-redirect-uri',
+  'oidc-allowed-group', 'oidc-admin-group', 'oidc-credential-days',
+]);
+const appManagedSettings = new Set([
+  'SPARROW_ACOUSTID_KEY', 'SPARROW_ACOUSTID_URL', 'SPARROW_FANART_KEY', 'SPARROW_JUKEBOX',
+  'SPARROW_MUSICBRAINZ_URL', 'SPARROW_MUSIC_ROOTS', 'SPARROW_OFFLINE',
+  'SPARROW_OIDC_ADMIN_GROUP', 'SPARROW_OIDC_ALLOWED_GROUP', 'SPARROW_OIDC_CLIENT_ID',
+  'SPARROW_OIDC_CLIENT_SECRET', 'SPARROW_OIDC_CREDENTIAL_TTL_DAYS', 'SPARROW_OIDC_ISSUER',
+  'SPARROW_OIDC_REDIRECT_URI', 'SPARROW_PODCAST_DIR', 'SPARROW_PUBLIC_URL',
+  'SPARROW_SCAN_ON_START', 'SPARROW_USER_AGENT', 'SPARROW_USERS',
+]);
+// Remaining startup/deployment wiring requires a separate migration/apply workflow.
+const deploymentSettings = new Set([
+  'SPARROW_AUTH_KEY', 'SPARROW_DB', 'SPARROW_HOST', 'SPARROW_PLAYER_DIR',
+  'SPARROW_PORT', 'SPARROW_POSTGRES_URL', 'PGUSER', 'PGPASSWORD',
 ]);
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -175,6 +193,7 @@ async function postLogin() {
     await page.reload();
     await page.getByRole('button', {name: 'Library', exact: true}).waitFor({timeout: 60000});
     assert.equal(await page.locator('form#sparrow-sign-in').count(), 0);
+    await page.waitForFunction(() => navigator.serviceWorker?.controller != null, {}, {timeout: 30000});
     assert.deepEqual(errors, []);
     console.log('PASS mobile WebKit, large catalog, cookie sign-in, Home, Library, reload, service workers allowed');
   } catch (error) {
@@ -230,13 +249,19 @@ async function run(engine, mobile) {
             return visible === node || node.contains(visible) || !node.matches('input,textarea');
           }).catch(() => false)) return box;
       // Use the scrollable Compose surface outside the native textbox.
-      const x = viewport.width / 2 + Math.min(260, viewport.width / 2 - 6);
-      const up = !box || box.y >= 0;
+      const dialog = await page.getByRole('dialog').first().boundingBox({timeout: 100}).catch(() => null);
+      const x = dialog ? dialog.x + 28 :
+        viewport.width / 2 + Math.min(260, viewport.width / 2 - 6);
+      const up = dialog
+        ? (box && box.height > 0 ? box.y + box.height / 2 > viewport.height / 2 : i < 8 || i >= 24)
+        : !box || box.y >= 0;
+      const top = dialog ? Math.max(dialog.y + 65, 10) : viewport.height * .28;
+      const bottom = dialog ? Math.min(dialog.y + dialog.height - 65, viewport.height - 10) : viewport.height * .76;
       if (mobile && engine.name() === 'webkit') {
         // Playwright's WebKit mobile context has taps but no wheel or swipe API.
         // Feed the Compose surface the same pointer gesture as a touch scroll.
-        await page.evaluate(async ([x, height, up]) => {
-          const start = height * (up ? .76 : .28), end = height * (up ? .28 : .76);
+        await page.evaluate(async ([x, top, bottom, up]) => {
+          const start = up ? bottom : top, end = up ? top : bottom;
           let target = document.elementFromPoint(x, start);
           while (target?.shadowRoot) {
             const next = target.shadowRoot.elementFromPoint(x, start);
@@ -253,9 +278,13 @@ async function run(engine, mobile) {
             await new Promise(resolve => setTimeout(resolve, 16));
           }
           send('pointerup', end, 0);
-        }, [x, viewport.height, up]);
+        }, [x, top, bottom, up]);
       } else {
-        await page.mouse.move(x, viewport.height * .63);
+        const y = dialog ? (top + bottom) / 2 : await page.evaluate(([x, height]) =>
+          [.63, .45, .35, .8, .2].map(fraction => height * fraction).find(y =>
+            !document.elementFromPoint(x, y)?.closest('.sparrow-entry, .sparrow-login')) ?? height * .63,
+          [x, viewport.height]);
+        await page.mouse.move(x, y);
         await page.mouse.wheel(0, up ? 430 : -430);
       }
       await page.waitForTimeout(150);
@@ -263,7 +292,7 @@ async function run(engine, mobile) {
     throw Error(`Cannot reveal ${locator}`);
   }
   async function click(locator) {
-    if (mobile && !String(locator).includes('data-sparrow-field')) {
+    if (!String(locator).includes('data-sparrow-field')) {
       // Dismiss the simulated soft keyboard before tapping a canvas action.
       await page.evaluate(() => {
         const active = document.activeElement;
@@ -331,10 +360,11 @@ async function run(engine, mobile) {
     assert.equal(result.status, 'ok', JSON.stringify(result));
     return result;
   }
-  async function visit(tab, screen) {
+  async function visit(tab, screen, offset = 0) {
     await page.goto(f.origin + '/player/offline.js');
-    await page.evaluate(([key, tab, screen]) => sessionStorage.setItem(key + 'navigation',
-      JSON.stringify({tab, screen, history: [{page: tab}]})), [prefix, tab, screen]);
+    await page.evaluate(([key, tab, screen, offset]) => sessionStorage.setItem(key + 'navigation',
+      JSON.stringify({tab, screen, history: [{page: tab}],
+        scrolls: {[`${tab}:${screen.page}::main`]: {index: 0, offset}}})), [prefix, tab, screen, offset]);
     await page.goto(f.origin + '/player/');
     await btn('Library').waitFor({timeout: 30000});
   }
@@ -398,13 +428,46 @@ async function run(engine, mobile) {
     assert.equal(await input('music-roots').evaluate(node => node.tagName), 'TEXTAREA');
     assert.equal(await input('music-roots').getAttribute('autocapitalize'), 'none');
     await click(btn('Cancel'));
-    await visit('Settings', {page: 'Server'});
+    await visit('Settings', {page: 'Server'}, 10000);
     await fields({'local-endpoint': 'http://127.0.0.1:4040', 'remote-endpoint': 'https://music.example.test'});
+    await visit('Settings', {page: 'Server'}, 10000);
     await click(btn('Add user'));
     await edit('new-user-username', 'new-field-user');
     await edit('new-user-email', 'listener@example.test');
     await edit('new-user-password', 'new-listener-password');
     assert.equal(await input('new-user-password').getAttribute('autocomplete'), 'new-password');
+    await click(btn('Cancel'));
+    await visit('Settings', {page: 'Server'}, mobile ? 1000 : 800);
+    await click(btn(/Provider settings/));
+    await fields({
+      'provider-musicbrainz-url': 'https://metadata.example.test/ws/2',
+      'provider-acoustid-url': 'https://fingerprint.example.test/lookup',
+      'provider-user-agent': 'Sparrow test',
+      'provider-acoustid-key': 'fixture-acoustid-key',
+      'provider-fanart-key': 'fixture-fanart-key',
+      'provider-public-url': 'https://music.example.test',
+    });
+    assert.equal(await input('provider-acoustid-key').getAttribute('autocomplete'), 'off');
+    assert.equal(await input('provider-fanart-key').getAttribute('type'), 'password');
+    await click(btn('Cancel'));
+
+    await visit('Settings', {page: 'Server'}, mobile ? 1000 : 800);
+    await click(btn(/Podcast storage/));
+    await edit('podcast-directory', `${f.root}/podcasts`);
+    await click(btn('Cancel'));
+
+    await visit('Settings', {page: 'Server'}, mobile ? 1000 : 800);
+    await click(btn(/OpenID Connect/));
+    await fields({
+      'oidc-issuer': 'https://auth.example.test/application/o/sparrow/',
+      'oidc-client-id': 'fixture-client',
+      'oidc-client-secret': 'fixture-client-secret',
+      'oidc-redirect-uri': 'https://music.example.test/auth/oidc/callback',
+      'oidc-allowed-group': 'listeners',
+      'oidc-admin-group': 'admins',
+      'oidc-credential-days': '60',
+    });
+    assert.equal(await input('oidc-client-secret').getAttribute('autocomplete'), 'off');
     await click(btn('Cancel'));
 
     await visit('Settings', {page: 'Import from Plex'});
@@ -449,12 +512,20 @@ async function run(engine, mobile) {
     await click(btn('New Playlist…'));
     await edit('playlist-name', 'Field test playlist');
     await click(btn('Save'));
-    assert((await rest('getPlaylists')).playlists.playlist.some(p => p.name === 'Field test playlist'));
+    async function waitForPlaylist(name) {
+      const deadline = Date.now() + 5000;
+      while (Date.now() < deadline) {
+        if ((await rest('getPlaylists')).playlists.playlist.some(p => p.name === name)) return;
+        await pause(100);
+      }
+      assert.fail(`Playlist ${name} was not saved`);
+    }
+    await waitForPlaylist('Field test playlist');
     await click(btn('More'));
     await click(btn('Save Play Queue as Playlist…'));
     await edit('playlist-name', 'Field test queue');
     await click(btn('Save'));
-    assert((await rest('getPlaylists')).playlists.playlist.some(p => p.name === 'Field test queue'));
+    await waitForPlaylist('Field test queue');
 
     assert.deepEqual([...covered].sort(), [...expected].sort());
     assert.deepEqual(errors, []);
@@ -489,6 +560,14 @@ function assertInventory() {
   for (const match of login.matchAll(/entry\("([^"]+)",/g)) actual.add(match[1]);
   actual.add('login-api-key');
   assert.deepEqual([...actual].sort(), [...expected].sort(), 'Text field test inventory must match production fields');
+  const serverSources = path.join(player, '../sparrow-server/src/main/java/com/sidpatchy/sparrow/server');
+  const serverSettings = new Set();
+  for (const name of fs.readdirSync(serverSources).filter(name => name.endsWith('.java'))) {
+    const code = fs.readFileSync(path.join(serverSources, name), 'utf8');
+    for (const match of code.matchAll(/"(SPARROW_[A-Z0-9_]+|PGUSER|PGPASSWORD)"/g)) serverSettings.add(match[1]);
+  }
+  assert.deepEqual([...serverSettings].sort(), [...appManagedSettings, ...deploymentSettings].sort(),
+    'Every server setting must be inventoried alongside its app controls or deployment workflow');
 }
 
 (async () => {

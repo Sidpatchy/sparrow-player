@@ -70,6 +70,7 @@ class PlayerController(
         val tracks: List<Track>,
         val more: Boolean,
         val returnToPlayer: Boolean = false,
+        val moreTracks: Boolean = false,
     ) {
         fun bookmark() =
             ScreenBookmark(
@@ -80,6 +81,7 @@ class PlayerController(
                 group?.id,
                 if (page == "Albums") albums.size else 0,
                 returnToPlayer,
+                if (page == "Tracks") tracks.size else 0,
             )
     }
 
@@ -101,6 +103,7 @@ class PlayerController(
             groups,
             tracks,
             moreAlbums,
+            moreTracks = moreTracks,
         )
 
     private fun pushScreen() {
@@ -122,6 +125,7 @@ class PlayerController(
         groups = screen.groups
         tracks = screen.tracks
         moreAlbums = screen.more
+        moreTracks = screen.moreTracks
         if (screen.returnToPlayer && current != null) expanded = true
     }
 
@@ -129,6 +133,9 @@ class PlayerController(
         private set
 
     var moreAlbums by mutableStateOf(false)
+        private set
+
+    var moreTracks by mutableStateOf(false)
         private set
 
     var artists by mutableStateOf(listOf<Artist>())
@@ -1142,6 +1149,7 @@ class PlayerController(
                 showPage(bookmark.page)
                 if (bookmark.page == "Albums") {
                     while (moreAlbums && albums.size < bookmark.albumCount) loadNextAlbums()
+                    while (moreTracks && tracks.size < bookmark.trackCount) loadNextTracks()
                 }
             }
         }
@@ -1255,6 +1263,7 @@ class PlayerController(
         selectedPlaylist = null
         groups = emptyList()
         moreAlbums = !offline && target == "Albums" && albums.size == 100
+        moreTracks = !offline && target == "Tracks" && tracks.size == 100
     }
 
     fun loadMoreAlbums() = task {
@@ -2042,9 +2051,13 @@ class PlayerController(
     }
 
     fun loadMoreTracks() = task {
-        if (!offline && page == "Tracks") {
-            tracks = tracks + requireNotNull(client).tracks(offset = tracks.size)
-        }
+        if (!offline && page == "Tracks" && moreTracks) loadNextTracks()
+    }
+
+    private suspend fun loadNextTracks() {
+        val next = requireNotNull(client).tracks(offset = tracks.size)
+        tracks = tracks + next
+        moreTracks = next.size == 100
     }
 
     fun refreshServer() = task { refreshManagement() }
@@ -2065,6 +2078,12 @@ class PlayerController(
         refreshManagement()
         if (user.username == profile?.username)
             profile = users.first { it.username == user.username }
+    }
+
+    internal fun saveUserPermissions(user: User, roles: Map<String, Boolean>, maxBitRate: Int) = task {
+        requireNotNull(client).updateUserPermissions(user.username, roles, maxBitRate)
+        refreshManagement()
+        if (user.username == profile?.username) profile = users.first { it.username == user.username }
     }
 
     fun deactivate(user: User) = task {

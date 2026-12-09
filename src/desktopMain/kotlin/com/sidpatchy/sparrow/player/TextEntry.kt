@@ -59,7 +59,7 @@ internal actual fun SparrowTextField(
                     TextEntryKind.Url -> KeyboardType.Uri
                     TextEntryKind.Email -> KeyboardType.Email
                     TextEntryKind.Number -> KeyboardType.Number
-                    TextEntryKind.NewPassword -> KeyboardType.Password
+                    TextEntryKind.NewPassword, TextEntryKind.Token -> KeyboardType.Password
                     else -> KeyboardType.Text
                 },
             imeAction = if (kind == TextEntryKind.Search) ImeAction.Search else ImeAction.Default,
@@ -95,7 +95,7 @@ internal actual fun SparrowTextField(
             minLines = minLines,
             maxLines = maxLines,
             visualTransformation =
-                if (kind == TextEntryKind.NewPassword) PasswordVisualTransformation()
+                if (kind == TextEntryKind.NewPassword || kind == TextEntryKind.Token) PasswordVisualTransformation()
                 else VisualTransformation.None,
             keyboardOptions = options,
         )
