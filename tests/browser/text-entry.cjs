@@ -7,6 +7,7 @@ const net = require('node:net');
 const http = require('node:http');
 const { spawn, execFileSync } = require('node:child_process');
 const { chromium, firefox, webkit } = require('playwright');
+const { expect } = require('playwright/test');
 
 const player = path.resolve(__dirname, '../..');
 const server = process.env.SPARROW_TEST_SERVER ||
@@ -248,7 +249,7 @@ async function postLogin(engine = webkit) {
   }
 }
 
-async function run(engine, mobile) {
+async function run(engine, mobile, layoutsOnly = false) {
   const f = await fixture();
   let browser, context, page;
   try {
@@ -427,6 +428,55 @@ async function run(engine, mobile) {
     await click(btn('Create administrator'));
     await btn('Scan library').waitFor({timeout: 30000});
     assert.equal((await rest('getUser', {username})).user.adminRole, true);
+
+    if (layoutsOnly) {
+      await page.setViewportSize({width: 1400, height: 850});
+      const album = (await rest('search3', {query: 'Field Album'})).searchResult3.album[0];
+      await visit('Library', {page: 'Album', albumId: album.id});
+      await click(btn('Play album'));
+      const expand = btn('Field Artist Field Track');
+      const collapse = btn('Collapse now playing');
+      const upNext = btn('UP NEXT');
+      await click(expand);
+      await collapse.waitFor();
+      assert.equal(await upNext.count(), 0, 'Large artwork should open without a queue');
+      await click(btn('Queue'));
+      await upNext.waitFor();
+      await click(btn('BACK TO'));
+      await click(upNext);
+      await btn('RELATED').waitFor();
+      await click(collapse);
+      await click(expand);
+      assert.equal(await upNext.count(), 0, 'Opening the queue must not change the default');
+      await click(collapse);
+
+      await click(btn('Settings'));
+      await click(btn(/^Appearance /));
+      let compactPlayX;
+      for (const layout of ['Compact player + queue', 'Large artwork + queue']) {
+        await click(btn(/Player layout on this device/));
+        await click(btn(layout));
+        await btn(`Player layout on this device ${layout}`).waitFor();
+        await click(expand);
+        const queue = await reveal(upNext);
+        const play = await reveal(btn('Previous track'));
+        assert(play.x < queue.x, 'Playback controls should be to the left of the queue');
+        if (layout === 'Compact player + queue') compactPlayX = play.x;
+        else assert(play.x > compactPlayX + 120, 'Large artwork should occupy its own column');
+        await page.setViewportSize({width: 390, height: 844});
+        await expect(upNext).toBeInViewport({ratio: 1});
+        if (layout === 'Compact player + queue') await click(btn('Show large artwork'));
+        await page.setViewportSize({width: 1400, height: 850});
+        await expect.poll(async () => (await collapse.boundingBox())?.x ?? 0).toBeGreaterThan(390);
+        await click(collapse);
+        await btn(`Player layout on this device ${layout}`).waitFor();
+      }
+      await page.reload();
+      await btn('Player layout on this device Large artwork + queue').waitFor();
+      assert.deepEqual(errors, []);
+      console.log('PASS Now Playing: default artwork, on-demand queue, both saved layouts, portrait resize');
+      return;
+    }
 
     // Sign out, check API-key mode, then simulate a password manager that fills DOM values
     // without dispatching input events. Native form submit must read those values.
@@ -669,6 +719,7 @@ function assertInventory() {
   assertInventory();
   const mode = process.argv[2] || 'all';
   if (mode === 'all' || mode === 'desktop') await run(chromium, false);
+  if (mode === 'layouts') await run(chromium, false, true);
   if (mode === 'all' || mode === 'mobile') await run(chromium, true);
   if (mode === 'firefox') await run(firefox, false);
   if (mode === 'webkit') await run(webkit, true);

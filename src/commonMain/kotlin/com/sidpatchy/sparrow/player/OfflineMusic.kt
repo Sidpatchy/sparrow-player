@@ -17,6 +17,13 @@ internal data class DownloadQuality(val format: String = "opus", val kbps: Int =
 }
 
 @Serializable
+internal enum class NowPlayingLayout(val label: String) {
+    Artwork("Large artwork"),
+    CompactQueue("Compact player + queue"),
+    ArtworkAndQueue("Large artwork + queue"),
+}
+
+@Serializable
 internal data class DevicePreferences(
     val tabLabels: Boolean = false,
     val coverMotion: Boolean = true,
@@ -34,6 +41,7 @@ internal data class DevicePreferences(
     val largeArtistCovers: Boolean = false,
     val groupArtistReleases: Boolean = true,
     val romanizedArtists: Boolean = false,
+    val nowPlayingLayout: NowPlayingLayout = NowPlayingLayout.Artwork,
 )
 
 @Serializable

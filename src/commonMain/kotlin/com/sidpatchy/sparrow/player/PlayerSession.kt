@@ -43,7 +43,6 @@ internal data class SavedNavigation(
     val descending: Boolean = false,
     val expanded: Boolean = false,
     val queueTab: Int = 1,
-    val sideQueueVisible: Boolean = true,
     val remaining: Boolean = true,
     val scrolls: Map<String, SavedScroll> = emptyMap(),
 )

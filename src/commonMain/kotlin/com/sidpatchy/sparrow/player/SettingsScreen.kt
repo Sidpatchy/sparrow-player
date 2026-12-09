@@ -345,6 +345,12 @@ private fun AppearanceSettings(c: PlayerController) {
             }
         }
     }
+    AppearanceSection("Now Playing") {
+        val layouts = NowPlayingLayout.entries
+        Choice("Player layout on this device", prefs.nowPlayingLayout.label, layouts.map { it.label }) {
+            c.music.configure(c.music.preferences.copy(nowPlayingLayout = layouts[it]))
+        }
+    }
     AppearanceSection("Navigation") {
         AppearanceToggle(
             "Show bottom tab labels",

@@ -151,6 +151,11 @@ connecting to an alternate URL. Browser sessions stay on their original origin.
 cover motion, artist release layout and grouping, and, on Linux, the system
 title bar. Artist pages default to a compact, newest-original-release-first
 discography, with optional large covers and release type sections.
+**Settings → Appearance → Now Playing** selects the expanded player layout on
+this device: **Large artwork** (default), **Compact player + queue**, or
+**Large artwork + queue**. The Queue button opens the list on demand. The
+combined layout places the queue beside the artwork and controls on wide
+screens and below them on smaller screens.
 **Settings → Account** enables preference sync by default. Appearance and streaming
 preferences follow the listener account; download formats, cache budgets, endpoint
 overrides and window settings remain device-specific. Administrators can set

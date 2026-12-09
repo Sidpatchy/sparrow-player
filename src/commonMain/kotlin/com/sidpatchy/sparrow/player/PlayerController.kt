@@ -173,7 +173,6 @@ class PlayerController(
     internal var searchQuery by mutableStateOf("")
     internal var expanded by mutableStateOf(false)
     internal var queueTab by mutableIntStateOf(1)
-    internal var sideQueueVisible by mutableStateOf(true)
     internal var remainingTime by mutableStateOf(true)
     private val scrolls = mutableStateMapOf<String, SavedScroll>()
 
@@ -314,7 +313,6 @@ class PlayerController(
             descending,
             expanded,
             queueTab,
-            sideQueueVisible,
             remainingTime,
             scrolls.toMap(),
         )
@@ -1156,7 +1154,6 @@ class PlayerController(
         descending = saved.descending
         expanded = saved.expanded && current != null
         queueTab = saved.queueTab.coerceIn(0, 2)
-        sideQueueVisible = saved.sideQueueVisible
         remainingTime = saved.remaining
         scrolls.clear()
         scrolls.putAll(saved.scrolls)
@@ -2401,7 +2398,6 @@ class PlayerController(
                     searchQuery = ""
                     expanded = false
                     queueTab = 1
-                    sideQueueVisible = true
                     remainingTime = true
                     scrolls.clear()
                     descending = false

@@ -1714,7 +1714,7 @@ private fun MiniPlayer(
                         t.coverArt,
                         coverMotion.size(if (ios) 45.dp else 57.dp)
                             .clickable(enabled = t.albumId != null, role = Role.Button) {
-                                c.openTrackAlbum(t)
+                                if (c.expanded) c.openPlayingAlbum(t) else c.openTrackAlbum(t)
                             }
                             .semantics { contentDescription = "Open ${t.album}" }
                             .then(if (ios) Modifier.padding(4.dp).clip(RoundedCornerShape(5.dp)) else Modifier),
@@ -1774,7 +1774,8 @@ private fun NowPlaying(
     coverMotion: Modifier,
     collapse: () -> Unit,
 ) {
-    var sideQueueVisible by c::sideQueueVisible
+    val preferred = c.music.preferences.nowPlayingLayout
+    var queueVisible by remember(preferred) { mutableStateOf(preferred != NowPlayingLayout.Artwork) }
     var menuOpen by remember { mutableStateOf(false) }
     val inlineWaveform = remember(track.sparrowWaveform) { decodeWaveform(track) }
     val fetched by
@@ -1805,84 +1806,74 @@ private fun NowPlaying(
         val height = maxHeight
         val landscape =
             width.value / height.value.coerceAtLeast(1f) > if (width <= 500.dp) 1.4f else 1f
-        val sideBySide = landscape && width > 500.dp && height > 680.dp
-        val scroll = rememberSessionScroll(c, "player:scroll")
+        val largeWithQueue = preferred == NowPlayingLayout.ArtworkAndQueue
+        // The horizontal player needs room for both its artwork and its transport controls.
+        val queueFitsBeside = landscape && when {
+            largeWithQueue -> width >= 1000.dp && height >= 360.dp
+            else -> width >= 700.dp && height >= 600.dp
+        }
+        val stackedQueue = queueVisible && largeWithQueue && !queueFitsBeside
+        val scroll = key(preferred, queueVisible, queueFitsBeside) { rememberScrollState() }
         val dismiss = if (LocalIosPlayer.current) swipeDownToCollapse(scroll, collapse) else Modifier
-        LaunchedEffect(sideBySide) {
-            if (sideBySide) scroll.scrollTo(0)
-        }
         val scope = rememberCoroutineScope()
-        val panelHeight = if (landscape) height else height.coerceAtLeast(440.dp)
-        val panelPixels = with(LocalDensity.current) { panelHeight.roundToPx() }
-        val showQueue: () -> Unit = {
-            if (sideBySide) sideQueueVisible = !sideQueueVisible
-            else
-                scope.launch {
-                    scroll.animateScrollTo(if (scroll.value >= panelPixels / 2) 0 else panelPixels)
-                }
+        val toggleQueue: () -> Unit = {
+            if (stackedQueue) {
+                scope.launch { scroll.animateScrollTo(if (scroll.canScrollForward) scroll.maxValue else 0) }
+            } else {
+                queueVisible = !queueVisible
+            }
         }
-        if (sideBySide) {
-            Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.Center) {
-                Box(Modifier.width(width / 2).fillMaxHeight().then(dismiss)) {
-                    PlayerPanel(
-                        c,
-                        client,
-                        track,
-                        waveform,
-                        coverMotion,
-                        false,
-                        true,
-                        collapse,
-                        showQueue,
-                    ) {
-                        menuOpen = true
-                    }
+        val panel: @Composable (Boolean, Boolean) -> Unit =
+            { horizontal, compactCover ->
+                PlayerPanel(c, client, track, waveform, coverMotion, horizontal, compactCover, collapse, toggleQueue) {
+                    menuOpen = true
                 }
-                AnimatedVisibility(
-                    sideQueueVisible,
-                    enter = expandHorizontally() + fadeIn(tween(150)),
-                    exit = shrinkHorizontally() + fadeOut(tween(150)),
-                ) {
+            }
+        when {
+            queueVisible && queueFitsBeside -> {
+                Row(Modifier.fillMaxSize()) {
+                    Box(Modifier.weight(1f).fillMaxHeight().then(dismiss)) {
+                        panel(largeWithQueue, !largeWithQueue)
+                    }
+                    val queueWidth =
+                        if (largeWithQueue) (width * .30f).coerceIn(290.dp, 440.dp) else width / 2
                     QueuePanel(
-                        c,
-                        client,
-                        track,
-                        Modifier.width(width / 2).fillMaxHeight().padding(start = 15.dp),
+                        c, client, track, Modifier.width(queueWidth).fillMaxHeight().padding(start = 12.dp)
                     )
                 }
             }
-        } else {
-            Column(Modifier.fillMaxSize().then(dismiss).verticalScroll(scroll)) {
-                Box(Modifier.fillMaxWidth().height(panelHeight)) {
-                    PlayerPanel(
-                        c,
-                        client,
-                        track,
-                        waveform,
-                        coverMotion,
-                        landscape,
-                        false,
-                        collapse,
-                        showQueue,
-                    ) {
-                        menuOpen = true
+            queueVisible && !largeWithQueue -> {
+                Column(Modifier.fillMaxSize()) {
+                    Row(Modifier.fillMaxWidth().then(dismiss), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.weight(1f)) { MiniPlayer(c, client, coverMotion, toggleQueue) }
+                        Control(Res.drawable.ic_album, "Show large artwork", onClick = toggleQueue)
+                        Control(Res.drawable.ic_keyboard_arrow_down, "Collapse now playing", onClick = collapse)
                     }
+                    QueuePanel(c, client, track, Modifier.fillMaxWidth().weight(1f))
                 }
-                QueuePanel(
-                    c,
-                    client,
-                    track,
-                    Modifier.fillMaxWidth().height(height),
-                    // Let the stationary player viewport handle drags over partially
-                    // visible rows. The queue takes over when its tabs reach the top.
-                    scrollTracks = !scroll.canScrollForward,
-                )
+            }
+            queueFitsBeside -> Box(Modifier.fillMaxSize().then(dismiss)) { panel(landscape, false) }
+            else -> {
+                // On phones keep swipe-up access to the queue. The artwork-only view
+                // starts with a full viewport; the combined view leaves the queue in sight.
+                val panelHeight = when {
+                    stackedQueue -> (height - 140.dp).coerceAtLeast(if (landscape) 180.dp else 420.dp)
+                    landscape -> height
+                    else -> height.coerceAtLeast(440.dp)
+                }
+                Column(Modifier.fillMaxSize().then(dismiss).verticalScroll(scroll)) {
+                    Box(Modifier.fillMaxWidth().height(panelHeight)) { panel(landscape, false) }
+                    QueuePanel(
+                        c, client, track, Modifier.fillMaxWidth().height(height),
+                        scrollTracks = !scroll.canScrollForward,
+                    )
+                }
             }
         }
         if (menuOpen)
             PlayingTrackMenu(c, client, track, { menuOpen = false }) {
-                if (sideBySide) sideQueueVisible = true
-                else scope.launch { scroll.animateScrollTo(panelPixels) }
+                if (stackedQueue) scope.launch { scroll.animateScrollTo(scroll.maxValue) }
+                else queueVisible = true
             }
     }
 }
@@ -1947,10 +1938,10 @@ private fun PlayerPanel(
             when {
                 sideBySide -> minOf(height / 2.5f, width - 30.dp)
                 landscape && height <= 100.dp -> height
-                landscape -> minOf(width - 250.dp, height - 60.dp).coerceAtLeast(40.dp)
+                landscape -> minOf(width - 250.dp, width * .60f, height - 60.dp).coerceAtLeast(40.dp)
                 iosPortrait -> minOf(width - 32.dp, height - 330.dp, 560.dp).coerceAtLeast(1.dp)
                 width < 300.dp -> width
-                else -> minOf(width - 70.dp, 300.dp, (height - 300.dp).coerceAtLeast(110.dp))
+                else -> minOf(width - 32.dp, (height - 330.dp).coerceAtLeast(110.dp))
             }
         val posterContent: @Composable () -> Unit = {
             Art(
