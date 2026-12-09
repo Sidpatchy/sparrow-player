@@ -18,6 +18,8 @@ import kotlin.math.exp
 import kotlin.math.hypot
 import kotlin.math.pow
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 internal val TextPrimary = Color.White
 internal val Muted = Color.White.copy(alpha = .60f)
@@ -194,16 +196,21 @@ internal fun rememberArtworkTheme(client: OpenSubsonicClient?, coverId: String?)
     themes[coverId]?.let {
         return it
     }
-    // Prefer an already decoded card image on the very first frame of navigation.
+    // Prefer the decoded card, but calculate the palette only for the selected
+    // artwork, after the destination has had a chance to draw.
     val card = LocalArtCache.current.fallback(coverId)
     val bitmap = card ?: artwork(client, coverId, 150)
-    return remember(themes, coverId, bitmap) {
-        if (bitmap == null) ArtworkTheme()
-        else
-            themes.getOrPut(coverId) {
+    return key(coverId) {
+        val theme by produceState(ArtworkTheme(), themes, bitmap) {
+            if (bitmap != null) {
+                withFrameNanos { }
+                val palette = withContext(Dispatchers.Default) { artworkTheme(bitmap) }
                 if (themes.size >= 100) themes.remove(themes.keys.first())
-                artworkTheme(bitmap)
+                themes[coverId] = palette
+                value = palette
             }
+        }
+        theme
     }
 }
 

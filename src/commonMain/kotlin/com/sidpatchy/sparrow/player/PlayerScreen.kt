@@ -49,6 +49,8 @@ import com.sidpatchy.sparrow.sparrow_player.generated.resources.*
 import kotlin.math.roundToLong
 import kotlin.time.Clock
 import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import org.jetbrains.compose.resources.DrawableResource
 import org.jetbrains.compose.resources.Font
 import org.jetbrains.compose.resources.decodeToImageBitmap
@@ -56,11 +58,17 @@ import org.jetbrains.compose.resources.painterResource
 
 internal class ArtworkCache {
     private val images = linkedMapOf<Pair<String, Int>, ImageBitmap>()
+    private val requests = Semaphore(4)
     private var pixels = 0L
 
     operator fun get(key: Pair<String, Int>) = images[key]
     fun fallback(id: String?) = images.entries.asSequence()
         .filter { it.key.first == id }.maxByOrNull { it.key.second }?.value
+
+    suspend fun load(key: Pair<String, Int>, fetch: suspend () -> ImageBitmap?): ImageBitmap? =
+        requests.withPermit {
+            images[key] ?: fetch()?.also { this[key] = it }
+        }
 
     operator fun set(key: Pair<String, Int>, bitmap: ImageBitmap) {
         val area = bitmap.width.toLong() * bitmap.height
@@ -98,11 +106,10 @@ internal fun artwork(client: OpenSubsonicClient, id: String?, size: Int): ImageB
             produceState(id?.let { cache[it to size] }) {
                 if (id != null && value == null)
                     try {
-                        val bytes = if (offline) music?.artwork(id) else client.coverArt(id, size)
-                        if (bytes == null) return@produceState
-                        val decoded = withContext(Dispatchers.Default) { bytes.decodeToImageBitmap() }
-                        cache[id to size] = decoded
-                        value = decoded
+                        value = cache.load(id to size) {
+                            val bytes = if (offline) music?.artwork(id) else client.coverArt(id, size)
+                            bytes?.let { withContext(Dispatchers.Default) { it.decodeToImageBitmap() } }
+                        }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {}
@@ -123,13 +130,6 @@ internal fun Art(
     val bitmap =
         artwork(client, id, size)
             ?: cache.fallback(id)
-    val themes = LocalThemes.current
-    LaunchedEffect(person, bitmap, id) {
-        if (person && id != null && bitmap != null && id !in themes) {
-            if (themes.size >= 100) themes.remove(themes.keys.first())
-            themes[id] = artworkTheme(bitmap)
-        }
-    }
     if (bitmap != null) Image(bitmap, null, modifier, contentScale = ContentScale.Crop)
     else
         Box(
@@ -1098,7 +1098,8 @@ private fun ArtistDetail(c: PlayerController, client: OpenSubsonicClient, artist
                     Column {
                         Text(artist.displayName, fontSize = 26.sp, fontWeight = FontWeight.Bold)
                         Text(
-                            "${albums.size} ${if (albums.size == 1) "release" else "releases"}",
+                            if (c.busy && albums.isEmpty()) "Loading releases…"
+                            else "${albums.size} ${if (albums.size == 1) "release" else "releases"}",
                             fontSize = 15.sp,
                             color = Muted,
                         )
