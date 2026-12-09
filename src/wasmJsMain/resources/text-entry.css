@@ -19,6 +19,9 @@
   --outline: #938f99;
 }
 .sparrow-entry, .sparrow-login, .sparrow-entry *, .sparrow-login * { box-sizing: border-box; }
+/* A soft-keyboard resize can briefly clip an interop field before Compose scrolls it
+   into view. Clipping still applies; keep its native focus during that transition. */
+.sparrow-entry-keep-focus { visibility: visible !important; }
 .sparrow-entry {
   width: 100%;
   height: 100%;

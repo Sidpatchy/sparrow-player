@@ -64,15 +64,17 @@ databases and synthetic music, never using an existing library.
 ```sh
 cd tests/browser
 npm ci
-npx playwright install chromium firefox
+npx playwright install chromium firefox webkit
 npm test
 npm test -- firefox
+npm test -- webkit
 ```
 
 The default run exercises every field on desktop Chromium and a touch-enabled
 phone-sized Chromium viewport, including paste, focused input, multiline
-editing, setup, simulated autofill, and a reduced keyboard viewport. Firefox
-exercises the desktop fields using native keyboard input. `SPARROW_TEST_SERVER`
+editing, setup, simulated autofill, and a reduced keyboard viewport for every
+field. Firefox exercises the desktop fields and WebKit exercises the
+phone-sized fields using native keyboard input. `SPARROW_TEST_SERVER`
 can override the server binary path. A field inventory check rejects new
 untested textbox identities. Actual iOS/Android keyboard and password-manager
 UI behavior still requires testing on devices.

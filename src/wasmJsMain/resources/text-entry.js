@@ -54,8 +54,14 @@ globalThis.sparrowTextEntry = (() => {
     });
     control.addEventListener("input", changed);
     control.addEventListener("change", changed);
-    control.addEventListener("focus", () => onFocus(true));
-    control.addEventListener("blur", () => onFocus(false));
+    control.addEventListener("focus", () => {
+      if (!root.closest("form")) root.parentElement?.classList.add("sparrow-entry-keep-focus");
+      onFocus(true);
+    });
+    control.addEventListener("blur", () => {
+      root.parentElement?.classList.remove("sparrow-entry-keep-focus");
+      onFocus(false);
+    });
     control.addEventListener("keydown", event => {
       if (event.key === "Enter" && !event.isComposing && !root.sparrowEntry.composing && onSubmit) {
         event.preventDefault();

@@ -100,14 +100,22 @@ c.close()
 
 async function run(engine, mobile) {
   const f = await fixture();
-  const browser = await engine.launch(engine.name() === 'firefox' ? {
-    firefoxUserPrefs: {'webgl.force-enabled': true, 'webgl.disabled': false, 'gfx.webrender.software': true},
-  } : {});
-  const context = await browser.newContext({
-    viewport: mobile ? {width: 390, height: 844} : {width: 1100, height: 950},
-    isMobile: mobile, hasTouch: mobile, serviceWorkers: 'block',
-  });
-  const page = await context.newPage();
+  let browser, context, page;
+  try {
+    browser = await engine.launch(engine.name() === 'firefox' ? {
+      firefoxUserPrefs: {'webgl.force-enabled': true, 'webgl.disabled': false,
+        'webgl.enable-webgl2': true, 'webgl.allow-software-rendering': true},
+    } : {});
+    context = await browser.newContext({
+      viewport: mobile ? {width: 390, height: 844} : {width: 1100, height: 950},
+      isMobile: mobile, hasTouch: mobile, serviceWorkers: 'block',
+    });
+    page = await context.newPage();
+  } catch (error) {
+    await browser?.close();
+    await f.close();
+    throw error;
+  }
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   const covered = new Set();
@@ -130,8 +138,34 @@ async function run(engine, mobile) {
             return visible === node || node.contains(visible) || !node.matches('input,textarea');
           }).catch(() => false)) return box;
       // Use the scrollable Compose surface outside the native textbox.
-      await page.mouse.move(viewport.width / 2 + Math.min(260, viewport.width / 2 - 6), viewport.height * .63);
-      await page.mouse.wheel(0, box && box.y < 0 ? -430 : 430);
+      const x = viewport.width / 2 + Math.min(260, viewport.width / 2 - 6);
+      const up = !box || box.y >= 0;
+      if (mobile && engine.name() === 'webkit') {
+        // Playwright's WebKit mobile context has taps but no wheel or swipe API.
+        // Feed the Compose surface the same pointer gesture as a touch scroll.
+        await page.evaluate(async ([x, height, up]) => {
+          const start = height * (up ? .76 : .28), end = height * (up ? .28 : .76);
+          let target = document.elementFromPoint(x, start);
+          while (target?.shadowRoot) {
+            const next = target.shadowRoot.elementFromPoint(x, start);
+            if (!next || next === target) break;
+            target = next;
+          }
+          const send = (type, y, buttons) => target?.dispatchEvent(new PointerEvent(type, {
+            bubbles: true, composed: true, cancelable: true, pointerId: 77, pointerType: 'touch',
+            clientX: x, clientY: y, isPrimary: true, button: type === 'pointermove' ? -1 : 0, buttons,
+          }));
+          send('pointerdown', start, 1);
+          for (let step = 1; step <= 8; step++) {
+            send('pointermove', start + (end - start) * step / 8, 1);
+            await new Promise(resolve => setTimeout(resolve, 16));
+          }
+          send('pointerup', end, 0);
+        }, [x, viewport.height, up]);
+      } else {
+        await page.mouse.move(x, viewport.height * .63);
+        await page.mouse.wheel(0, up ? 430 : -430);
+      }
       await page.waitForTimeout(150);
     }
     throw Error(`Cannot reveal ${locator}`);
@@ -227,6 +261,7 @@ async function run(engine, mobile) {
     assert.equal(await input('login-password').getAttribute('autocomplete'), 'new-password');
     assert.equal(await input('setup-code').getAttribute('type'), 'text');
     assert.equal(await input('login-password').evaluate(node => node.form.id), 'sparrow-sign-in');
+    assert.equal(await input('login-password').evaluate(node => node.form.method), 'post');
     await edit('login-password', password);
     await click(btn('Create administrator'));
     await btn('Scan library').waitFor({timeout: 30000});
@@ -250,6 +285,8 @@ async function run(engine, mobile) {
       document.querySelector('[data-sparrow-field="login-username"]').value = user;
       document.querySelector('[data-sparrow-field="login-password"]').value = password;
     }, [username, password]);
+    assert.equal(await input('login-password').evaluate(node =>
+      getComputedStyle(node.labels[0]).fontSize), '11px', 'silent autofill must float the label');
     await click(btn('Sign in'));
     await btn('Library').waitFor({timeout: 30000});
     assert(!await page.evaluate(secret => JSON.stringify(localStorage).includes(secret), password));
@@ -261,10 +298,13 @@ async function run(engine, mobile) {
     assert.equal(await input('search').inputValue(), '');
     await visit('Search', {page: 'Top releases by year'});
     await edit('release-year', '1995x', {expectedValue: '1995'});
+    assert.equal(await input('release-year').getAttribute('inputmode'), 'numeric');
 
     await visit('Settings', {page: 'Server'});
     await click(btn('Edit'));
     await edit('music-roots', `${f.root}\n${f.root}/Field Artist`);
+    assert.equal(await input('music-roots').evaluate(node => node.tagName), 'TEXTAREA');
+    assert.equal(await input('music-roots').getAttribute('autocapitalize'), 'none');
     await click(btn('Cancel'));
     await visit('Settings', {page: 'Server'});
     await fields({'local-endpoint': 'http://127.0.0.1:4040', 'remote-endpoint': 'https://music.example.test'});
@@ -281,6 +321,7 @@ async function run(engine, mobile) {
     await click(btn('Inspect snapshot'));
     await btn(/Review all .* source tables/).waitFor();
     await edit('plex-path-mapping', `/plex/music => ${f.root}\n/another => ${f.root}/Other Artist`);
+    assert.equal(await input('plex-path-mapping').evaluate(node => node.tagName), 'TEXTAREA');
     await click(btn('Cancel import'));
 
     const album = (await rest('search3', {query: 'Field Album'})).searchResult3.album[0];
