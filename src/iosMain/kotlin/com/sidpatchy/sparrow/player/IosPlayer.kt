@@ -74,9 +74,15 @@ fun playerViewController(): UIViewController {
         DisposableEffect(c) {
             c.restoreLastSession()
             val monitor = nw_path_monitor_create()
+            var reachable = false
             nw_path_monitor_set_queue(monitor, dispatch_get_main_queue())
             nw_path_monitor_set_update_handler(monitor) { path ->
-                metered = nw_path_is_expensive(path) || nw_path_is_constrained(path)
+                val connected = nw_path_get_status(path) == nw_path_status_satisfied
+                val restricted = !connected || nw_path_is_expensive(path) || nw_path_is_constrained(path)
+                val policyChanged = c.music.preferences.unmeteredOnly && restricted != metered
+                metered = restricted
+                if (policyChanged || connected && !reachable) c.music.retry()
+                reachable = connected
             }
             nw_path_monitor_start(monitor)
             val center = NSNotificationCenter.defaultCenter

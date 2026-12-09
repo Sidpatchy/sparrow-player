@@ -5,6 +5,7 @@ import com.sidpatchy.sparrow.opensubsonic.Track
 
 interface AudioEngine {
     val supportsOggOpus: Boolean get() = true
+    val prefersCachedAudio: Boolean get() = false
     /** Requested stream encoding after the engine's own fallback, if known. */
     val activeStreamFormat: String?
         get() = null

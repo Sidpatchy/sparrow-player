@@ -139,8 +139,10 @@ other servers provide original files. The production web player caches its
 application shell on HTTPS or localhost. Clearing site data removes web downloads.
 **Settings → Playback** defaults local network streams to original quality and
 remote streams to Opus at 192 kbps. Both can be changed independently of download
-quality. A lower-quality cached copy will not replace a higher-quality stream
-while connected.
+quality. On iOS, playback uses a playable download or queue-cache file first,
+even when connected. Streaming quality applies on a cache miss; iOS requests
+MP3 instead of Ogg Opus. Other players prefer the requested stream when a
+cached copy does not meet the selected quality.
 **Settings → Source** shows the active endpoint. Linux players prefer a reachable
 local URL and fall back to the remote URL; administrators can advertise both
 and listeners can override them per device. The server identity is checked before

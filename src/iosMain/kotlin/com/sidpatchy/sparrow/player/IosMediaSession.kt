@@ -43,29 +43,35 @@ private suspend fun coverImage(read: suspend () -> ByteArray?): UIImage? {
 @Composable
 internal fun IosMediaSession(c: PlayerController) {
     val info = MPNowPlayingInfoCenter.defaultCenter()
+    val commands = MPRemoteCommandCenter.sharedCommandCenter()
     DisposableEffect(c) {
-        val commands = MPRemoteCommandCenter.sharedCommandCenter()
         val bindings = mutableListOf<Pair<MPRemoteCommand, Any>>()
-        fun bind(command: MPRemoteCommand, action: String) {
+        fun bind(command: MPRemoteCommand, action: (Double) -> Unit) {
             val token = command.addTargetWithHandler { event ->
                 val value = (event as? MPChangePlaybackPositionCommandEvent)?.positionTime ?: 0.0
-                dispatch_async(dispatch_get_main_queue()) { mediaAction(c, action, value) }
+                dispatch_async(dispatch_get_main_queue()) { action(value) }
                 MPRemoteCommandHandlerStatusSuccess
             }
             bindings.add(command to token)
         }
-        bind(commands.playCommand, "play")
-        bind(commands.pauseCommand, "pause")
-        bind(commands.togglePlayPauseCommand, "playpause")
-        bind(commands.nextTrackCommand, "nexttrack")
-        bind(commands.previousTrackCommand, "previoustrack")
-        bind(commands.changePlaybackPositionCommand, "seekto")
+        bind(commands.playCommand) { mediaAction(c, "play") }
+        bind(commands.pauseCommand) { mediaAction(c, "pause") }
+        bind(commands.togglePlayPauseCommand) { c.togglePlayback() }
+        bind(commands.nextTrackCommand) { c.skipFromSystem(forward = true) }
+        bind(commands.previousTrackCommand) { c.skipFromSystem(forward = false) }
+        bind(commands.changePlaybackPositionCommand) { mediaAction(c, "seekto", it) }
         onDispose {
             for ((command, token) in bindings) command.removeTarget(token)
             info.nowPlayingInfo = null
         }
     }
     LaunchedEffect(c) {
+        launch {
+            snapshotFlow { c.canSkipPrevious to c.canSkipNext }.collect { (previous, next) ->
+                commands.previousTrackCommand.enabled = previous
+                commands.nextTrackCommand.enabled = next
+            }
+        }
         var cover by mutableStateOf<Pair<CoverRequest, MPMediaItemArtwork>?>(null)
         launch {
             snapshotFlow { c.coverRequest() }.collectLatest { request ->
@@ -90,6 +96,8 @@ internal fun IosMediaSession(c: PlayerController) {
                     put(MPMediaItemPropertyTitle, track.title)
                     put(MPMediaItemPropertyArtist, track.artist)
                     put(MPMediaItemPropertyAlbumTitle, track.album.orEmpty())
+                    put(MPNowPlayingInfoPropertyPlaybackQueueIndex, c.index)
+                    put(MPNowPlayingInfoPropertyPlaybackQueueCount, c.queue.size)
                     put(MPMediaItemPropertyPlaybackDuration, track.duration)
                     put(MPNowPlayingInfoPropertyElapsedPlaybackTime, c.position / 1000)
                     put(MPNowPlayingInfoPropertyPlaybackRate, if (c.playing) 1.0 else 0.0)

@@ -245,7 +245,6 @@ class PlayerController(
                     client,
                     offline,
                     queue,
-                    index,
                     music.preferences.quality,
                     music.preferences.ahead,
                     music.preferences.behind,
@@ -259,15 +258,21 @@ class PlayerController(
             }
                 .collectLatest {
                     val conn = client
-                    if (activeSession != null && conn != null)
-                        music.reconcile(
-                            conn,
-                            queue,
-                            index,
-                            "sparrowDownloadTranscoding" in capabilities,
-                            profile?.downloadRole == true,
-                            offline,
-                        )
+                    if (activeSession != null && conn != null) {
+                        val entries = queue
+                        // A skip moves the window, but shouldn't discard a nearly complete
+                        // download. A new queue, account or transfer policy still cancels it.
+                        snapshotFlow { index }.conflate().collect { cursor ->
+                            music.reconcile(
+                                conn,
+                                entries,
+                                cursor,
+                                "sparrowDownloadTranscoding" in capabilities,
+                                profile?.downloadRole == true,
+                                offline,
+                            ) { index == cursor }
+                        }
+                    }
                 }
         }
         scope.launch {
@@ -1810,20 +1815,22 @@ class PlayerController(
         val requested =
             if (localConnection) prefs.localPlaybackQuality else prefs.remotePlaybackQuality
         val cap = profile?.maxBitRate ?: 0
-        val quality =
+        val capped =
             if (cap > 0 && requested.format == "original") DownloadQuality("mp3", minOf(cap, 320))
             else if (cap > 0) requested.copy(kbps = minOf(requested.kbps, cap)) else requested
-        val local = music.source(track, if (offline) null else quality)
-        localQuality = if (local == null) null else music.library.copies[track.id]?.quality
+        val quality = capped.playableOnDevice(track, audio.supportsOggOpus)
+        val local = music.source(track, if (offline || audio.prefersCachedAudio) null else quality)
+        localQuality = local?.quality
         streamQuality = if (local == null) quality else null
         check(local != null || !offline) { "${track.title} is not available offline" }
+        val inputQuality = localQuality ?: quality
         audio.load(
             requireNotNull(client),
             track,
             position,
-            local,
-            if (quality.format == "original") "raw" else quality.format,
-            if (quality.format == "original") 0 else quality.kbps,
+            local?.path,
+            if (inputQuality.format == "original") "raw" else inputQuality.format,
+            if (inputQuality.format == "original") 0 else inputQuality.kbps,
         )
         if (local == null) {
             val actual = audio.activeStreamFormat
@@ -1862,7 +1869,42 @@ class PlayerController(
 
     fun next() = playback { advance(false) }
 
-    private suspend fun advance(automatic: Boolean, pauseAfter: Boolean = false) {
+    internal val canSkipNext: Boolean
+        get() = current != null && (index < queue.lastIndex || repeatMode == 1 ||
+            radioActive && repeatMode == 0 && !offline)
+    internal val canSkipPrevious: Boolean
+        get() = current != null && (index > 0 || repeatMode == 1)
+
+    internal fun skipFromSystem(forward: Boolean) = playback {
+        if (forward) {
+            if (canSkipNext) advance(false, keepPaused = !playing)
+        } else if (canSkipPrevious) {
+            recordHeardTrack()
+            index = if (index == 0) queue.lastIndex else index - 1
+            position = 0
+            playSelectedEntry(keepPaused = !playing)
+        }
+    }
+
+    private suspend fun playSelectedEntry(keepPaused: Boolean) {
+        if (!keepPaused) {
+            startCurrent()
+            return
+        }
+        // Leave the audio session available to the Lock Screen, but don't start the new
+        // file until Play. In particular a paused skip must not briefly play the next song.
+        if (loaded) audio.pause(true)
+        loaded = false
+        resumePending = false
+        listenedMs = 0
+        playStarted = 0
+        submitted = false
+        updatePlaybackClock(false)
+        dirty = true
+        scope.launch { persistQueue() }
+    }
+
+    private suspend fun advance(automatic: Boolean, pauseAfter: Boolean = false, keepPaused: Boolean = false) {
         recordHeardTrack()
         val stopAfter =
             pauseAfter ||
@@ -1892,7 +1934,7 @@ class PlayerController(
                 index++
             }
             position = 0
-            if (!stopAfter) startCurrent()
+            if (!stopAfter) playSelectedEntry(keepPaused)
         } else if (automatic) {
             position = 0
             if (!stopAfter) {

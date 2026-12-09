@@ -101,7 +101,10 @@ kotlin {
             implementation(compose.components.resources)
             implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
         }
-        getByName("desktopTest").dependencies { implementation(kotlin("test")) }
+        getByName("desktopTest").dependencies {
+            implementation(kotlin("test"))
+            implementation("io.ktor:ktor-client-mock:3.5.0")
+        }
         getByName("desktopMain").dependencies {
             implementation(compose.desktop.currentOs)
             implementation("org.bytedeco:javacv:1.5.14") { isTransitive = false }

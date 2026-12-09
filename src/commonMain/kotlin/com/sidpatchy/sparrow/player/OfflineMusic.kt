@@ -81,6 +81,8 @@ internal data class DownloadSet(
 @Serializable
 internal data class LocalCopy(val track: Track, val quality: DownloadQuality, val bytes: Long)
 
+internal data class CachedSource(val path: String, val quality: DownloadQuality)
+
 @Serializable internal data class LocalListen(val track: String, val started: Long)
 
 @Serializable
@@ -140,7 +142,15 @@ internal expect object MediaFiles {
     suspend fun metered(): Boolean
 }
 
-internal class OfflineMusic(private val scope: CoroutineScope, supportsOggOpus: Boolean = true) {
+internal fun DownloadQuality.playableOnDevice(track: Track, supportsOggOpus: Boolean): DownloadQuality {
+    val ogg = track.suffix?.lowercase() in setOf("ogg", "oga", "opus") ||
+        track.contentType in setOf("audio/ogg", "audio/opus", "application/ogg")
+    return if (!supportsOggOpus && (format == "opus" || format == "original" && ogg))
+        DownloadQuality("mp3", if (format == "original") 192 else kbps)
+    else this
+}
+
+internal class OfflineMusic(private val scope: CoroutineScope, private val supportsOggOpus: Boolean = true) {
     val downloadFormats = if (supportsOggOpus) listOf("original", "opus", "mp3") else listOf("original", "mp3")
     private var store: PlayerSessionStore? = null
     private var owner: SavedConnection? = null
@@ -259,18 +269,23 @@ internal class OfflineMusic(private val scope: CoroutineScope, supportsOggOpus: 
     private fun key(identity: SavedConnection, id: String, quality: DownloadQuality) =
         "${identity.server}\u001f${identity.username}\u001f$id\u001f${quality.format}:${quality.kbps}"
 
-    suspend fun source(track: Track, requested: DownloadQuality? = null): String? {
+    suspend fun source(track: Track, requested: DownloadQuality? = null): CachedSource? {
         val identity = owner ?: return null
         val copy = library.copies[track.id] ?: return null
+        if (copy.quality != copy.quality.playableOnDevice(track, supportsOggOpus)) return null
         if (
             requested != null &&
                 copy.quality.format != "original" &&
                 (requested.format != copy.quality.format || copy.quality.kbps < requested.kbps)
         )
             return null
-        return MediaFiles.source(key(identity, track.id, copy.quality)).also {
-            if (it == null && owner == identity) update { it.copy(copies = it.copies - track.id) }
+        val path = MediaFiles.source(key(identity, track.id, copy.quality))
+        if (path != null) return CachedSource(path, copy.quality)
+        if (owner == identity) {
+            update { if (it.copies[track.id] == copy) it.copy(copies = it.copies - track.id) else it }
+            retry()
         }
+        return null
     }
 
     suspend fun artwork(id: String): ByteArray? {
@@ -295,6 +310,7 @@ internal class OfflineMusic(private val scope: CoroutineScope, supportsOggOpus: 
         encoded: Boolean,
         allowed: Boolean,
         offline: Boolean,
+        isCurrentWindow: () -> Boolean,
     ) {
         val identity = owner ?: return
         worker = currentCoroutineContext()[Job]
@@ -311,14 +327,16 @@ internal class OfflineMusic(private val scope: CoroutineScope, supportsOggOpus: 
             val prefs = preferences
             val wanted = linkedMapOf<String, Pair<Track, DownloadQuality>>()
             val pinned = library.sets.flatMap { set -> set.tracks.map { it to set.quality } }
-            for ((track, quality) in pinned) wanted[track.id] = track to quality
+            for ((track, quality) in pinned)
+                wanted[track.id] = track to if (encoded) quality.playableOnDevice(track, supportsOggOpus) else quality
             var left = prefs.cacheMiB * 1024L * 1024
             val nearby = if (prefs.cacheMiB == 0) emptyList() else window(queue, index)
             for (track in nearby) {
                 if (track.id in wanted) continue
-                val quality =
+                val savedQuality =
                     library.copies[track.id]?.quality
                         ?: if (encoded) prefs.quality else DownloadQuality("original")
+                val quality = if (encoded) savedQuality.playableOnDevice(track, supportsOggOpus) else savedQuality
                 val bytes =
                     library.copies[track.id]?.takeIf { it.quality == quality }?.bytes
                         ?: quality.estimate(track)
@@ -328,6 +346,7 @@ internal class OfflineMusic(private val scope: CoroutineScope, supportsOggOpus: 
                 }
             }
             for ((id, copy) in library.copies) if (id !in wanted) {
+                if (!isCurrentWindow()) return
                 // While disconnected there is no way to refill the window when skipping back.
                 if (offline && prefs.cacheMiB > 0 && queue.any { it.id == id }) continue
                 update { latest ->
@@ -348,22 +367,13 @@ internal class OfflineMusic(private val scope: CoroutineScope, supportsOggOpus: 
                 status = "Transfers paused"
                 return
             }
-            val covers = library.pinnedCovers
-            for (cover in covers) {
-                try {
-                    if (store?.artwork(identity, cover) == null)
-                        store?.saveArtwork(identity, cover, client.coverArt(cover, 320))
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    // Missing artwork must not prevent audio downloads.
-                }
-            }
             val pinnedIds = pinned.mapTo(mutableSetOf()) { it.first.id }
             var cacheBytes =
                 library.copies.filterKeys { it !in pinnedIds }.values.sumOf { it.bytes }
-            for ((id, pair) in wanted) {
-                val (track, quality) = pair
+            val transferOrder = (nearby.asSequence().map { it.id } + wanted.keys.asSequence()).distinct()
+            for (id in transferOrder) {
+                if (!isCurrentWindow()) return
+                val (track, quality) = wanted[id] ?: continue
                 val old = library.copies[id]
                 if (old?.quality == quality) continue
                 if (prefs.unmeteredOnly && MediaFiles.metered()) {
@@ -387,6 +397,22 @@ internal class OfflineMusic(private val scope: CoroutineScope, supportsOggOpus: 
                 update { it.copy(copies = it.copies + (id to LocalCopy(track, quality, size))) }
                 if (old != null) MediaFiles.remove(key(identity, id, old.quality))
                 if (id !in pinnedIds) cacheBytes += size - (old?.bytes ?: 0)
+            }
+            for (cover in library.pinnedCovers) {
+                if (!isCurrentWindow()) return
+                try {
+                    if (store?.artwork(identity, cover) == null) {
+                        if (prefs.unmeteredOnly && MediaFiles.metered()) {
+                            status = "Waiting for an unmetered connection"
+                            return
+                        }
+                        store?.saveArtwork(identity, cover, client.coverArt(cover, 320))
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // Artwork is optional; the downloaded audio is already usable.
+                }
             }
             status = "Up to date"
         } catch (e: CancellationException) {
