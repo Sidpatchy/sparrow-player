@@ -37,7 +37,9 @@ jobs:
           mkdir -p ios/Frameworks
           BUILT_PRODUCTS_DIR="$PWD/ios/Frameworks" UNLOCALIZED_RESOURCES_FOLDER_PATH=. \
             PLATFORM_NAME=iphoneos ARCHS=arm64 \
-            ./gradlew assembleSparrowPlayerReleaseXCFramework syncComposeResourcesForIos
+            ./gradlew --max-workers=1 -Pkotlin.native.disableCompilerDaemon=true \
+              -Pkotlin.native.jvmArgs=-Xmx5g \
+              assembleSparrowPlayerReleaseXCFramework syncComposeResourcesForIos
           cp -R build/XCFrameworks/release/SparrowPlayer.xcframework ios/Frameworks/
       - name: Package local xtool build inputs
         working-directory: sparrow-player/ios
