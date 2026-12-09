@@ -66,8 +66,9 @@ internal actual fun SystemMediaSession(controller: PlayerController) {
             mediaState("none", 0.0, 0.0)
         }
     }
-    LaunchedEffect(track?.id, track?.title, track?.artist, track?.album, art) {
-        mediaMetadata(track?.title.orEmpty(), track?.artist.orEmpty(), track?.album.orEmpty(), art)
+    val artist = track?.displayArtist(controller.music.preferences.romanizedArtists).orEmpty()
+    LaunchedEffect(track?.id, track?.title, artist, track?.album, art) {
+        mediaMetadata(track?.title.orEmpty(), artist, track?.album.orEmpty(), art)
     }
     LaunchedEffect(track?.id, controller.playing, controller.position / 1000) {
         mediaState(

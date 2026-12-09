@@ -78,7 +78,7 @@ internal fun PlayingTrackMenu(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                track.artist,
+                                track.displayArtist,
                                 fontSize = 14.sp,
                                 color = Muted,
                                 maxLines = 1,
@@ -137,7 +137,7 @@ internal fun PlayingTrackMenu(
                         c.openPlayingAlbum(track)
                     }
                 if (track.artist.isNotBlank())
-                    MenuAction("Go to Artist", Res.drawable.ic_person, track.artist) {
+                    MenuAction("Go to Artist", Res.drawable.ic_person, track.displayArtist) {
                         dismiss()
                         c.openPlayingArtist(track)
                     }

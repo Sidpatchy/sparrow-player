@@ -68,6 +68,7 @@ npx playwright install chromium firefox webkit
 npm test
 npm test -- firefox
 npm test -- webkit
+npm test -- webkit-login
 ```
 
 The default run exercises every field on desktop Chromium and a touch-enabled

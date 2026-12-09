@@ -256,7 +256,7 @@ internal fun DownloadsPage(c: PlayerController) {
                             Text(set.name, fontSize = 16.sp)
                             if (kind == "album:")
                                 Text(
-                                    set.album?.artist ?: set.tracks.firstOrNull()?.artist.orEmpty(),
+                                    set.album?.displayArtist ?: set.tracks.firstOrNull()?.displayArtist.orEmpty(),
                                     fontSize = 13.sp,
                                     color = Muted,
                                 )

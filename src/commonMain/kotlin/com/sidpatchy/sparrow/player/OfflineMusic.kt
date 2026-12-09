@@ -33,6 +33,7 @@ internal data class DevicePreferences(
     val syncPreferences: Boolean = true,
     val largeArtistCovers: Boolean = false,
     val groupArtistReleases: Boolean = true,
+    val romanizedArtists: Boolean = false,
 )
 
 @Serializable
@@ -58,6 +59,7 @@ internal data class DownloadSet(
                     first?.artistId,
                     coverArt,
                     first?.year,
+                    sparrowRomanizedArtist = first?.sparrowRomanizedArtist,
                 ))
             .copy(
                 song = entries,
@@ -114,6 +116,7 @@ internal data class SavedMedia(
                         albums.firstNotNullOfOrNull { it.sparrowArtistCoverArt },
                         albums.size,
                         album = albums,
+                        sparrowRomanizedName = albums.first().sparrowRomanizedArtist,
                     )
                 }
 

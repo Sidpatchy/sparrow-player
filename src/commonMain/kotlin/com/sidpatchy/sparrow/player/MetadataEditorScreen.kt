@@ -22,6 +22,7 @@ internal expect suspend fun chooseArtistPortrait(): String?
 private val fieldLabels =
     linkedMapOf(
         "name" to "Artist name",
+        "romanizedName" to "Romanized artist name",
         "title" to "Title",
         "artist" to "Track artist",
         "originalYear" to "Original release year",

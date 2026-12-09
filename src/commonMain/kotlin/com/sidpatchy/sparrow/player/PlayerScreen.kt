@@ -219,6 +219,7 @@ fun PlayerScreen(
         LocalThemes provides themes,
         LocalOfflineMusic provides controller.music,
         LocalOffline provides controller.offline,
+        LocalRomanizedArtists provides controller.music.preferences.romanizedArtists,
     ) {
         val theme = rememberArtworkTheme(connection, current?.coverArt)
         val detailCover = controller.selectedAlbum?.coverArt ?: controller.selectedArtist?.coverArt
@@ -456,7 +457,7 @@ private fun Header(c: PlayerController) {
         ) {
             val title =
                 if (c.page == "Home") "Music"
-                else c.selectedAlbum?.name ?: c.selectedPlaylist?.name ?: c.page
+                else c.selectedAlbum?.name ?: c.selectedPlaylist?.name ?: c.selectedArtist?.displayName ?: c.page
             if (c.selectedArtist == null)
                 Text(
                     title,
@@ -657,7 +658,7 @@ private fun Home(c: PlayerController, client: OpenSubsonicClient) {
                                         )
                                 )
                                 Text(
-                                    "${album.artist} Mix",
+                                    "${album.displayArtist} Mix",
                                     fontSize = 17.sp,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1,
@@ -666,7 +667,7 @@ private fun Home(c: PlayerController, client: OpenSubsonicClient) {
                                 )
                             }
                             Text(
-                                "${album.artist}, ${album.name}",
+                                "${album.displayArtist}, ${album.name}",
                                 fontSize = 14.sp,
                                 color = TextPrimary.copy(alpha = .86f),
                                 modifier = Modifier.fillMaxWidth().padding(top = 7.dp),
@@ -714,7 +715,8 @@ private fun Home(c: PlayerController, client: OpenSubsonicClient) {
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        play.artist ?: track?.artist.orEmpty(),
+                        (if (LocalRomanizedArtists.current) play.sparrowRomanizedArtist else null)
+                            ?: play.artist ?: track?.displayArtist.orEmpty(),
                         fontSize = 14.sp,
                         lineHeight = 17.sp,
                         color = Muted,
@@ -847,10 +849,11 @@ private fun Toolbar(
 
 @Composable
 private fun Artists(c: PlayerController, client: OpenSubsonicClient) {
+    val romanized = LocalRomanizedArtists.current
     val artists =
-        remember(c.artists, c.descending) {
-            if (c.descending) c.artists.sortedByDescending { it.name.lowercase() }
-            else c.artists.sortedBy { it.name.lowercase() }
+        remember(c.artists, c.descending, romanized) {
+            if (c.descending) c.artists.sortedByDescending { it.displayName(romanized).lowercase() }
+            else c.artists.sortedBy { it.displayName(romanized).lowercase() }
         }
     val grid = rememberSessionGrid(c, c.scrollKey("main"))
     val scope = rememberCoroutineScope()
@@ -885,7 +888,7 @@ private fun Artists(c: PlayerController, client: OpenSubsonicClient) {
                             person = true,
                         )
                         Text(
-                            artist.name,
+                            artist.displayName,
                             Modifier.padding(top = 8.dp),
                             fontSize = 15.sp,
                             maxLines = 1,
@@ -909,10 +912,10 @@ private fun Artists(c: PlayerController, client: OpenSubsonicClient) {
                             Modifier.clickable {
                                 val idx = artists.indexOfFirst {
                                     if (letter == '#')
-                                        !it.name.firstOrNull().let { ch ->
-                                            ch != null && ch.isLetter()
-                                        }
-                                    else it.name.startsWith(letter, true)
+                                        it.displayName(romanized).firstOrNull()?.let { ch ->
+                                            ch.uppercaseChar() !in 'A'..'Z'
+                                        } ?: true
+                                    else it.displayName(romanized).startsWith(letter, true)
                                 }
                                 if (idx >= 0) scope.launch { grid.scrollToItem(idx) }
                             },
@@ -978,7 +981,7 @@ private fun AlbumTile(
             overflow = TextOverflow.Ellipsis,
         )
         Text(
-            album.artist,
+            album.displayArtist,
             fontSize = 13.sp,
             color = Muted,
             maxLines = 1,
@@ -1048,7 +1051,7 @@ private fun ArtistDetail(c: PlayerController, client: OpenSubsonicClient, artist
                     verticalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Column {
-                        Text(artist.name, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+                        Text(artist.displayName, fontSize = 26.sp, fontWeight = FontWeight.Bold)
                         Text(
                             "${albums.size} ${if (albums.size == 1) "release" else "releases"}",
                             fontSize = 15.sp,
@@ -1150,7 +1153,7 @@ private fun AlbumDetail(c: PlayerController, client: OpenSubsonicClient, album: 
                 ) {
                     Column {
                         Text(
-                            album.artist,
+                            album.displayArtist,
                             fontSize = 17.sp,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
@@ -1241,7 +1244,7 @@ private fun AlbumDetail(c: PlayerController, client: OpenSubsonicClient, album: 
                 AlbumTrackRow(
                     track,
                     track.track.takeIf { it > 0 } ?: i + 1,
-                    album.artist,
+                    album.displayArtist,
                     current = c.current?.id == track.id,
                     playing = c.playing,
                 ) {
@@ -1303,7 +1306,7 @@ private fun AlbumActions(c: PlayerController, album: Album, dismiss: () -> Unit)
                 MenuAction(
                     "Go to Artist",
                     Res.drawable.ic_person,
-                    album.artist,
+                    album.displayArtist,
                     enabled = !c.busy,
                 ) {
                     dismiss()
@@ -1357,6 +1360,13 @@ private fun TrackList(c: PlayerController, client: OpenSubsonicClient, tracks: L
         Toolbar(c, { c.play(tracks) }, { c.play(tracks.shuffled()) }, { c.append(tracks) })
         LazyColumn(state = rememberSessionList(c, c.scrollKey("main"))) {
             items(tracks.size) { i -> TrackRow(c, client, tracks[i]) { c.play(tracks, i) } }
+            if (!c.offline && c.page == "Tracks" && tracks.isNotEmpty() && tracks.size % 100 == 0) {
+                item {
+                    TextButton(c::loadMoreTracks, enabled = !c.busy, modifier = Modifier.fillMaxWidth()) {
+                        Text("Load more tracks")
+                    }
+                }
+            }
         }
     }
 }
@@ -1370,6 +1380,7 @@ private fun TrackRow(
     onClick: () -> Unit,
 ) {
     val time = duration(t.duration * 1000L)
+    val artistName = t.displayArtist
     val available = showAvailability && t.id in c.music.library.copies
     val saved = available && c.music.library.sets.any { set -> set.tracks.any { it.id == t.id } }
     val availability =
@@ -1378,7 +1389,7 @@ private fun TrackRow(
         Modifier.fillMaxWidth()
             .clickable(role = Role.Button, onClick = onClick)
             .semantics {
-                availability?.let { contentDescription = "${t.title} ${t.artist} $time $it" }
+                availability?.let { contentDescription = "${t.title} $artistName $time $it" }
             }
             .heightIn(min = 59.dp)
             .padding(horizontal = 15.dp, vertical = 6.dp),
@@ -1395,7 +1406,7 @@ private fun TrackRow(
                 color = if (c.current?.id == t.id) LocalPalette.current.accent else TextPrimary,
             )
             Text(
-                t.artist,
+                artistName,
                 color = Muted,
                 fontSize = 13.sp,
                 maxLines = 1,
@@ -1429,7 +1440,7 @@ private fun AlbumTrackRow(
 ) {
     val time = duration(track.duration * 1000L)
     val subtitle =
-        if (track.artist.isNotBlank() && track.artist != albumArtist) "$time · ${track.artist}"
+        if (track.artist.isNotBlank() && track.artist != albumArtist) "$time · ${track.displayArtist}"
         else time
     Row(
         Modifier.fillMaxWidth()
@@ -1530,7 +1541,7 @@ private fun Search(c: PlayerController, client: OpenSubsonicClient) {
             if (c.searchResult.artist.isNotEmpty()) {
                 item { Section("ARTISTS") }
                 items(c.searchResult.artist) {
-                    Entry(it.name, null, { c.openArtist(it) }, Res.drawable.ic_person)
+                    Entry(it.displayName, null, { c.openArtist(it) }, Res.drawable.ic_person)
                 }
             }
             if (c.searchResult.album.isNotEmpty()) {
@@ -1550,7 +1561,7 @@ private fun Search(c: PlayerController, client: OpenSubsonicClient) {
                         )
                         Column {
                             Text(album.name)
-                            Text(album.artist, color = Muted, fontSize = 13.sp)
+                            Text(album.displayArtist, color = Muted, fontSize = 13.sp)
                         }
                     }
                 }
@@ -1579,7 +1590,7 @@ private fun EmptyState(icon: DrawableResource, title: String, subtitle: String) 
     }
 }
 
-private fun duration(ms: Long): String {
+internal fun duration(ms: Long): String {
     val sec = ms.coerceAtLeast(0) / 1000
     return "${sec/60}:${(sec%60).toString().padStart(2,'0')}"
 }
@@ -1634,7 +1645,7 @@ private fun MiniPlayer(
                         verticalArrangement = Arrangement.Center,
                     ) {
                         Text(
-                            t.artist,
+                            t.displayArtist,
                             fontSize = 13.sp,
                             color = TextPrimary,
                             maxLines = 1,
@@ -1839,7 +1850,7 @@ private fun PlayerPanel(
                         .clickable(role = Role.Button, onClickLabel = "Track menu", onClick = menu)
                 ) {
                     Text(
-                        track.artist,
+                        track.displayArtist,
                         fontSize = 13.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -1880,7 +1891,7 @@ private fun PlayerPanel(
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         Text(
-                            track.artist,
+                            track.displayArtist,
                             fontSize = 14.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -2151,7 +2162,7 @@ private fun PlaybackControls(
             verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
             Text(
-                track.artist,
+                track.displayArtist,
                 fontSize = titleSize,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,

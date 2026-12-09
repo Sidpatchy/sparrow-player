@@ -18,6 +18,7 @@ internal fun DevicePreferences.sharedValues(): Map<String, String> =
         "coverMotion" to coverMotion.toString(),
         "largeArtistCovers" to largeArtistCovers.toString(),
         "groupArtistReleases" to groupArtistReleases.toString(),
+        "romanizedArtists" to romanizedArtists.toString(),
         "backgroundSaturation" to backgroundSaturation.toString(),
         "localPlaybackQuality" to localPlaybackQuality.preferenceValue(),
         "remotePlaybackQuality" to remotePlaybackQuality.preferenceValue(),
@@ -31,6 +32,7 @@ internal fun DevicePreferences.withSharedValues(values: Map<String, String>): De
             values["largeArtistCovers"]?.toBooleanStrictOrNull() ?: largeArtistCovers,
         groupArtistReleases =
             values["groupArtistReleases"]?.toBooleanStrictOrNull() ?: groupArtistReleases,
+        romanizedArtists = values["romanizedArtists"]?.toBooleanStrictOrNull() ?: romanizedArtists,
         backgroundSaturation =
             values["backgroundSaturation"]?.toIntOrNull()?.coerceIn(0, 100) ?: backgroundSaturation,
         localPlaybackQuality =

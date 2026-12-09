@@ -201,10 +201,14 @@ internal fun ListeningChartPage(c: PlayerController, client: OpenSubsonicClient)
                     size = 128,
                 )
                 Column(Modifier.weight(1f)) {
-                    Text(item.name, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                    val artistName = if (LocalRomanizedArtists.current)
+                        item.artistItem?.displayName ?: item.sparrowRomanizedArtist ?: item.artist
+                    else item.artist
+                    Text(if (kind == "artist") artistName.ifBlank { item.name } else item.name,
+                        fontSize = 16.sp, fontWeight = FontWeight.Medium)
                     Text(
                         listOfNotNull(
-                                item.artist.takeIf { kind != "artist" && it.isNotBlank() },
+                                artistName.takeIf { kind != "artist" && it.isNotBlank() },
                                 item.releaseYear?.toString()?.takeIf { kind == "album" },
                                 if (!available) "History only" else null,
                             )

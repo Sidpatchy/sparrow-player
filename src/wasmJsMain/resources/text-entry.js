@@ -166,6 +166,9 @@ globalThis.sparrowTextEntry = (() => {
     form.addEventListener("submit", event => {
       event.preventDefault();
       if (busy) return;
+      // Safari can retain the keyboard's shifted visual viewport when a focused
+      // native password field is removed during the transition to the player.
+      if (form.contains(document.activeElement)) document.activeElement.blur();
       onLogin(server.input.value, user.input.value, password.input.value, code.input.value, !setup && api.checked);
     });
     api.addEventListener("change", mode);
@@ -184,7 +187,10 @@ globalThis.sparrowTextEntry = (() => {
     };
     const viewportObserver = new ResizeObserver(revealFocused);
     viewportObserver.observe(root);
-    root.sparrowDispose = () => viewportObserver.disconnect();
+    root.sparrowDispose = () => {
+      if (form.contains(document.activeElement)) document.activeElement.blur();
+      viewportObserver.disconnect();
+    };
     root.sparrowLogin = ({ required, pending, secure, accent, outline, message, deviceCode, deviceUrl }) => {
       setup = required;
       busy = pending;
@@ -225,6 +231,7 @@ globalThis.sparrowTextEntry = (() => {
       }
     };
     viewport.addEventListener("resize", adjust);
+    viewport.addEventListener("scroll", adjust);
     window.addEventListener("resize", adjust);
     adjust();
   }

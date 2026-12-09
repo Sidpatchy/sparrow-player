@@ -417,6 +417,9 @@ class PlayerController(
     var scanStatus by mutableStateOf<ScanStatus?>(null)
         private set
 
+    internal var scanSettings by mutableStateOf<com.sidpatchy.sparrow.extensions.ScanSettings?>(null)
+        private set
+
     internal var plexImportStatus by
         mutableStateOf<com.sidpatchy.sparrow.extensions.PlexImportStatus?>(null)
     internal val waveformCache =
@@ -1277,14 +1280,19 @@ class PlayerController(
     private fun localSearch(query: String): SearchResult {
         val media = music.library
         return SearchResult(
-            media.downloadedArtists.filter { it.name.contains(query, ignoreCase = true) },
+            media.downloadedArtists.filter {
+                it.name.contains(query, ignoreCase = true) ||
+                    it.sparrowRomanizedName?.contains(query, ignoreCase = true) == true
+            },
             media.downloadedAlbums.filter {
                 it.name.contains(query, ignoreCase = true) ||
-                    it.artist.contains(query, ignoreCase = true)
+                    it.artist.contains(query, ignoreCase = true) ||
+                    it.sparrowRomanizedArtist?.contains(query, ignoreCase = true) == true
             },
             media.downloadedTracks.filter {
                 it.title.contains(query, ignoreCase = true) ||
-                    it.artist.contains(query, ignoreCase = true)
+                    it.artist.contains(query, ignoreCase = true) ||
+                    it.sparrowRomanizedArtist?.contains(query, ignoreCase = true) == true
             },
         )
     }
@@ -1892,7 +1900,7 @@ class PlayerController(
                 delay(1000)
                 if (page == "Server" && scanStatus?.scanning == true && !busy) {
                     try {
-                        scanStatus = client?.scanStatus()
+                        client?.let { scanStatus = readScanStatus(it) }
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (failure: Exception) {
@@ -2009,7 +2017,8 @@ class PlayerController(
     private suspend fun refreshManagement() {
         val conn = requireNotNull(client)
         users = conn.users()
-        scanStatus = conn.scanStatus()
+        scanStatus = readScanStatus(conn)
+        scanSettings = if ("sparrowScanSettings" in capabilities) SparrowClient(conn).scanSettings() else null
         librarySettings =
             if ("sparrowManagement" in capabilities) SparrowClient(conn).librarySettings() else null
     }
@@ -2019,6 +2028,24 @@ class PlayerController(
     }
 
     fun scan() = task { scanStatus = requireNotNull(client).startScan() }
+
+    private suspend fun readScanStatus(conn: OpenSubsonicClient): ScanStatus =
+        if ("sparrowScanReport" in capabilities) SparrowClient(conn).scanReport()
+        else conn.scanStatus()
+
+    fun fullScan() = task {
+        scanStatus = SparrowClient(requireNotNull(client)).fullScan()
+    }
+
+    internal fun saveScanSettings(value: com.sidpatchy.sparrow.extensions.ScanSettings) = task {
+        scanSettings = SparrowClient(requireNotNull(client)).setScanSettings(value)
+    }
+
+    fun loadMoreTracks() = task {
+        if (!offline && page == "Tracks") {
+            tracks = tracks + requireNotNull(client).tracks(offset = tracks.size)
+        }
+    }
 
     fun refreshServer() = task { refreshManagement() }
 

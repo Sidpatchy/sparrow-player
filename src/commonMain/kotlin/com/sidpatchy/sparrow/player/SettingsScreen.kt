@@ -356,6 +356,13 @@ private fun AppearanceSettings(c: PlayerController) {
     }
     AppearanceSection("Artist pages") {
         AppearanceToggle(
+            "Prefer romanized artist names",
+            "Display artist names in the Latin alphabet when available.",
+            prefs.romanizedArtists,
+        ) {
+            c.music.configure(c.music.preferences.copy(romanizedArtists = it))
+        }
+        AppearanceToggle(
             "Large release covers",
             "Show a cover grid instead of a compact discography.",
             prefs.largeArtistCovers,

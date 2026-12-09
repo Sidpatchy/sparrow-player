@@ -19,6 +19,7 @@ internal fun Management(controller: PlayerController) {
             mutableStateOf(controller.librarySettings?.roots?.joinToString("\n").orEmpty())
         }
     var editRoots by remember { mutableStateOf(false) }
+    var showIssues by remember { mutableStateOf(false) }
     var newUser by remember { mutableStateOf(false) }
     var deactivate by remember { mutableStateOf<User?>(null) }
     DisposableEffect(editRoots, newUser, deactivate, controller.editingPreferences != null) {
@@ -54,6 +55,7 @@ internal fun Management(controller: PlayerController) {
                         )
                         Text(
                             when {
+                                status?.phase != null -> status.phase.orEmpty()
                                 status?.scanning == true -> "Scanning music library"
                                 status?.error != null -> "Last scan failed"
                                 status != null -> "Ready to scan"
@@ -64,17 +66,59 @@ internal fun Management(controller: PlayerController) {
                         )
                     }
                 }
-                if (status?.scanning == true) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (status?.scanning == true) {
+                    if (status.phase == "Indexing albums" && status.discovered > 0)
+                        LinearProgressIndicator(
+                            progress = { (status.completed.toFloat() / status.discovered).coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    else if (status.phaseTotal > 0)
+                        LinearProgressIndicator(
+                            progress = { (status.phaseCompleted.toFloat() / status.phaseTotal).coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    else LinearProgressIndicator(Modifier.fillMaxWidth())
+                }
+                if (status != null && status.startedAt > 0) {
+                    Text(
+                        "${status.completed} / ${status.discovered} albums processed · " +
+                            "${status.unchanged} unchanged · ${status.failed} failed",
+                        fontSize = 13.sp,
+                    )
+                    val elapsed = ((if (status.scanning) status.updatedAt else status.finishedAt) -
+                        status.startedAt).coerceAtLeast(0L)
+                    Text("Elapsed: ${duration(elapsed)}", color = Muted, fontSize = 13.sp)
+                    if (status.phase == "Generating waveforms")
+                        Text("${status.phaseCompleted} / ${status.phaseTotal} waveforms processed", color = Muted, fontSize = 13.sp)
+                    status.currentPath?.takeIf { it.isNotBlank() }?.let {
+                        Text(it, color = Muted, fontSize = 12.sp)
+                    }
+                }
                 status?.error?.let {
                     Text(it, color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
                 }
+                if ((status?.issueCount ?: 0) > 0) {
+                    TextButton({ showIssues = !showIssues }) {
+                        Text(if (showIssues) "Hide errors" else "View errors (${status?.issueCount})")
+                    }
+                    if (showIssues) status?.issues?.forEach { issue ->
+                        SettingsDivider()
+                        Text(issue.path, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                        Text("${issue.phase}: ${issue.reason}", fontSize = 12.sp, color = Muted)
+                    }
+                }
                 FlatButton(
-                    "Scan library",
+                    if ((status?.issueCount ?: 0) > 0 && status?.scanning != true) "Retry scan" else "Scan library",
                     controller::scan,
                     Modifier.fillMaxWidth(),
                     enabled = status?.scanning != true && !controller.busy,
                     primary = true,
                 )
+                if ("sparrowScanReport" in controller.capabilities) {
+                    TextButton(controller::fullScan, enabled = status?.scanning != true && !controller.busy) {
+                        Text("Full verification scan")
+                    }
+                }
             }
             controller.librarySettings?.let { settings ->
                 SettingsDivider()
@@ -108,6 +152,18 @@ internal fun Management(controller: PlayerController) {
                         color = Muted,
                         fontSize = 13.sp,
                     )
+                }
+            }
+            controller.scanSettings?.let { settings ->
+                SettingsDivider()
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PreferenceToggle("Scan automatically on startup", settings.scanOnStart) {
+                        controller.saveScanSettings(settings.copy(scanOnStart = it))
+                    }
+                    PreferenceToggle("Fetch metadata online during scans", settings.onlineMetadata) {
+                        controller.saveScanSettings(settings.copy(onlineMetadata = it))
+                    }
+                    Text("Disabling online metadata keeps scans local. You can still start an explicit online refresh.", color = Muted, fontSize = 12.sp)
                 }
             }
         }
@@ -402,6 +458,9 @@ private fun AdminPreferenceDialog(c: PlayerController, values: Map<String, Strin
                 }
                 PreferenceToggle("Group releases by type", edited.groupArtistReleases) {
                     edited = edited.copy(groupArtistReleases = it)
+                }
+                PreferenceToggle("Prefer romanized artist names", edited.romanizedArtists) {
+                    edited = edited.copy(romanizedArtists = it)
                 }
                 Text("Background saturation · ${edited.backgroundSaturation}%")
                 Slider(

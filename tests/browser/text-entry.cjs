@@ -18,7 +18,7 @@ const expected = new Set([
   'search', 'release-year', 'music-roots', 'local-endpoint', 'remote-endpoint',
   'new-user-username', 'new-user-email', 'new-user-password',
   'plex-snapshot-path', 'plex-source', 'plex-path-mapping', 'playlist-name',
-  'artist-merge-search', 'metadata-name', 'metadata-title', 'metadata-originalYear',
+  'artist-merge-search', 'metadata-name', 'metadata-romanizedName', 'metadata-title', 'metadata-originalYear',
   'metadata-releaseTypes', 'metadata-label', 'metadata-year', 'metadata-artist',
   'metadata-genre', 'metadata-disc', 'metadata-position',
 ]);
@@ -32,7 +32,7 @@ async function freePort() {
   return port;
 }
 
-async function fixture() {
+async function fixture(large = false) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sparrow-text-entry-'));
   const port = await freePort();
   const origin = `http://127.0.0.1:${port}`;
@@ -57,6 +57,29 @@ async function fixture() {
         '-metadata', `album=${album}`, '-metadata', `title=${title}`, '-metadata', 'track=1',
         '-metadata', 'date=1995', path.join(folder, '01.flac')]);
       execFileSync(server, ['import', folder], {env});
+    }
+    if (large) {
+      // Synthetic catalog-only rows reproduce a large authenticated Home/Library
+      // without copying any personal music, account or listening data.
+      execFileSync('python3', ['-c', `import sqlite3,sys
+c=sqlite3.connect(sys.argv[1])
+def clone(table, original, changes):
+    row=dict(zip([x[1] for x in c.execute('pragma table_info('+table+')')], c.execute('select * from '+table+' where id=?',(original,)).fetchone()))
+    row.update(changes)
+    c.execute('insert into '+table+'('+','.join(row)+') values('+','.join('?' for _ in row)+')',list(row.values()))
+artist,group,edition,track=[c.execute('select id from '+t+' limit 1').fetchone()[0] for t in ('artist','album_group','edition','track')]
+for i in range(127):
+    clone('artist',artist,{'id':'synthetic-artist-'+str(i),'name':'Synthetic artist '+str(i)})
+for i in range(823):
+    group_id='synthetic-group-'+str(i)
+    edition_id='synthetic-edition-'+str(i)
+    clone('album_group',group,{'id':group_id,'artist_id':'synthetic-artist-'+str(i%127),'title':'Synthetic album '+str(i)})
+    clone('edition',edition,{'id':edition_id,'group_id':group_id,'folder':'/synthetic/'+str(i),'created':'2026-12-08T00:00:00Z'})
+    for j in range(14 if i<757 else 13):
+        tid='synthetic-track-'+str(i)+'-'+str(j)
+        clone('track',track,{'id':tid,'edition_id':edition_id,'path':'/synthetic/'+str(i)+'/'+str(j)+'.flac','title':'Synthetic track '+str(j)})
+c.commit()
+`, env.SPARROW_DB]);
     }
     const snapshot = path.join(root, 'plex.sqlite');
     execFileSync('python3', ['-c', `import sqlite3,sys
@@ -95,6 +118,75 @@ c.close()
     if (processHandle) processHandle.kill('SIGTERM');
     fs.rmSync(root, {recursive: true, force: true});
     throw error;
+  }
+}
+
+async function postLogin() {
+  const f = await fixture(true);
+  const browser = await webkit.launch();
+  let page;
+  const errors = [];
+  try {
+    const context = await browser.newContext({
+      viewport: {width: 390, height: 844}, deviceScaleFactor: 3, isMobile: true,
+      hasTouch: true, serviceWorkers: 'allow',
+    });
+    page = await context.newPage();
+    page.on('pageerror', error => errors.push(error.message));
+    await page.goto(f.origin + '/player/');
+    const field = id => page.locator(`[data-sparrow-field="${id}"]`);
+    const touch = async locator => {
+      await locator.waitFor({timeout: 30000});
+      const box = await locator.boundingBox();
+      await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+    };
+    await page.getByRole('button', {name: 'Create administrator'}).waitFor({timeout: 60000});
+    await field('setup-code').fill(f.code);
+    await field('login-username').fill(username);
+    await field('login-password').fill(password);
+    await page.getByRole('button', {name: 'Create administrator'}).click();
+    await page.getByRole('button', {name: 'Scan library', exact: true}).waitFor({timeout: 60000});
+    await page.goto(f.origin + '/player/offline.js');
+    await page.evaluate(async user => {
+      await fetch('/rest/deleteSparrowSession.view', {method: 'POST',
+        body: new URLSearchParams({sessionUser: user, v: '1.16.1', f: 'json', c: 'login-test'})});
+    }, username);
+    await page.goto(f.origin + '/player/');
+    await field('login-username').fill(username);
+    await field('login-password').fill(password);
+    await page.getByRole('button', {name: 'Sign in', exact: true}).click();
+    await page.getByRole('button', {name: 'Library', exact: true}).waitFor({timeout: 60000});
+    await touch(page.getByRole('button', {name: 'Home', exact: true}));
+    await page.getByText('MIXES FOR YOU', {exact: true}).waitFor({timeout: 30000});
+    await page.screenshot({path: path.join(os.tmpdir(), 'sparrow-webkit-post-login.png')});
+    const library = page.getByRole('button', {name: 'Library', exact: true});
+    await touch(library);
+    const entry = name => page.getByRole('button', {name: new RegExp(`^${name} \\d+`)});
+    await entry('Artists').waitFor({timeout: 30000});
+    for (const [name, first] of [['Artists', 'Field Artist'], ['Tracks', 'Field Track'], ['Albums', 'Field Album']]) {
+      const start = Date.now();
+      await touch(entry(name));
+      await page.getByRole('button', {name: new RegExp(first)})
+        .or(page.getByText(first, {exact: false})).first().waitFor({timeout: 30000});
+      console.log(`${name} first rows, large mobile WebKit fixture: ${Date.now() - start} ms`);
+      await touch(library);
+      await entry('Artists').waitFor({timeout: 30000});
+    }
+    await page.reload();
+    await page.getByRole('button', {name: 'Library', exact: true}).waitFor({timeout: 60000});
+    assert.equal(await page.locator('form#sparrow-sign-in').count(), 0);
+    assert.deepEqual(errors, []);
+    console.log('PASS mobile WebKit, large catalog, cookie sign-in, Home, Library, reload, service workers allowed');
+  } catch (error) {
+    console.error('WebKit errors:', errors);
+    if (page) {
+      console.error(await page.locator('body').ariaSnapshot());
+      await page.screenshot({path: path.join(os.tmpdir(), 'sparrow-webkit-post-login-failure.png')});
+    }
+    throw error;
+  } finally {
+    await browser.close();
+    await f.close();
   }
 }
 
@@ -328,7 +420,7 @@ async function run(engine, mobile) {
     const artist = (await rest('getArtist', {id: album.artistId})).artist;
     await visit('Library', {page: artist.name, artistId: artist.id});
     await click(btn('Edit artist metadata'));
-    await fields({'metadata-name': 'Corrected artist'});
+    await fields({'metadata-name': 'Corrected artist', 'metadata-romanizedName': 'Latin artist'});
     await click(btn('Merge artists…'));
     await edit('artist-merge-search', 'Other Artist');
 
@@ -406,4 +498,5 @@ function assertInventory() {
   if (mode === 'all' || mode === 'mobile') await run(chromium, true);
   if (mode === 'firefox') await run(firefox, false);
   if (mode === 'webkit') await run(webkit, true);
+  if (mode === 'webkit-login') await postLogin();
 })().catch(error => { console.error(error); process.exitCode = 1; });
