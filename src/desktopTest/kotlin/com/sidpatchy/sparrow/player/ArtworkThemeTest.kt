@@ -3,8 +3,39 @@ package com.sidpatchy.sparrow.player
 import androidx.compose.ui.graphics.*
 import kotlin.test.Test
 import kotlin.test.assertTrue
+import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
 
 class ArtworkThemeTest {
+    @Test
+    fun artworkRequestsLeaveCapacityForNavigationAndReleaseCancelledSlots() = runBlocking<Unit> {
+        val cache = ArtworkCache()
+        val started = Channel<Int>(Channel.UNLIMITED)
+        val release = CompletableDeferred<Unit>()
+        val loads = (0..5).map { index ->
+            async {
+                cache.load(index.toString() to 128) {
+                    started.send(index)
+                    release.await()
+                    ImageBitmap(1, 1)
+                }
+            }
+        }
+        try {
+            val first = withTimeout(5000) { List(4) { started.receive() } }
+            yield()
+            assertTrue(started.tryReceive().isFailure)
+            val cancelled = first.first()
+            loads[cancelled].cancelAndJoin()
+            val next = withTimeout(5000) { started.receive() }
+            assertTrue(next !in first)
+            release.complete(Unit)
+            loads.filterIndexed { index, _ -> index != cancelled }.awaitAll()
+        } finally {
+            release.complete(Unit)
+        }
+    }
+
     @Test
     fun blurPreservesHorizontalColorRegions() {
         val cover = ImageBitmap(64, 64)
