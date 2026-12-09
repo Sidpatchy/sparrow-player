@@ -99,7 +99,10 @@ private val LocalOffline = staticCompositionLocalOf { false }
 internal expect fun reducedMotion(): Boolean
 internal val LocalMobilePlayer = staticCompositionLocalOf { false }
 internal val LocalIosPlayer = staticCompositionLocalOf { false }
-internal val LocalNativeTabBar = staticCompositionLocalOf<(@Composable (Modifier) -> Unit)?> { null }
+internal val LocalIosDock = staticCompositionLocalOf<(@Composable (Modifier) -> Unit)?> { null }
+internal val iosTabHeight = 64.dp
+internal val iosMiniHeight = 52.dp
+internal val iosDockSpacing = 6.dp
 
 @Composable
 internal fun artwork(client: OpenSubsonicClient, id: String?, size: Int): ImageBitmap? {
@@ -343,7 +346,10 @@ fun PlayerScreen(
                                     modifier = Modifier.fillMaxSize(),
                                 ) {
                                     val visibility = this
-                                    Column(
+                                    val nativeDock = LocalIosDock.current
+                                    val dockHeight = iosTabHeight + iosDockSpacing +
+                                        (if (current == null) 0.dp else iosMiniHeight + iosDockSpacing)
+                                    Box(
                                         Modifier.fillMaxSize()
                                             .then(
                                                 if (expanded || sheetOpen)
@@ -358,38 +364,45 @@ fun PlayerScreen(
                                                     ?: controller.selectedPlaylist?.id
                                                     ?: controller.selectedArtist?.id
                                                     ?: "")
-                                        BrowsePageCrossfade(
-                                            pageKey,
-                                            reduceMotion,
-                                            Modifier.weight(1f).fillMaxWidth(),
-                                        ) {
-                                            Column(Modifier.fillMaxSize()) {
-                                                Header(controller)
-                                                if (controller.busy)
-                                                    LinearProgressIndicator(
-                                                        Modifier.fillMaxWidth().height(2.dp)
-                                                    )
-                                                Box(Modifier.weight(1f).fillMaxWidth()) {
-                                                    holder.SaveableStateProvider(pageKey) {
-                                                        Content(controller, connection)
+                                        Column(Modifier.fillMaxSize()) {
+                                            BrowsePageCrossfade(
+                                                pageKey,
+                                                reduceMotion,
+                                                Modifier.weight(1f).fillMaxWidth(),
+                                            ) {
+                                                Column(Modifier.fillMaxSize()) {
+                                                    Header(controller)
+                                                    if (controller.busy)
+                                                        LinearProgressIndicator(
+                                                            Modifier.fillMaxWidth().height(2.dp)
+                                                        )
+                                                    Box(Modifier.weight(1f).fillMaxWidth()) {
+                                                        holder.SaveableStateProvider(pageKey) {
+                                                            Content(controller, connection, if (nativeDock != null) dockHeight else 0.dp)
+                                                        }
                                                     }
                                                 }
                                             }
-                                        }
-                                        if (current != null)
-                                            MiniPlayer(
-                                                controller,
-                                                connection,
-                                                if (moveCover)
-                                                    Modifier.sharedElement(
-                                                        rememberSharedContentState("playing-cover"),
-                                                        visibility,
-                                                    )
-                                                else Modifier,
-                                            ) {
-                                                expanded = true
+                                            if (nativeDock == null) {
+                                                if (current != null)
+                                                    MiniPlayer(
+                                                        controller,
+                                                        connection,
+                                                        if (moveCover)
+                                                            Modifier.sharedElement(
+                                                                rememberSharedContentState("playing-cover"),
+                                                                visibility,
+                                                            )
+                                                        else Modifier,
+                                                    ) { expanded = true }
+                                                BottomNavigation(controller)
                                             }
-                                        BottomNavigation(controller, covered = expanded || sheetOpen)
+                                        }
+                                        // UIKit needs to sit above the canvas to sample the artwork through the glass.
+                                        // Remove it when a Compose sheet, dialog or Now Playing covers it.
+                                        if (nativeDock != null && !expanded && !sheetOpen && !controller.dialogOpen && controller.error == null)
+                                            nativeDock(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                                                .padding(start = 16.dp, end = 16.dp, bottom = iosDockSpacing))
                                     }
                                 }
                                 AnimatedVisibility(
@@ -544,14 +557,7 @@ private fun Header(c: PlayerController) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun BottomNavigation(c: PlayerController, covered: Boolean) {
-    val nativeBar = LocalNativeTabBar.current
-    if (nativeBar != null) {
-        val bar = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).height(52.dp)
-        // Native glass sits above the canvas; keep its space without covering a modal.
-        if (covered || c.dialogOpen || c.error != null) Spacer(bar) else nativeBar(bar)
-        return
-    }
+private fun BottomNavigation(c: PlayerController) {
     val tabs =
         listOf(
             "Home" to Res.drawable.ic_home,
@@ -641,7 +647,18 @@ private fun BottomNavigation(c: PlayerController, covered: Boolean) {
 }
 
 @Composable
-private fun Content(c: PlayerController, client: OpenSubsonicClient) {
+private fun Content(c: PlayerController, client: OpenSubsonicClient, dockInset: Dp) {
+    if (c.page == "Artists" && c.selectedArtist == null && c.selectedAlbum == null && c.selectedPlaylist == null) {
+        Artists(c, client, dockInset)
+        return
+    }
+    Box(Modifier.fillMaxSize().padding(bottom = dockInset)) {
+        BrowseContent(c, client)
+    }
+}
+
+@Composable
+private fun BrowseContent(c: PlayerController, client: OpenSubsonicClient) {
     when {
         c.selectedAlbum != null -> AlbumDetail(c, client, c.selectedAlbum!!)
         c.selectedArtist != null -> ArtistDetail(c, client, c.selectedArtist!!)
@@ -654,7 +671,6 @@ private fun Content(c: PlayerController, client: OpenSubsonicClient) {
             }
         c.page == "Home" -> Home(c, client)
         c.page == "Library" -> Library(c)
-        c.page == "Artists" -> Artists(c, client)
         c.page == "Playlists" ->
             LazyColumn(state = rememberSessionList(c, c.scrollKey("main"))) {
                 items(c.playlists) { list ->
@@ -941,7 +957,7 @@ private fun Toolbar(
 }
 
 @Composable
-private fun Artists(c: PlayerController, client: OpenSubsonicClient) {
+private fun Artists(c: PlayerController, client: OpenSubsonicClient, dockInset: Dp) {
     val romanized = LocalRomanizedArtists.current
     val artists =
         remember(c.artists, c.descending, romanized) {
@@ -959,12 +975,12 @@ private fun Artists(c: PlayerController, client: OpenSubsonicClient) {
         )
         Row(Modifier.weight(1f).fillMaxWidth()) {
             LazyVerticalGrid(
-                GridCells.Adaptive(120.dp),
+                GridCells.Adaptive(96.dp),
                 Modifier.weight(1f),
                 state = grid,
-                contentPadding = PaddingValues(horizontal = 15.dp, vertical = 15.dp),
-                horizontalArrangement = Arrangement.spacedBy(15.dp),
-                verticalArrangement = Arrangement.spacedBy(20.dp),
+                contentPadding = PaddingValues(start = 12.dp, end = 6.dp, top = 12.dp, bottom = dockInset + 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 items(artists, key = { it.id }) { artist ->
                     Column(
@@ -982,16 +998,21 @@ private fun Artists(c: PlayerController, client: OpenSubsonicClient) {
                         )
                         Text(
                             artist.displayName,
-                            Modifier.padding(top = 8.dp),
-                            fontSize = 15.sp,
+                            Modifier.padding(top = 6.dp),
+                            fontSize = 14.sp,
+                            lineHeight = 17.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
+                        artist.genre?.takeIf { it.isNotBlank() }?.let { genre ->
+                            Text(genre, color = Muted, fontSize = 12.sp, lineHeight = 15.sp,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
                     }
                 }
             }
             Column(
-                Modifier.width(20.dp).fillMaxHeight().padding(vertical = 10.dp),
+                Modifier.width(20.dp).fillMaxHeight().padding(top = 10.dp, bottom = dockInset + 10.dp),
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
@@ -1690,14 +1711,6 @@ internal fun duration(ms: Long): String {
 }
 
 @Composable
-private fun Modifier.iosBar(shape: RoundedCornerShape): Modifier {
-    val tint = lerp(LocalPalette.current.mini, Color.White, .13f)
-    return clip(shape)
-        .background(Brush.verticalGradient(listOf(tint.copy(alpha = .82f), Color.Black.copy(alpha = .42f))))
-        .border(1.dp, Color.White.copy(alpha = .17f), shape)
-}
-
-@Composable
 private fun MiniPlayer(
     c: PlayerController,
     client: OpenSubsonicClient,
@@ -1708,22 +1721,19 @@ private fun MiniPlayer(
     val displayPosition = rememberPlaybackPosition(c)
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val showPrevious = maxWidth >= 500.dp
-        val ios = LocalIosPlayer.current
-        val bar = if (ios) Modifier.padding(horizontal = 12.dp).iosBar(RoundedCornerShape(16.dp))
-        else Modifier.background(LocalPalette.current.mini)
-        Column(Modifier.fillMaxWidth().then(bar)) {
+        Column(Modifier.fillMaxWidth().background(LocalPalette.current.mini)) {
             LinearProgressIndicator(
                 progress = {
                     (displayPosition.value / (t.duration * 1000L).coerceAtLeast(1))
                         .toFloat()
                         .coerceIn(0f, 1f)
                 },
-                modifier = Modifier.fillMaxWidth().padding(horizontal = if (ios) 15.dp else 0.dp).height(3.dp),
+                modifier = Modifier.fillMaxWidth().height(3.dp),
                 color = LocalPalette.current.accent,
                 trackColor = Color.Transparent,
             )
             Row(
-                Modifier.fillMaxWidth().height(if (ios) 49.dp else 57.dp).padding(start = if (ios) 8.dp else 0.dp),
+                Modifier.fillMaxWidth().height(57.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Row(
@@ -1734,12 +1744,11 @@ private fun MiniPlayer(
                     Art(
                         client,
                         t.coverArt,
-                        coverMotion.size(if (ios) 45.dp else 57.dp)
+                        coverMotion.size(57.dp)
                             .clickable(enabled = t.albumId != null, role = Role.Button) {
                                 if (c.expanded) c.openPlayingAlbum(t) else c.openTrackAlbum(t)
                             }
-                            .semantics { contentDescription = "Open ${t.album}" }
-                            .then(if (ios) Modifier.padding(4.dp).clip(RoundedCornerShape(5.dp)) else Modifier),
+                            .semantics { contentDescription = "Open ${t.album}" },
                         size = 320,
                     )
                     Column(

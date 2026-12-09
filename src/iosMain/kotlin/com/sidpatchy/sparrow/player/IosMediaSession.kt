@@ -20,6 +20,7 @@ import platform.darwin.dispatch_async
 import platform.darwin.dispatch_get_main_queue
 
 private data class CoverRequest(val client: OpenSubsonicClient, val id: String, val offline: Boolean)
+private data class IosCover(val source: CoverRequest, val image: UIImage, val artwork: MPMediaItemArtwork)
 
 private fun PlayerController.coverRequest(): CoverRequest? {
     val connection = client ?: return null
@@ -41,7 +42,8 @@ private suspend fun coverImage(read: suspend () -> ByteArray?): UIImage? {
 }
 
 @Composable
-internal fun IosMediaSession(c: PlayerController) {
+internal fun IosMediaSession(c: PlayerController): UIImage? {
+    var cover by remember(c) { mutableStateOf<IosCover?>(null) }
     val info = MPNowPlayingInfoCenter.defaultCenter()
     val commands = MPRemoteCommandCenter.sharedCommandCenter()
     DisposableEffect(c) {
@@ -72,7 +74,6 @@ internal fun IosMediaSession(c: PlayerController) {
                 commands.nextTrackCommand.enabled = next
             }
         }
-        var cover by mutableStateOf<Pair<CoverRequest, MPMediaItemArtwork>?>(null)
         launch {
             snapshotFlow { c.coverRequest() }.collectLatest { request ->
                 cover = null
@@ -83,9 +84,10 @@ internal fun IosMediaSession(c: PlayerController) {
                         if (cached != null || request.offline) cached
                         else coverImage { request.client.coverArt(request.id, 600) }
                     } ?: return@collectLatest
-                cover = request to MPMediaItemArtwork(boundsSize = image.size) { size ->
+                val artwork = MPMediaItemArtwork(boundsSize = image.size) { size ->
                     image.imageByPreparingThumbnailOfSize(size) ?: image
                 }
+                cover = IosCover(request, image, artwork)
             }
         }
         // Keep publishing while the UI is suspended. A new track's text needn't wait for the
@@ -101,11 +103,12 @@ internal fun IosMediaSession(c: PlayerController) {
                     put(MPMediaItemPropertyPlaybackDuration, track.duration)
                     put(MPNowPlayingInfoPropertyElapsedPlaybackTime, c.position / 1000)
                     put(MPNowPlayingInfoPropertyPlaybackRate, if (c.playing) 1.0 else 0.0)
-                    cover?.let { (source, artwork) ->
-                        if (source == c.coverRequest()) put(MPMediaItemPropertyArtwork, artwork)
+                    cover?.let {
+                        if (it.source == c.coverRequest()) put(MPMediaItemPropertyArtwork, it.artwork)
                     }
                 }
             }
         }.collect { info.nowPlayingInfo = it }
     }
+    return cover?.takeIf { it.source == c.coverRequest() }?.image
 }

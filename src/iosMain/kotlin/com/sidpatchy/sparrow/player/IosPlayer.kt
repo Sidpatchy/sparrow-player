@@ -107,8 +107,8 @@ fun playerViewController(tabBarMaterial: () -> UIVisualEffect): UIViewController
                 }
             }
         }
-        IosMediaSession(c)
-        CompositionLocalProvider(LocalNativeTabBar provides { modifier -> IosTabBar(c, modifier, tabBarMaterial) }) {
+        val cover = IosMediaSession(c)
+        CompositionLocalProvider(LocalIosDock provides { modifier -> IosDock(c, modifier, cover, tabBarMaterial) }) {
             MobileScreen(c, ios = true) { depth, action ->
                 gesture.enabled = depth > 0 && !c.dialogOpen
                 back.navigate = action

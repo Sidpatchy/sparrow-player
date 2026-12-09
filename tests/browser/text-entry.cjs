@@ -243,6 +243,14 @@ async function postLogin(engine = webkit) {
       await page.getByRole('button', {name: new RegExp(first)})
         .or(page.getByText(first, {exact: false})).first().waitFor({timeout: 30000});
       console.log(`${name} first rows, large mobile ${engine.name()} fixture: ${Date.now() - start} ms`);
+      if (name === 'Artists') {
+        const artistBounds = title => page.getByText(title, {exact: true}).first().boundingBox();
+        const [a, b, c, nextRow] = await Promise.all(
+          ['Field Artist', 'Other Artist', 'Synthetic artist 0', 'Synthetic artist 1'].map(artistBounds)
+        );
+        assert(a.x < b.x && b.x < c.x && Math.abs(a.y - c.y) < 2 && nextRow.y > c.y,
+          'A 390-point phone should fit three artists before wrapping');
+      }
       await touch(library);
       await entry('Artists').waitFor({timeout: 30000});
     }
