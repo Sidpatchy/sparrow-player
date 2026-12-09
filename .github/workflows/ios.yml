@@ -8,7 +8,7 @@ on:
       testflight:
         description: Sign and upload this build to TestFlight
         type: boolean
-        default: false
+        default: true
       xtool:
         description: Also publish the device framework and resources for local xtool builds
         type: boolean
@@ -47,12 +47,12 @@ jobs:
           xcodebuild -create-xcframework \
             -framework "$PWD/build/bin/iosArm64/releaseFramework/SparrowPlayer.framework" \
             -output "$PWD/ios/Frameworks/SparrowPlayer.xcframework"
-      - name: Package framework for xtool or TestFlight
-        if: inputs.xtool || (inputs.testflight && github.ref == 'refs/heads/main')
+      - name: Package framework for xtool
+        if: inputs.xtool
         working-directory: sparrow-player/ios
         run: ditto -c -k --keepParent Frameworks "$RUNNER_TEMP/Frameworks.zip"
       - uses: actions/upload-artifact@v4
-        if: inputs.xtool || (inputs.testflight && github.ref == 'refs/heads/main')
+        if: inputs.xtool
         with:
           name: ios-frameworks
           path: ${{ runner.temp }}/Frameworks.zip
@@ -76,54 +76,51 @@ jobs:
 
   testflight:
     needs: build
-    if: github.event_name == 'workflow_dispatch' && inputs.testflight && github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.testflight))
     runs-on: macos-26
     environment: testflight
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: ios-frameworks
+          name: sparrow-ios-unsigned
           path: ${{ runner.temp }}
-      - uses: apple-actions/import-codesign-certs@v3
+      - uses: apple-actions/import-codesign-certs@63fff01cd422d4b7b855d40ca1e9d34d2de9427d # v3
         with:
           p12-file-base64: ${{ secrets.IOS_DISTRIBUTION_P12 }}
           p12-password: ${{ secrets.IOS_DISTRIBUTION_PASSWORD }}
-      - name: Archive and upload
-        working-directory: ios
+      - name: Sign the device IPA
+        working-directory: ${{ runner.temp }}
         env:
           PROFILE_BASE64: ${{ secrets.IOS_PROVISIONING_PROFILE }}
           TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
-          ASC_KEY_ID: ${{ vars.ASC_KEY_ID }}
-          ASC_ISSUER_ID: ${{ vars.ASC_ISSUER_ID }}
-          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
         run: |
           set -eu
           umask 077
-          ditto -x -k "$RUNNER_TEMP/Frameworks.zip" .
-          command -v xcodegen || brew install xcodegen
-          xcodegen generate
-          printf '%s' "$PROFILE_BASE64" | base64 -D > "$RUNNER_TEMP/profile.mobileprovision"
-          security cms -D -i "$RUNNER_TEMP/profile.mobileprovision" > "$RUNNER_TEMP/profile.plist"
-          uuid=$(/usr/libexec/PlistBuddy -c 'Print UUID' "$RUNNER_TEMP/profile.plist")
-          profileName=$(/usr/libexec/PlistBuddy -c 'Print Name' "$RUNNER_TEMP/profile.plist")
-          profiles="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
-          mkdir -p "$profiles"
-          cp "$RUNNER_TEMP/profile.mobileprovision" "$profiles/$uuid.mobileprovision"
-          xcodebuild -project Sparrow.xcodeproj -scheme Sparrow -configuration Release \
-            -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/Sparrow.xcarchive" \
-            DEVELOPMENT_TEAM="$TEAM_ID" CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="Apple Distribution" \
-            PROVISIONING_PROFILE_SPECIFIER="$profileName" CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" archive
-          exportPlist="$RUNNER_TEMP/export.plist"
-          plutil -create xml1 "$exportPlist"
-          plutil -insert method -string app-store-connect "$exportPlist"
-          plutil -insert destination -string upload "$exportPlist"
-          plutil -insert signingStyle -string manual "$exportPlist"
-          plutil -insert teamID -string "$TEAM_ID" "$exportPlist"
-          plutil -insert provisioningProfiles -xml '<dict/>' "$exportPlist"
-          /usr/libexec/PlistBuddy -c "Add :provisioningProfiles:com.sidpatchy.sparrow.player string $uuid" "$exportPlist"
-          printf '%s\n' "$ASC_PRIVATE_KEY" > "$RUNNER_TEMP/AuthKey.p8"
-          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/Sparrow.xcarchive" \
-            -exportPath "$RUNNER_TEMP/export" -exportOptionsPlist "$exportPlist" \
-            -authenticationKeyPath "$RUNNER_TEMP/AuthKey.p8" \
-            -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID"
+          ditto -x -k Sparrow-unsigned.ipa .
+          app=Payload/Sparrow.app
+          bundle=$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")
+          test "$bundle" = com.sidpatchy.sparrow.player
+          printf '%s' "$PROFILE_BASE64" | base64 -D > "$app/embedded.mobileprovision"
+          security cms -D -i "$app/embedded.mobileprovision" -o profile.plist
+          plutil -extract Entitlements xml1 -o entitlements.plist profile.plist
+          app_id=$(plutil -extract application-identifier raw entitlements.plist)
+          test "$app_id" = "$TEAM_ID.$bundle"
+          test "$(plutil -extract get-task-allow raw entitlements.plist)" = false
+          test "$(plutil -extract beta-reports-active raw entitlements.plist)" = true
+          # The profile permits a wildcard group; the app uses only its own keychain group.
+          plutil -replace keychain-access-groups -json "[\"$app_id\"]" entitlements.plist
+          for framework in "$app"/Frameworks/*.framework; do
+            codesign --force --sign 'Apple Distribution' --timestamp=none "$framework"
+          done
+          codesign --force --sign 'Apple Distribution' --timestamp=none \
+            --entitlements entitlements.plist --generate-entitlement-der "$app"
+          codesign --verify --deep --strict "$app"
+          ditto -c -k --keepParent Payload Sparrow-TestFlight.ipa
+      - name: Upload to TestFlight
+        uses: apple-actions/upload-testflight-build@665328adbecbc3ad929d3da710696d928b8a7ba9 # v5.9.0
+        with:
+          app-path: ${{ runner.temp }}/Sparrow-TestFlight.ipa
+          issuer-id: ${{ vars.ASC_ISSUER_ID }}
+          api-key-id: ${{ vars.ASC_KEY_ID }}
+          api-private-key: ${{ secrets.ASC_PRIVATE_KEY }}
+          wait-for-processing: 'false'

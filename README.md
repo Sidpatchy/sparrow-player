@@ -39,9 +39,10 @@ queue management, seeking, sign-in and settings use the shared controller.
   To use Xcode on macOS with the same inputs, run `xcodegen generate` in `ios/`
   and open `Sparrow.xcodeproj`. The deployment target is iOS 17.
 
-The **iOS** GitHub Actions workflow builds for iPhone devices and publishes only
-`sparrow-ios-unsigned` on pull requests and pushes to `main`. An unsigned IPA is a build
-artifact; physical devices require signing. The workflow checks out
+The **iOS** GitHub Actions workflow builds for iPhone devices. Pull requests produce
+only the `sparrow-ios-unsigned` artifact. On pushes to `main`, a separate job signs
+that build and uploads it to TestFlight. Manual runs on `main` also upload by default;
+uncheck **testflight** for a build without an upload. The workflow checks out
 `Sidpatchy/sparrow-sdk` alongside the player using a read-only deploy key on the
 SDK repository. Its private key is the `SPARROW_SDK_DEPLOY_KEY` Actions secret
 in the player repository.
@@ -50,8 +51,7 @@ For TestFlight, register `com.sidpatchy.sparrow.player` in App Store Connect.
 Configure the `testflight` GitHub environment with variables `APPLE_TEAM_ID`,
 `ASC_KEY_ID`, `ASC_ISSUER_ID`, and secrets `ASC_PRIVATE_KEY` (the `.p8` text),
 `IOS_DISTRIBUTION_P12`, `IOS_DISTRIBUTION_PASSWORD`, and `IOS_PROVISIONING_PROFILE`
-(the `.p12` and App Store distribution profile are base64 encoded). Dispatch the
-**iOS** workflow on `main` with **testflight** enabled to sign and upload.
+(the `.p12` and App Store distribution profile are base64 encoded).
 
 ## Linux
 
