@@ -14,6 +14,7 @@ tasks
             val root = layout.buildDirectory.dir("dist/wasmJs/productionExecutable").get().asFile
             val worker = root.resolve("offline-worker.js")
             val template = file("src/wasmJsMain/resources/offline-worker.js").readText()
+            val indexTemplate = file("src/wasmJsMain/resources/index.html").readText()
             val assets =
                 root
                     .walkTopDown()
@@ -22,10 +23,14 @@ tasks
                     .sorted()
                     .toList()
             val hash = MessageDigest.getInstance("SHA-256")
+            hash.update(template.toByteArray())
             for (asset in assets) {
                 hash.update(asset.toByteArray())
-                hash.update(root.resolve(asset).readBytes())
+                hash.update(if (asset == "index.html") indexTemplate.toByteArray() else root.resolve(asset).readBytes())
             }
+            val buildId = hash.digest().joinToString("") { "%02x".format(it) }.take(20)
+            val index = root.resolve("index.html")
+            index.writeText(indexTemplate.replace("BUILD_ID", buildId))
             worker.writeText(
                 template
                     .replace(
@@ -34,7 +39,7 @@ tasks
                     )
                     .replace(
                         "BUILD_ID",
-                        hash.digest().joinToString("") { "%02x".format(it) }.take(20),
+                        buildId,
                     )
             )
         }

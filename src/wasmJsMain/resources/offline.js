@@ -102,4 +102,5 @@ globalThis.sparrowOffline = (() => {
   };
 })();
 if ("serviceWorker" in navigator)
-  navigator.serviceWorker.register("./offline-worker.js").catch(() => {});
+  navigator.serviceWorker.register("./offline-worker.js", {updateViaCache: "none"})
+    .then(registration => registration.update()).catch(() => {});
