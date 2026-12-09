@@ -19,6 +19,7 @@ self.addEventListener("fetch", e => {
 
 async function run(engine) {
   let release = 'legacy';
+  let stallNavigation = false;
   const server = http.createServer((req, res) => {
     const name = new URL(req.url, 'http://localhost').pathname.split('/').pop() || 'index.html';
     const register = release === 'legacy'
@@ -32,11 +33,17 @@ async function run(engine) {
         .replace('BUILD_ID', release),
     };
     if (!(name in files)) { res.writeHead(404).end(); return; }
-    res.writeHead(200, {
-      'Content-Type': name.endsWith('.js') ? 'application/javascript' : 'text/html',
-      'Cache-Control': 'no-cache',
-    });
-    res.end(files[name]);
+    const respond = () => {
+      res.writeHead(200, {
+        'Content-Type': name.endsWith('.js') ? 'application/javascript' : 'text/html',
+        'Cache-Control': 'no-cache',
+      });
+      res.end(files[name]);
+    };
+    if (stallNavigation && name === 'index.html') {
+      const timer = setTimeout(respond, 10000);
+      res.on('close', () => clearTimeout(timer));
+    } else respond();
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const url = `http://127.0.0.1:${server.address().port}/player/`;
@@ -86,6 +93,12 @@ async function run(engine) {
         (await caches.keys()).includes('sparrow-shell-second');
     });
     assert.equal(await tab.evaluate(async () => (await (await fetch('app.js?build=first')).text()).includes('"first"')), true);
+    stallNavigation = true;
+    const stalled = Date.now();
+    await tab.reload();
+    assert.equal(await tab.evaluate(() => window.release), 'second');
+    assert(Date.now() - stalled < 7000, 'Cached page should not wait for a stalled server');
+    stallNavigation = false;
     await context.setOffline(true);
     await tab.reload();
     assert.equal(await tab.evaluate(() => window.release), 'second');

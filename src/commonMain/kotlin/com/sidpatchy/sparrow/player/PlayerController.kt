@@ -212,6 +212,8 @@ class PlayerController(
 
     internal var restoring by mutableStateOf(false)
         private set
+    internal var connectionUnavailable by mutableStateOf(false)
+        private set
 
     internal fun attachPersistence(store: PlayerSessionStore) {
         music.attach(store)
@@ -510,6 +512,7 @@ class PlayerController(
 
     private fun safeError(failure: Throwable): String =
         when (failure) {
+            is TransportUnavailable -> "Couldn't reach your server. Check the connection and try again."
             is SubsonicException,
             is HttpFailure,
             is IllegalArgumentException,
@@ -620,6 +623,8 @@ class PlayerController(
 
     fun restoreLastSession() = task {
         val saved = savedConnection
+        connectionUnavailable = false
+        if (client == null) restoring = true
         try {
             if (
                 saved != null &&
@@ -641,7 +646,7 @@ class PlayerController(
                 restoring = false
             }
             if (browserOrigin != null) {
-                if (!restoreBrowserSession() && offline) requireSignIn()
+                if (!restoreBrowserSessionWithRetry() && offline) requireSignIn()
             } else {
                 if (saved == null) return@task
                 val secret = sessionStore?.credential(saved)
@@ -662,13 +667,20 @@ class PlayerController(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (!offline || !unreachable(e)) {
+            if (browserOrigin != null && client == null && unreachable(e)) {
+                connectionUnavailable = true
+            } else if (!offline || !unreachable(e)) {
                 if (offline && (e is SubsonicException || e is HttpFailure)) requireSignIn()
                 throw e
             }
         } finally {
             restoring = false
         }
+    }
+
+    internal fun signInManually() {
+        connectionUnavailable = false
+        error = null
     }
 
     private fun unreachable(e: Exception) =
@@ -822,16 +834,34 @@ class PlayerController(
     private suspend fun restoreBrowserSession(): Boolean {
         val origin = browserOrigin ?: return false
         val connection = endpointClient(origin, Credentials.CookieSession())
-        if (!supportsBrowserSession(connection)) return false
-        val username =
-            try {
-                SparrowClient(connection).browserSession()
-            } catch (failure: SubsonicException) {
-                if (failure.code == 40 || failure.code == 44) return false
-                throw failure
+        val username = try {
+            withTimeout(8000) {
+                if (!supportsBrowserSession(connection)) return@withTimeout null
+                try {
+                    SparrowClient(connection).browserSession()
+                } catch (failure: SubsonicException) {
+                    if (failure.code == 40 || failure.code == 44) null else throw failure
+                }
             }
+        } catch (failure: TimeoutCancellationException) {
+            throw TransportUnavailable(failure)
+        } ?: return false
         connect(endpointClient(origin, Credentials.CookieSession(username)), username)
         return true
+    }
+
+    private suspend fun restoreBrowserSessionWithRetry(): Boolean {
+        repeat(3) { attempt ->
+            try {
+                return restoreBrowserSession()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                if (!unreachable(failure) || client != null && !offline || attempt == 2) throw failure
+                delay((attempt + 1) * 500L)
+            }
+        }
+        return false
     }
 
     fun loginOidc(url: String) = task {

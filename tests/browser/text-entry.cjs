@@ -140,9 +140,9 @@ c.close()
   }
 }
 
-async function postLogin() {
+async function postLogin(engine = webkit) {
   const f = await fixture(true);
-  const browser = await webkit.launch();
+  const browser = await engine.launch();
   let page;
   const errors = [];
   try {
@@ -187,7 +187,7 @@ async function postLogin() {
       await touch(entry(name));
       await page.getByRole('button', {name: new RegExp(first)})
         .or(page.getByText(first, {exact: false})).first().waitFor({timeout: 30000});
-      console.log(`${name} first rows, large mobile WebKit fixture: ${Date.now() - start} ms`);
+      console.log(`${name} first rows, large mobile ${engine.name()} fixture: ${Date.now() - start} ms`);
       await touch(library);
       await entry('Artists').waitFor({timeout: 30000});
     }
@@ -195,10 +195,37 @@ async function postLogin() {
     await page.getByRole('button', {name: 'Library', exact: true}).waitFor({timeout: 60000});
     assert.equal(await page.locator('form#sparrow-sign-in').count(), 0);
     await page.waitForFunction(() => navigator.serviceWorker?.controller != null, {}, {timeout: 30000});
+    // Playwright cannot intercept requests from a service-worker-controlled
+    // page. Retain the cookie session in a separate context for transport tests.
+    const recoveryContext = await browser.newContext({
+      viewport: {width: 390, height: 844}, deviceScaleFactor: 3, isMobile: true,
+      hasTouch: true, serviceWorkers: 'block', storageState: await context.storageState(),
+    });
+    page = await recoveryContext.newPage();
+    page.on('pageerror', error => errors.push(error.message));
+    const recoveredLibrary = page.getByRole('button', {name: 'Library', exact: true});
+    // A rejected session fetch must not be mistaken for an expired sign-in.
+    let failures = 0;
+    const sessionRoute = /\/rest\/getSparrowSession\.view(?:\?|$)/;
+    await page.route(sessionRoute, route => ++failures <= 2 ? route.abort() : route.continue());
+    await page.goto(f.origin + '/player/');
+    await recoveredLibrary.waitFor({timeout: 60000});
+    assert.equal(failures, 3);
+    assert.equal(await page.locator('form#sparrow-sign-in').count(), 0);
+    await page.unroute(sessionRoute);
+    await page.route(sessionRoute, route => route.abort());
+    await page.reload();
+    const retry = page.getByRole('button', {name: 'Retry connection'});
+    await retry.waitFor({timeout: 60000});
+    assert.equal(await page.locator('form#sparrow-sign-in').count(), 0);
+    await page.unroute(sessionRoute);
+    await touch(retry);
+    await recoveredLibrary.waitFor({timeout: 60000});
+    assert.equal(await page.locator('form#sparrow-sign-in').count(), 0);
     assert.deepEqual(errors, []);
-    console.log('PASS mobile WebKit, large catalog, cookie sign-in, Home, Library, reload, service workers allowed');
+    console.log(`PASS mobile ${engine.name()}, large catalog, cookie sign-in, Home, Library, reload, connection recovery`);
   } catch (error) {
-    console.error('WebKit errors:', errors);
+    console.error(`${engine.name()} errors:`, errors);
     if (page) {
       console.error(await page.locator('body').ariaSnapshot());
       await page.screenshot({path: path.join(os.tmpdir(), 'sparrow-webkit-post-login-failure.png')});
@@ -635,4 +662,5 @@ function assertInventory() {
   if (mode === 'firefox') await run(firefox, false);
   if (mode === 'webkit') await run(webkit, true);
   if (mode === 'webkit-login') await postLogin();
+  if (mode === 'chromium-login') await postLogin(chromium);
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -289,7 +289,22 @@ fun PlayerScreen(
                         )
                         if (controller.restoring) {
                             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                CircularProgressIndicator(Modifier.size(30.dp))
+                                Column(horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    CircularProgressIndicator(Modifier.size(30.dp))
+                                    Text("Connecting to your server…", color = Muted)
+                                }
+                            }
+                        } else if (connection == null && controller.connectionUnavailable) {
+                            Column(
+                                Modifier.fillMaxSize().padding(24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+                            ) {
+                                Text("Can't reach your server", fontWeight = FontWeight.SemiBold, fontSize = 20.sp)
+                                Text("Your session may still be valid. Try connecting again.", color = Muted)
+                                FlatButton("Retry connection", controller::restoreLastSession, primary = true)
+                                TextButton(controller::signInManually) { Text("Sign in manually") }
                             }
                         } else if (connection == null) Login(controller, initialServer)
                         else {
