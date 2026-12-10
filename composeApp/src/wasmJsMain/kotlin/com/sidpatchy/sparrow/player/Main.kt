@@ -8,6 +8,7 @@ import kotlin.js.JsString
 import kotlin.js.toJsString
 import kotlinx.browser.document
 import kotlinx.browser.window
+import kotlinx.coroutines.await
 import org.w3c.dom.Element
 import org.w3c.dom.events.Event
 import org.w3c.dom.events.KeyboardEvent
@@ -73,16 +74,20 @@ fun main() {
     ComposeViewport(document.body!!) {
         val scope = rememberCoroutineScope()
         val controller = remember {
+            val audio = BrowserAudioEngine()
             PlayerController(
                     scope,
                     browserHttpClient(),
-                    BrowserAudioEngine(),
+                    audio,
                     window.location.origin,
                     browserSessionsAllowed = browserSecureContext(),
                 ) { url ->
                     window.open(url, "_blank")
                 }
-                .apply { attachPersistence(PlayerSessionStore(BrowserPlayerStorage)) }
+                .apply {
+                    audio.onMediaEvent = debugLog::media
+                    attachPersistence(PlayerSessionStore(BrowserPlayerStorage))
+                }
         }
         LaunchedEffect(controller) { controller.restoreLastSession() }
         LaunchedEffect(Unit) { startupReady() }
@@ -110,7 +115,11 @@ fun main() {
             window.addEventListener("popstate", listener)
             onDispose { window.removeEventListener("popstate", listener) }
         }
-        PlayerScreen(controller, window.location.origin, navigation::update)
+        CompositionLocalProvider(LocalDebugLogCopy provides { text ->
+            runCatching { window.navigator.clipboard.writeText(text).await() }.isSuccess
+        }) {
+            PlayerScreen(controller, window.location.origin, navigation::update)
+        }
     }
 }
 

@@ -169,7 +169,11 @@ internal fun DownloadQuality.playableOnDevice(track: Track, supportsOggOpus: Boo
     else this
 }
 
-internal class OfflineMusic(private val scope: CoroutineScope, private val supportsOggOpus: Boolean = true) {
+internal class OfflineMusic(
+    private val scope: CoroutineScope,
+    private val supportsOggOpus: Boolean = true,
+    private val debugLog: PlayerDebugLog = PlayerDebugLog(),
+) {
     val downloadFormats = if (supportsOggOpus) listOf("original", "opus", "mp3") else listOf("original", "mp3")
     private var store: PlayerSessionStore? = null
     private var owner: SavedConnection? = null
@@ -464,7 +468,10 @@ internal class OfflineMusic(private val scope: CoroutineScope, private val suppo
                     else if (quality.format == "original") client.downloadUrl(id)
                     else SparrowClient(client).downloadUrl(id, quality.format, quality.kbps)
                 val fileKey = key(identity, id, quality)
-                val size = MediaFiles.fetch(fileKey, client, url)
+                val transfer = if (id in pinnedIds) "Pinned download" else "Queue cache download"
+                val size = debugLog.track(transfer, { "saved $it bytes" }) {
+                    MediaFiles.fetch(fileKey, client, url)
+                }
                 if (
                     id !in pinnedIds &&
                         cacheBytes - (old?.bytes ?: 0) + size > prefs.cacheMiB * 1024L * 1024

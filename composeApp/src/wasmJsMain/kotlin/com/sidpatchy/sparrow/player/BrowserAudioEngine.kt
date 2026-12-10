@@ -18,6 +18,25 @@ class BrowserAudioEngine : AudioEngine {
     private var localUrl: String? = null
     private var streamFormat = "raw"
     private var streamBitrate = 0
+    internal var onMediaEvent: (String) -> Unit = {}
+
+    init {
+        for (event in listOf("playing", "waiting", "stalled", "error", "ended")) {
+            audio.addEventListener(event, {
+                if (source != null || localUrl != null) {
+                    val position = audio.currentTime
+                    val ranges = audio.buffered
+                    val range = (0 until ranges.length).firstOrNull {
+                        position >= ranges.start(it) && position <= ranges.end(it)
+                    }
+                    val ahead = range?.let { ((ranges.end(it) - position) * 1000).toLong() } ?: 0L
+                    val error = audio.error?.let { ", mediaError=${it.code}" }.orEmpty()
+                    onMediaEvent("Browser audio $event: position=${offset + (position * 1000).toLong()} ms, " +
+                        "bufferedAhead=$ahead ms, readyState=${audio.readyState}$error")
+                }
+            })
+        }
+    }
 
     override val activeStreamFormat: String?
         get() = streamFormat.takeIf { source != null && localUrl == null }
@@ -65,6 +84,7 @@ class BrowserAudioEngine : AudioEngine {
             open(client, track, positionMs, streamFormat)
         } catch (failure: Exception) {
             if (failure is kotlinx.coroutines.CancellationException) throw failure
+            onMediaEvent("Browser audio: switching to MP3 fallback, mediaError=${audio.error?.code ?: 0}")
             transcoded = true
             streamFormat = "mp3"
             open(client, track, positionMs, streamFormat)

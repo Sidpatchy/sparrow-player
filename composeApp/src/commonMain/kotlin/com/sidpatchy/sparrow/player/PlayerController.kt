@@ -187,6 +187,7 @@ class PlayerController(
     }
 
     private fun applyScreen(screen: Screen) {
+        debugLog.navigation(screen.page)
         page = screen.page
         selectedArtist = screen.artist
         selectedAlbum = screen.album
@@ -249,7 +250,8 @@ class PlayerController(
     }
 
     private var sessionStore: PlayerSessionStore? = null
-    internal val music = OfflineMusic(scope, audio.supportsOggOpus)
+    internal val debugLog = PlayerDebugLog().also { it.observe(http) }
+    internal val music = OfflineMusic(scope, audio.supportsOggOpus, debugLog)
     internal var offline by mutableStateOf(false)
         private set
 
@@ -288,6 +290,7 @@ class PlayerController(
         private set
 
     internal fun attachPersistence(store: PlayerSessionStore) {
+        debugLog.attach(store, scope)
         music.attach(store)
         sessionStore = store
         savedConnection = store.connection()
@@ -422,6 +425,7 @@ class PlayerController(
     }
 
     internal fun browserPageHidden() {
+        debugLog.persist()
         persistNow()
         val history = listeningHistory ?: return
         val event = listeningPass?.finish("stop")
@@ -561,6 +565,8 @@ class PlayerController(
 
     private var deferTransfers by mutableStateOf(false)
     private var steadyPlaybackMs = 0L
+    private var awaitingAudioProgress = false
+    private var lastBuffering = false
 
     internal var localQuality by mutableStateOf<DownloadQuality?>(null)
         private set
@@ -1412,6 +1418,7 @@ class PlayerController(
     }
 
     private suspend fun showPage(target: String) {
+        debugLog.navigation(target)
         val conn = requireNotNull(client)
         if (offline) {
             val media = music.library
@@ -1433,6 +1440,7 @@ class PlayerController(
                             "Account",
                             "Source",
                             "About",
+                            "Debug log",
                             "Library",
                             "Albums",
                             "Artists",
@@ -1602,6 +1610,7 @@ class PlayerController(
     }
 
     private suspend fun showArtist(artist: Artist, detailsLoaded: Boolean = false) {
+        debugLog.navigation("Artist")
         val conn = requireNotNull(client)
         moreAlbums = false
         page = artist.name
@@ -1684,6 +1693,7 @@ class PlayerController(
         push: Boolean = true,
     ) {
         if (push) pushScreen()
+        debugLog.navigation("Album")
         val conn = requireNotNull(client)
         selectedGroup =
             if (offline) null
@@ -1707,6 +1717,7 @@ class PlayerController(
     }
 
     fun openGroup(group: AlbumGroupSummary) = task {
+        debugLog.navigation("Album")
         pushScreen()
         selectedGroup = SparrowClient(requireNotNull(client)).albumGroup(group.id)
         selectedAlbum = selectedGroup?.album
@@ -1733,6 +1744,7 @@ class PlayerController(
     }
 
     private suspend fun showPlaylist(id: String) {
+        debugLog.navigation("Playlist")
         selectedPlaylist =
             if (offline)
                 music.library.downloadedPlaylists.firstOrNull { it.id == id }
@@ -2056,6 +2068,9 @@ class PlayerController(
     private suspend fun startCurrent(resume: Boolean = false, source: String = queueSource) {
         pausedSelectionSource = null
         val track = current ?: return
+        debugLog.event("Play: queue entry ${index + 1}")
+        awaitingAudioProgress = true
+        lastBuffering = false
         // Give the first audio buffer the connection before queue precache starts.
         deferTransfers = true
         steadyPlaybackMs = 0
@@ -2099,6 +2114,7 @@ class PlayerController(
         playing = true
         val state = audio.state()
         beginListening(state, source)
+        debugLog.event("Audio loaded: ${if (localQuality == null) "stream" else "local"}, position=${state.positionMs} ms")
         deferTransfers = localQuality == null && !state.paused
         position = state.positionMs
         updatePlaybackClock(!state.buffering && !state.paused && !state.ended)
@@ -2139,6 +2155,7 @@ class PlayerController(
 
     fun togglePlayback() = playback {
         if (current == null) return@playback
+        debugLog.event(if (playing) "Pause requested" else "Play requested")
         if (waitingForRadio) {
             playing = !playing
             if (playing) retryRadio()
@@ -2151,6 +2168,7 @@ class PlayerController(
             position = state.positionMs.coerceAtLeast(0)
             playing = !playing
             updatePlaybackClock(playing && !state.buffering)
+            awaitingAudioProgress = playing
             requestQueueSave()
         }
     }
@@ -2168,7 +2186,10 @@ class PlayerController(
         requestQueueSave()
     }
 
-    fun next() = playback { advance(false) }
+    fun next() = playback {
+        debugLog.event("Next requested")
+        advance(false)
+    }
 
     internal val canSkipNext: Boolean
         get() = current != null && (index < queue.lastIndex || repeatMode == 1 ||
@@ -2277,6 +2298,7 @@ class PlayerController(
     }
 
     fun previous() = playback {
+        debugLog.event("Previous requested")
         if (current == null) return@playback
         if (position > 3000 || index == 0) {
             waitingForRadio = false
@@ -2481,6 +2503,16 @@ class PlayerController(
                                 if (remaining <= 240_000) extendRadio()
                             }
                             val elapsed = state.positionMs - position
+                            if (browserOrigin == null && !state.paused && !state.ended) {
+                                if (state.buffering && !lastBuffering) {
+                                    debugLog.media("Audio buffering: position=${state.positionMs} ms")
+                                    awaitingAudioProgress = true
+                                } else if (!state.buffering && awaitingAudioProgress && elapsed in 1..2500) {
+                                    debugLog.media("Audio advancing: position=${state.positionMs} ms")
+                                    awaitingAudioProgress = false
+                                }
+                                lastBuffering = state.buffering
+                            }
                             if (playing && elapsed in 1..2500) listenedMs += elapsed
                             if (position != state.positionMs) dirty = true
                             position = state.positionMs
@@ -2824,6 +2856,7 @@ class PlayerController(
         } finally {
             audio.close()
             http.close()
+            debugLog.close()
         }
     }
 }

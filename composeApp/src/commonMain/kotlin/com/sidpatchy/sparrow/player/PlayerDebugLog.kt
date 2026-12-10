@@ -1,0 +1,142 @@
+package com.sidpatchy.sparrow.player
+
+import io.ktor.client.HttpClient
+import io.ktor.client.call.HttpClientCall
+import io.ktor.client.plugins.HttpRequestTimeoutException
+import io.ktor.client.request.HttpRequestPipeline
+import io.ktor.http.encodedPath
+import kotlin.time.Clock
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.job
+
+/** Device-local diagnostics. Callers supply operation names, never URLs or exception messages. */
+internal class PlayerDebugLog {
+    data class Timeline(
+        val lines: List<String> = emptyList(),
+        val pending: Map<Int, String> = emptyMap(),
+        val sequence: Int = 0,
+    ) {
+        fun append(message: String): Timeline =
+            copy(lines = lines.takeLast(399) + "${Clock.System.now()}  $message")
+
+        fun text(): String = lines.joinToString("\n")
+    }
+
+    val timeline = MutableStateFlow(Timeline())
+    private var store: PlayerSessionStore? = null
+    private var writer: Job? = null
+
+    fun attach(storage: PlayerSessionStore, scope: CoroutineScope) {
+        store = storage
+        val previous = runCatching { storage.debugLog() }.getOrNull().orEmpty()
+        timeline.update { current ->
+            val lines = previous.lines().filter(String::isNotBlank).takeLast(399) + current.lines
+            current.copy(lines = lines).append("Player session started")
+        }
+        writer = scope.launch(Dispatchers.Default) {
+            var written: Timeline? = null
+            timeline.collect {
+                delay(1000)
+                val current = timeline.value
+                if (current !== written && persist(current)) written = current
+            }
+        }
+    }
+
+    fun persist(current: Timeline = timeline.value): Boolean = runCatching {
+        store?.saveDebugLog(current.text())
+    }.isSuccess
+
+    suspend fun close() {
+        writer?.cancelAndJoin()
+        persist()
+    }
+
+    fun event(message: String) = timeline.update { it.append(message) }
+
+    fun media(message: String) = timeline.update { state ->
+        val pending = state.pending.entries.joinToString(limit = 8) { (id, name) -> "#$id $name" }
+        state.append("$message; pending: ${pending.ifEmpty { "none" }}")
+    }
+
+    private data class Operation(val id: Int, val name: String, val start: TimeMark)
+
+    private fun begin(name: String): Operation {
+        val start = TimeSource.Monotonic.markNow()
+        val id = timeline.updateAndGet { state ->
+            val next = state.sequence + 1
+            state.append("#$next $name started").copy(sequence = next,
+                pending = state.pending + (next to name))
+        }.sequence
+        return Operation(id, name, start)
+    }
+
+    private fun finish(op: Operation, outcome: String) {
+        val elapsed = op.start.elapsedNow().inWholeMilliseconds
+        timeline.update {
+            it.append("#${op.id} ${op.name} $outcome (${elapsed} ms)").copy(pending = it.pending - op.id)
+        }
+    }
+
+    private fun failure(e: Throwable): String = when {
+        generateSequence(e) { it.cause }.take(6).any {
+            it is HttpRequestTimeoutException || it is TimeoutCancellationException
+        } -> "timeout"
+        e is CancellationException -> "cancelled"
+        else -> "failed"
+    }
+
+    suspend fun <T> track(name: String, result: (T) -> String, work: suspend () -> T): T {
+        val op = begin(name)
+        try {
+            return work().also { finish(op, result(it)) }
+        } catch (e: Throwable) {
+            finish(op, failure(e))
+            throw e
+        }
+    }
+
+    fun observe(http: HttpClient) {
+        val endpoint = Regex("""/rest/([A-Za-z][A-Za-z0-9]{0,63})(?:\.view)?$""")
+        http.requestPipeline.intercept(HttpRequestPipeline.Before) {
+            val method = endpoint.find(context.url.encodedPath)?.groupValues?.get(1)
+            if (method == null) return@intercept
+            val op = begin("HTTP $method")
+            try {
+                val response = (proceed() as HttpClientCall).response
+                val status = response.status.value
+                // Ktor may return headers here while the caller is still reading the body.
+                response.coroutineContext.job.invokeOnCompletion { cause ->
+                    finish(op, if (cause == null) "HTTP $status" else failure(cause))
+                }
+            } catch (e: Throwable) {
+                finish(op, failure(e))
+                throw e
+            }
+        }
+    }
+
+    fun navigation(page: String) {
+        val screen = when (page) {
+            "Home", "Library", "Albums", "Album", "Artist", "Artists", "Playlist", "Playlists",
+            "Tracks", "Favourites", "Search", "Downloads", "Settings", "Account", "Source",
+            "Playback", "Appearance", "Downloads & Cache", "About", "Debug log", "Server",
+            "Compilations", "Soundtracks", "Album Genres", "Artist Genres", "Import from Plex" -> page
+            in chartPages -> page
+            else -> if (page.startsWith("Genre: ")) "Genre" else "Detail"
+        }
+        event("Navigate: $screen")
+    }
+}

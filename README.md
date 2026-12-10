@@ -185,6 +185,12 @@ only to explicitly saved music. On iOS, playback uses a playable download or que
 even when connected. Streaming quality applies on a cache miss; iOS requests
 MP3 instead of Ogg Opus. Other players prefer the requested stream when a
 cached copy does not meet the selected quality.
+**Settings → Debug log** records the most recent 400 events locally. After a
+stutter or timeout, use **Copy log** for a UTC timeline of playback, requests
+and cache transfers. Browser audio events include the play position, buffered
+time ahead and requests still in progress. The log survives a tab reload.
+It contains operation names rather than authenticated URLs or request bodies.
+
 **Settings → Source** shows the active endpoint. Linux players prefer a reachable
 local URL and fall back to the remote URL; administrators can advertise both
 and listeners can override them per device. The server identity is checked before

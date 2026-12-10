@@ -774,6 +774,7 @@ private fun BrowseContent(c: PlayerController, client: OpenSubsonicClient) {
                 "Source",
                 "Playback",
                 "About",
+                "Debug log",
                 "Appearance",
                 "Downloads & Cache",
             ) -> Settings(c)

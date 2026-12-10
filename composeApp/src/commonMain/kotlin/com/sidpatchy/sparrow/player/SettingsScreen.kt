@@ -3,6 +3,7 @@ package com.sidpatchy.sparrow.player
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -10,6 +11,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -108,6 +112,7 @@ internal fun Settings(c: PlayerController) {
     var disconnect by remember { mutableStateOf(false) }
     SettingsPage(c) {
         when (c.page) {
+            "Debug log" -> DebugLogSettings(c.debugLog)
             "Appearance" -> AppearanceSettings(c)
             "Downloads & Cache" -> DownloadSettings(c)
             "Account" -> {
@@ -258,6 +263,13 @@ internal fun Settings(c: PlayerController) {
                         )
                         SettingsDivider()
                         SettingsRow(
+                            "Debug log",
+                            "Playback, navigation and request timings on this device",
+                            Res.drawable.ic_settings,
+                            { c.navigate("Debug log") },
+                        )
+                        SettingsDivider()
+                        SettingsRow(
                             "Disconnect",
                             "Sign out of this server",
                             Res.drawable.ic_power_settings_new,
@@ -293,6 +305,39 @@ internal fun Settings(c: PlayerController) {
         )
     }
 }
+
+@Composable
+private fun DebugLogSettings(log: PlayerDebugLog) {
+    val timeline by log.timeline.collectAsState()
+    val webCopy = LocalDebugLogCopy.current
+    val clipboard = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
+    var notice by remember { mutableStateOf("Copy the last 400 events with UTC timestamps") }
+    var manualCopy by remember { mutableStateOf<String?>(null) }
+    SettingsGroup("DEBUG LOG") {
+        SettingsRow("Copy log", notice,
+            Res.drawable.ic_settings, {
+                val text = log.timeline.value.text()
+                scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                    val copied = if (webCopy != null) webCopy(text) else runCatching {
+                        clipboard.setText(AnnotatedString(text))
+                    }.isSuccess
+                    manualCopy = if (copied) null else text
+                    notice = if (copied) "Copied to clipboard" else "Clipboard unavailable. Select the log below to copy."
+                }
+            })
+    }
+    if (timeline.pending.isNotEmpty()) Text(
+        "In progress: " + timeline.pending.entries.joinToString { (id, name) -> "#$id $name" },
+        color = Muted,
+    )
+    SelectionContainer {
+        Text(manualCopy ?: timeline.lines.takeLast(60).asReversed().joinToString("\n"),
+            color = TextPrimary, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+    }
+}
+
+internal val LocalDebugLogCopy = staticCompositionLocalOf<(suspend (String) -> Boolean)?> { null }
 
 private enum class ProfileRequest { Load, Reset }
 

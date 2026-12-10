@@ -131,6 +131,10 @@ internal class PlayerSessionStore(private val storage: PlayerStorage) {
 
     fun connection(): SavedConnection? = read("connection")
 
+    fun debugLog() = storage.read("debugLog")
+
+    fun saveDebugLog(text: String) = storage.write("debugLog", text)
+
     // Browser pagehide cannot await an IndexedDB transaction or network acknowledgement.
     fun closingListen(owner: SavedConnection): SonicListeningEvent? =
         read(key(owner, "closingListen:${owner.serverId}"))
