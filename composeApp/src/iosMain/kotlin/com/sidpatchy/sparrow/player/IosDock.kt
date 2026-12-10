@@ -27,6 +27,9 @@ private val dockInterop = UIKitInteropProperties(
     isNativeAccessibilityEnabled = true,
     placedAsOverlay = true,
 )
+private val revealingInterop = UIKitInteropProperties(
+    interactionMode = null, isNativeAccessibilityEnabled = false, placedAsOverlay = true,
+)
 
 // UIKitView creates the native view before Compose gives it a size. Constrain
 // the controls to the material's content view rather than copying its initial bounds.
@@ -158,7 +161,10 @@ private class GlassMiniPlayer(c: PlayerController, effect: UIVisualEffect) : UIV
         }
     }
 
-    fun update(content: MiniContent, position: Double) {
+    fun update(content: MiniContent, position: Double, appearance: DockAppearance) {
+        alpha = appearance.opacity.toDouble()
+        cover.hidden = !appearance.showCover
+        userInteractionEnabled = appearance.interactive
         val track = content.track
         val nextFraction = if (track.duration > 0) (position / (track.duration * 1000.0)).coerceIn(0.0, 1.0) else 0.0
         if (fraction != nextFraction) {
@@ -179,7 +185,8 @@ private class GlassMiniPlayer(c: PlayerController, effect: UIVisualEffect) : UIV
 }
 
 @Composable
-internal fun IosDock(c: PlayerController, modifier: Modifier, cover: UIImage?, material: () -> UIVisualEffect) {
+internal fun IosDock(c: PlayerController, modifier: Modifier, appearance: DockAppearance, cover: UIImage?, material: () -> UIVisualEffect) {
+    val properties = if (appearance.interactive) dockInterop else revealingInterop
     Column(modifier, verticalArrangement = Arrangement.spacedBy(iosDockSpacing)) {
         c.current?.let { track ->
             val position = rememberPlaybackPosition(c)
@@ -192,8 +199,8 @@ internal fun IosDock(c: PlayerController, modifier: Modifier, cover: UIImage?, m
                 UIKitView(
                     factory = { GlassMiniPlayer(c, material()) },
                     modifier = Modifier.fillMaxSize(),
-                    properties = dockInterop,
-                    update = { it.update(content, position.value) },
+                    properties = properties,
+                    update = { it.update(content, position.value, appearance) },
                 )
             }
         }
@@ -205,8 +212,12 @@ internal fun IosDock(c: PlayerController, modifier: Modifier, cover: UIImage?, m
                 UIKitView(
                     factory = { GlassTabs(labels, width, c::navigate) },
                     modifier = Modifier.fillMaxSize(),
-                    properties = dockInterop,
-                    update = { it.updateSelection(c.activeTab, c.busy) },
+                    properties = properties,
+                    update = {
+                        it.alpha = appearance.opacity.toDouble()
+                        it.userInteractionEnabled = appearance.interactive
+                        it.updateSelection(c.activeTab, c.busy)
+                    },
                 )
             }
         }

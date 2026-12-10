@@ -1,7 +1,6 @@
 package com.sidpatchy.sparrow.player
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -9,7 +8,6 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.sidpatchy.sparrow.opensubsonic.Album
 import com.sidpatchy.sparrow.opensubsonic.Track
 import com.sidpatchy.sparrow.sparrow_player.generated.resources.*
@@ -25,6 +23,7 @@ internal val Album.ratingValue: Int
 @Composable
 internal fun RatingIndicator(rating: Int, style: RatingStyle) {
     if (rating !in 1..5) return
+    if (style == RatingStyle.Thumbs && rating in 2..3) return
     val favourite = rating >= 4
     Row(
         Modifier.clearAndSetSemantics {
@@ -41,15 +40,25 @@ internal fun RatingIndicator(rating: Int, style: RatingStyle) {
                 )
             }
         } else {
-            val tint = if (favourite) LocalPalette.current.accent else Muted
-            val icon = when {
-                favourite -> Res.drawable.ic_thumb_up
-                rating == 1 -> Res.drawable.ic_thumb_down
-                else -> Res.drawable.ic_star
-            }
-            Symbol(icon, null, Modifier.size(15.dp), tint)
-            if (rating in 2..3) Text("$rating", fontSize = 12.sp, color = tint)
+            Symbol(if (favourite) Res.drawable.ic_thumb_up else Res.drawable.ic_thumb_down,
+                null, Modifier.size(14.dp), Muted)
         }
+    }
+}
+
+@Composable
+internal fun ThumbButton(c: PlayerController, track: Track, up: Boolean) {
+    val selected = if (up) track.ratingValue >= 4 else track.ratingValue == 1
+    val label = if (up) "Thumbs up" else "Thumbs down"
+    val icon = when {
+        up && selected -> Res.drawable.ic_thumb_up
+        up -> Res.drawable.ic_thumb_up_outline
+        selected -> Res.drawable.ic_thumb_down
+        else -> Res.drawable.ic_thumb_down_outline
+    }
+    Control(icon, if (selected) "$label, clear rating" else label,
+        enabled = !c.offline && !c.blockingBusy, selected = selected, iconSize = 20.dp, hitSize = 44.dp) {
+        c.rateTrack(track, if (selected) 0 else if (up) 5 else 1)
     }
 }
 
@@ -64,22 +73,8 @@ internal fun TrackRatingControls(
     val enabled = !c.offline && !c.blockingBusy
     Row(verticalAlignment = Alignment.CenterVertically) {
         if (c.music.preferences.ratingStyle == RatingStyle.Thumbs) {
-            val liked = rating >= 4
-            val disliked = rating == 1
-            Control(
-                Res.drawable.ic_thumb_up, if (liked) "Clear rating" else "Thumbs up",
-                enabled = enabled, selected = liked, iconSize = iconSize, hitSize = hitSize,
-            ) { c.rateTrack(track, if (liked) 0 else 5) }
-            Control(
-                Res.drawable.ic_thumb_down, if (disliked) "Clear rating" else "Thumbs down",
-                enabled = enabled, selected = disliked, iconSize = iconSize, hitSize = hitSize,
-            ) { c.rateTrack(track, if (disliked) 0 else 1) }
-            if (rating in 2..3) {
-                Text("$rating/5", fontSize = 12.sp, color = Muted)
-                Control(Res.drawable.ic_close, "Clear rating", enabled = enabled, iconSize = iconSize, hitSize = hitSize) {
-                    c.rateTrack(track, 0)
-                }
-            }
+            ThumbButton(c, track, up = false)
+            ThumbButton(c, track, up = true)
         } else {
             (1..5).forEach { value ->
                 Control(

@@ -73,6 +73,7 @@ internal fun SettingsRow(
     icon: DrawableResource,
     onClick: (() -> Unit)? = null,
     destructive: Boolean = false,
+    detail: String? = null,
 ) {
     val tint = if (destructive) MaterialTheme.colorScheme.error else TextPrimary
     Row(
@@ -90,6 +91,7 @@ internal fun SettingsRow(
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(title, fontSize = 17.sp, color = tint)
             Text(subtitle, fontSize = 14.sp, color = Muted)
+            if (detail != null) Text(detail, fontSize = 13.sp, color = Muted)
         }
         if (onClick != null) Symbol(Res.drawable.ic_chevron_right, null, tint = Muted)
     }
@@ -364,10 +366,10 @@ private fun AppearanceSettings(c: PlayerController) {
     }
     AppearanceSection("Ratings") {
         val styles = RatingStyle.entries
-        Choice("Rating style on this device", prefs.ratingStyle.label, styles.map { it.label }) {
+        Choice("Rating style on this device", prefs.ratingStyle.label, styles.map { it.label },
+            detail = "Four or five stars are favourites. Thumbs up sets five stars; thumbs down sets one.") {
             c.music.configure(c.music.preferences.copy(ratingStyle = styles[it]))
         }
-        Text("Four or five stars are favourites. Thumbs up sets five stars; thumbs down sets one.", color = Muted, fontSize = 13.sp)
     }
     AppearanceSection("Artist pages") {
         AppearanceToggle(

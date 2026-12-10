@@ -2,6 +2,8 @@ package com.sidpatchy.sparrow.player
 
 import androidx.compose.animation.*
 import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.Transition
+import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
@@ -113,7 +115,18 @@ internal expect fun reducedMotion(): Boolean
 internal expect val supportsNowPlayingLayouts: Boolean
 internal val LocalMobilePlayer = staticCompositionLocalOf { false }
 internal val LocalIosPlayer = staticCompositionLocalOf { false }
-internal val LocalIosDock = staticCompositionLocalOf<(@Composable (Modifier) -> Unit)?> { null }
+internal data class DockAppearance(val opacity: Float, val interactive: Boolean, val showCover: Boolean)
+@Composable
+internal fun Transition<Boolean>.dockAppearance(dragPixels: Float, movingCover: Boolean,
+    sharedTransitionActive: Boolean, reduceMotion: Boolean): DockAppearance {
+    val drag = (dragPixels / with(LocalDensity.current) { 100.dp.toPx() }).coerceIn(0f, 1f)
+    val opacity by animateFloat(
+        transitionSpec = { tween(if (reduceMotion) 0 else 160) }, label = "Dock reveal",
+    ) { if (it) 1f else 0f }
+    val settled = targetState && currentState && !isRunning && !sharedTransitionActive
+    return DockAppearance(if (targetState) maxOf(drag, opacity) else drag, settled, !movingCover || settled)
+}
+internal val LocalIosDock = staticCompositionLocalOf<(@Composable (Modifier, DockAppearance) -> Unit)?> { null }
 // The native tab bar draws its glass platter inside its frame, leaving
 // space below it. Allow 62 points for the platter and 22 for that margin.
 internal val iosTabHeight = 84.dp
@@ -365,14 +378,16 @@ fun PlayerScreen(
                         } else if (connection == null) Login(controller, initialServer)
                         else {
                             SharedTransitionLayout(Modifier.fillMaxSize()) {
-                                AnimatedVisibility(
-                                    visible = !expanded || current == null,
+                                val nativeDock = LocalIosDock.current
+                                val displacement = remember { mutableFloatStateOf(0f) }
+                                val browse = updateTransition(!expanded || current == null, label = "Browse")
+                                browse.AnimatedVisibility(
+                                    visible = { it },
                                     enter = fadeIn(tween(300)),
                                     exit = fadeOut(tween(250)),
                                     modifier = Modifier.fillMaxSize(),
                                 ) {
                                     val visibility = this
-                                    val nativeDock = LocalIosDock.current
                                     val dockHeight = iosTabHeight + iosDockSpacing +
                                         (if (current == null) 0.dp else iosMiniHeight + iosDockSpacing)
                                     Box(
@@ -424,11 +439,6 @@ fun PlayerScreen(
                                                 BottomNavigation(controller)
                                             }
                                         }
-                                        val showDock = !expanded && !sheetOpen && !controller.dialogOpen &&
-                                            controller.error == null &&
-                                            (!moveCover || !isTransitionActive &&
-                                                visibility.transition.currentState == EnterExitState.Visible &&
-                                                visibility.transition.targetState == EnterExitState.Visible)
                                         // Keep a measured Compose endpoint for the native thumbnail, even
                                         // while the UIKit dock is covering it. The native album button has
                                         // the same fixed inset, width and centered cover.
@@ -440,11 +450,6 @@ fun PlayerScreen(
                                                     .then(iosMiniCoverEndpoint(visibility, expanded)),
                                             )
                                         }
-                                        // UIKit needs to sit above the canvas to sample the artwork through the glass.
-                                        // Remove it when a Compose sheet, dialog or Now Playing covers it.
-                                        if (nativeDock != null && showDock)
-                                            nativeDock(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                                                .padding(bottom = iosDockSpacing))
                                     }
                                 }
                                 AnimatedVisibility(
@@ -455,7 +460,7 @@ fun PlayerScreen(
                                 ) {
                                     val visibility = this
                                     val ios = LocalIosPlayer.current
-                                    val displacement = remember { mutableFloatStateOf(0f) }
+                                    DisposableEffect(Unit) { onDispose { displacement.floatValue = 0f } }
                                     LaunchedEffect(expanded) {
                                         if (expanded && displacement.floatValue != 0f) {
                                             animate(displacement.floatValue, 0f, animationSpec = tween(180)) { value, _ ->
@@ -493,6 +498,12 @@ fun PlayerScreen(
                                                 expanded = false
                                             }
                                     }
+                                }
+                                if (nativeDock != null && !sheetOpen && !controller.dialogOpen && controller.error == null) {
+                                    val appearance = browse.dockAppearance(displacement.floatValue, moveCover, isTransitionActive, reduceMotion)
+                                    if (appearance.opacity > 0f)
+                                        nativeDock(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = iosDockSpacing),
+                                            appearance)
                                 }
                             }
                         }
@@ -800,11 +811,12 @@ private fun Section(title: String, action: (() -> Unit)? = null) {
 
 @Composable
 private fun Home(c: PlayerController, client: OpenSubsonicClient) {
+    var radioOpen by remember { mutableStateOf(false) }
+    if (radioOpen) RadioSheet(c, client, null) { radioOpen = false }
     LazyColumn(Modifier.fillMaxSize(), state = rememberSessionList(c, c.scrollKey("main"))) {
         if ("sparrowSonicDiscovery" in c.capabilities && !c.offline) {
             item {
-                FlatButton("Radio", { c.startRadio() }, Modifier.fillMaxWidth().padding(15.dp),
-                    enabled = !c.busy, primary = true)
+                Entry("Radio", "Build a station and preview the next tracks", { radioOpen = true })
             }
         }
         item { Section("MIXES FOR YOU") }
@@ -967,6 +979,7 @@ private fun Entry(
 
 @Composable
 private fun Library(c: PlayerController) {
+    LaunchedEffect(c, c.client, c.offline) { c.refreshLibraryCounts() }
     val o = c.overview
     LazyColumn(Modifier.fillMaxSize(), state = rememberSessionList(c, c.scrollKey("main"))) {
         item { Entry("Artists", o?.let { "${it.artists} artists" }, { c.navigate("Artists") }) }
@@ -976,7 +989,7 @@ private fun Library(c: PlayerController) {
             item { Entry("Soundtracks", null, { c.navigate("Soundtracks") }) }
         }
         item { Entry("Tracks", o?.let { "${it.tracks} tracks" }, { c.navigate("Tracks") }) }
-        item { Entry("Favourites", "Tracks rated four or five stars", { c.navigate("Favourites") }, Res.drawable.ic_star) }
+        item { Entry("Favourites", o?.favourites?.let { if (it == 1) "1 track" else "$it tracks" }, { c.navigate("Favourites") }) }
         item {
             Entry("Playlists", o?.let { "${it.playlists} playlists" }, { c.navigate("Playlists") })
         }
@@ -1931,7 +1944,7 @@ private fun NowPlaying(
             else -> width >= 700.dp && height >= 600.dp
         }
         val stackedQueue = queueVisible && largeWithQueue && !queueFitsBeside
-        val scroll = key(preferred, queueVisible, queueFitsBeside) { rememberScrollState() }
+        val scroll = rememberSessionScroll(c, "player:scroll")
         val dismiss = if (LocalIosPlayer.current) swipeDownToCollapse(scroll, displacement, collapse) else Modifier
         val scope = rememberCoroutineScope()
         val toggleQueue: () -> Unit = {
@@ -1970,7 +1983,6 @@ private fun NowPlaying(
                     QueuePanel(c, client, track, Modifier.fillMaxWidth().weight(1f))
                 }
             }
-            queueFitsBeside -> Box(Modifier.fillMaxSize().then(dismiss)) { panel(landscape, false) }
             else -> {
                 // On phones keep swipe-up access to the queue. The artwork-only view
                 // starts with a full viewport; the combined view leaves the queue in sight.
@@ -2230,7 +2242,7 @@ private fun PlayerPanel(
                         menu = menu,
                     )
                 }
-                PlayerFooter(c, collapse, queue, menu, sideBySide)
+                PlayerFooter(c, collapse, queue, menu, sideBySide && c.music.preferences.ratingStyle != RatingStyle.Thumbs)
             }
         }
     }
@@ -2287,6 +2299,9 @@ private fun QueuePanel(
             }
         }
     Column(modifier.padding(vertical = 8.dp)) {
+        c.radioIssue?.let { message ->
+            MenuAction("Retry radio", Res.drawable.ic_play_arrow, message) { c.retryRadio() }
+        }
         c.queueSyncMessage?.let { Text(it, Modifier.padding(horizontal = 15.dp), color = Muted) }
         Row(Modifier.fillMaxWidth().padding(horizontal = 15.dp)) {
             listOf("BACK TO", "UP NEXT", "RELATED").forEachIndexed { i, label ->
@@ -2494,7 +2509,8 @@ private fun PlaybackControls(
                     }
                 }
             }
-            TrackRatingControls(c, track, iconSize = 19.dp, hitSize = 22.dp)
+            if (c.music.preferences.ratingStyle == RatingStyle.Stars)
+                TrackRatingControls(c, track, iconSize = 19.dp, hitSize = 22.dp)
             Box(Modifier.weight(1f)) {
                 if (quality != null && quality.format != "original")
                     Text("${quality.kbps} kbps", fontSize = 13.sp, color = Muted)
@@ -2508,11 +2524,14 @@ private fun PlaybackControls(
                     }
             }
         }
+        val thumbs = c.music.preferences.ratingStyle == RatingStyle.Thumbs
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (thumbs) 4.dp else 10.dp),
         ) {
-            if (sideBySide)
+            if (thumbs)
+                ThumbButton(c, track, up = false)
+            else if (sideBySide)
                 Control(
                     Res.drawable.ic_shuffle,
                     "Shuffle",
@@ -2524,7 +2543,7 @@ private fun PlaybackControls(
                 Res.drawable.ic_skip_previous,
                 "Previous track",
                 iconSize = 34.dp,
-                hitSize = 54.dp,
+                hitSize = if (thumbs) 44.dp else 54.dp,
                 onClick = c::previous,
             )
             Box(Modifier.clip(CircleShape).background(Color.White.copy(alpha = .16f))) {
@@ -2540,10 +2559,12 @@ private fun PlaybackControls(
                 Res.drawable.ic_skip_next,
                 "Next track",
                 iconSize = 34.dp,
-                hitSize = 54.dp,
+                hitSize = if (thumbs) 44.dp else 54.dp,
                 onClick = c::next,
             )
-            if (sideBySide)
+            if (thumbs)
+                ThumbButton(c, track, up = true)
+            else if (sideBySide)
                 Control(
                     if (c.repeatMode == 2) Res.drawable.ic_repeat_one else Res.drawable.ic_repeat,
                     "Repeat",

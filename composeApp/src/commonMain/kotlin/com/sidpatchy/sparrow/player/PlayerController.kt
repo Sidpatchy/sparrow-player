@@ -7,7 +7,6 @@ import io.ktor.client.HttpClient
 import io.ktor.client.plugins.HttpRequestTimeoutException
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.seconds
-import kotlin.uuid.Uuid
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.collectLatest
@@ -62,6 +61,11 @@ class PlayerController(
     internal var radioActive by mutableStateOf(false)
         private set
     private var radioBatch: SonicRadioBatch? = null
+    private var radioFetch: Job? = null
+    private var radioSkip: Job? = null
+    private var pendingObservations: List<SonicPlayedTrack>? = null
+    internal var radioIssue by mutableStateOf<String?>(null)
+        private set
     private val heard = mutableListOf<SonicPlayedTrack>()
     private val stationHeard = mutableListOf<SonicPlayedTrack>()
     private var lastRecordedPlay = 0L
@@ -1322,7 +1326,8 @@ class PlayerController(
             tracks = if (target == "Favourites") media.downloadedTracks.filter { it.ratingValue >= 4 }
                 else media.downloadedTracks
             playlists = media.downloadedPlaylists
-            overview = LibraryOverview(artists.size, albums.size, tracks.size, 0, playlists.size)
+            overview = LibraryOverview(artists.size, albums.size, media.downloadedTracks.size, 0, playlists.size,
+                media.downloadedTracks.count { it.ratingValue >= 4 })
             page =
                 if (
                     target in
@@ -1353,9 +1358,6 @@ class PlayerController(
                     albums = conn.albums()
                     refreshHome(conn)
                 }
-                "Library" ->
-                    if ("sparrowExperience" in capabilities)
-                        overview = SparrowClient(conn).libraryOverview()
                 "Tracks" -> tracks = conn.tracks()
                 "Favourites" -> tracks = conn.starredTracks().filter { it.ratingValue >= 4 }
                 "Compilations" ->
@@ -1397,6 +1399,27 @@ class PlayerController(
 
     fun loadMoreAlbums() = task {
         loadNextAlbums()
+    }
+
+    // Counts are secondary: opening Library should never wait behind a stream or a slow API.
+    internal suspend fun refreshLibraryCounts() {
+        val conn = client ?: return
+        if (offline) return
+        val previous = overview
+        try {
+            val counts = if ("sparrowExperience" in capabilities) SparrowClient(conn).libraryOverview() else previous
+            if (counts != null && client === conn && !offline && overview === previous) {
+                overview = counts
+                if (counts.favourites == null) {
+                    val count = conn.starredTracks().count { it.ratingValue >= 4 }
+                    if (client === conn && !offline && overview == counts) overview = counts.copy(favourites = count)
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Keep the last counts; individual Library destinations report their own errors.
+        }
     }
 
     private suspend fun loadNextAlbums() {
@@ -1665,6 +1688,10 @@ class PlayerController(
 
     internal fun rateTrack(track: Track, rating: Int) = task {
         requireNotNull(client).rate(track.id, rating)
+        overview?.let { counts ->
+            val delta = (if (rating >= 4) 1 else 0) - (if (track.ratingValue >= 4) 1 else 0)
+            overview = counts.copy(favourites = counts.favourites?.let { (it + delta).coerceAtLeast(0) })
+        }
         val rated = track.copy(
             userRating = rating.takeIf { it > 0 },
             starred = if (rating >= 4) track.starred ?: Clock.System.now().toString() else null,
@@ -1810,6 +1837,12 @@ class PlayerController(
     }
 
     private fun stopRadio() {
+        radioSkip?.cancel()
+        radioSkip = null
+        radioFetch?.cancel()
+        radioFetch = null
+        pendingObservations = null
+        radioIssue = null
         radioActive = false
         radioBatch = null
         stationHeard.clear()
@@ -1817,24 +1850,12 @@ class PlayerController(
 
     internal fun endRadio() = playback { stopRadio() }
 
-    @OptIn(kotlin.uuid.ExperimentalUuidApi::class)
-    internal fun startRadio(seeded: Boolean = false) = playback {
-        if (offline || "sparrowSonicDiscovery" !in capabilities) return@playback
-        val seed = if (seeded) current ?: return@playback else null
-        val batch = try {
-            SonicClient(requireNotNull(client)).startRadio(
-                Uuid.random().toString(), seed?.id, heard.toList(), count = 15)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (failure: Exception) {
-            error = safeError(failure)
-            return@playback
-        }
-        if (batch.entry.isEmpty()) {
-            error = "No tracks available for radio"
-            return@playback
-        }
-        if (seed == null) {
+    internal fun radioHistory() = heard.toList()
+
+    internal fun playStation(connection: OpenSubsonicClient, batch: SonicRadioBatch, playingSeed: String?) = playback {
+        if (client !== connection || offline || batch.entry.isEmpty()) return@playback
+        stopRadio()
+        if (playingSeed == null || current?.id != playingSeed || !loaded) {
             recordHeardTrack()
             queue = batch.entry
             index = 0
@@ -1852,29 +1873,41 @@ class PlayerController(
         requestQueueSave()
     }
 
-    private suspend fun extendRadio() {
+    internal fun retryRadio() {
+        radioIssue = null
+        extendRadio()
+    }
+
+    private fun extendRadio() {
         val batch = radioBatch ?: return
-        if (offline) return
-        if ("sparrowSonicDiscovery" !in capabilities) {
-            stopRadio()
-            return
+        val connection = client ?: return
+        if (offline || radioFetch?.isActive == true || radioIssue != null) return
+        // A lost response must be retried with both the original ID and the same observations.
+        val observations = pendingObservations ?: stationHeard.toList().also {
+            pendingObservations = it
+            stationHeard.clear()
         }
-        val next = try {
-            SonicClient(requireNotNull(client)).continueRadio(
-                batch.stationId, batch.revision, "${batch.stationId}:${batch.revision}",
-                stationHeard.toList(), count = 15)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (failure: Exception) {
-            throw IllegalStateException("Unable to continue radio: ${safeError(failure)}", failure)
+        radioFetch = scope.launch {
+            try {
+                val next = SonicClient(connection).continueRadio(
+                    batch.stationId, batch.revision, "${batch.stationId}:${batch.revision}", observations, count = 15)
+                playbackLock.withLock {
+                    if (radioBatch !== batch || client !== connection) return@withLock
+                    if (next.entry.isEmpty()) {
+                        stopRadio()
+                    } else {
+                        queue = queue + next.entry
+                        radioBatch = next
+                        pendingObservations = null
+                        requestQueueSave()
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                if (radioBatch === batch) radioIssue = "Could not load more radio tracks. ${safeError(failure)}"
+            }
         }
-        if (next.entry.isEmpty()) {
-            stopRadio()
-            return
-        }
-        queue = queue + next.entry
-        radioBatch = next
-        stationHeard.clear()
     }
 
     private suspend fun startCurrent(resume: Boolean = false) {
@@ -1921,7 +1954,7 @@ class PlayerController(
         loaded = true
         playing = true
         val state = audio.state()
-        deferTransfers = state.buffering && localQuality == null
+        deferTransfers = localQuality == null && !state.paused
         position = state.positionMs
         updatePlaybackClock(!state.buffering && !state.paused && !state.ended)
         if (!resume || playStarted == 0L) {
@@ -2029,8 +2062,24 @@ class PlayerController(
                                 repeatMode == 2 ||
                                 queue.getOrNull(index + 1)?.albumId != current?.albumId ||
                                 index == queue.lastIndex)))
-        if (!stopAfter && radioActive && index == queue.lastIndex && repeatMode == 0)
+        if (!stopAfter && radioActive && index == queue.lastIndex && repeatMode == 0) {
             extendRadio()
+            val fetch = radioFetch
+            if (fetch != null && fetch.isActive) {
+                if (!automatic && radioSkip?.isActive != true) {
+                    val cursor = index
+                    val started = playStarted
+                    radioSkip = scope.launch {
+                        fetch.join()
+                        playback {
+                            if (index == cursor && playStarted == started && index < queue.lastIndex && radioFetch === fetch)
+                                advance(false, keepPaused = keepPaused || !playing)
+                        }
+                    }
+                }
+                return
+            }
+        }
         if (automatic && repeatMode == 2 && current != null) {
             position = 0
             if (!stopAfter) startCurrent()
@@ -2255,6 +2304,7 @@ class PlayerController(
                 try {
                     playbackLock.withLock {
                         if (loaded) {
+                            if (radioActive && repeatMode == 0 && queue.lastIndex - index <= 3) extendRadio()
                             val state = audio.state()
                             val elapsed = state.positionMs - position
                             if (playing && elapsed in 1..2500) listenedMs += elapsed

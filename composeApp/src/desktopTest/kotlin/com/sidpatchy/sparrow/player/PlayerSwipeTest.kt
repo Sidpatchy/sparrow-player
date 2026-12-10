@@ -1,7 +1,7 @@
 package com.sidpatchy.sparrow.player
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.EnterExitState
+import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.ExitTransition
@@ -133,12 +133,14 @@ class PlayerSwipeTest {
     @OptIn(ExperimentalSharedTransitionApi::class)
     @Test
     fun iosThumbnailMovesIntoPlayingCoverOnlyWhenEnabled() {
-        for (motion in listOf(true, false)) {
+        for ((motion, reduceMotion) in listOf(true to false, false to false, false to true)) {
             val expanded = mutableStateOf(false)
             val displacement = mutableFloatStateOf(0f)
             ImageComposeScene(320, 480) {
                 SharedTransitionLayout(Modifier.fillMaxSize().background(Color.Black)) {
-                    AnimatedVisibility(!expanded.value, modifier = Modifier.fillMaxSize(), exit = fadeOut()) {
+                    val browse = updateTransition(!expanded.value)
+                    val dock = browse.dockAppearance(displacement.floatValue, motion, isTransitionActive, reduceMotion)
+                    browse.AnimatedVisibility({ it }, modifier = Modifier.fillMaxSize(), exit = fadeOut()) {
                         val visibility = this
                         Box(Modifier.fillMaxSize()) {
                             if (motion) Box(
@@ -147,11 +149,7 @@ class PlayerSwipeTest {
                                     .background(Color.Red)
                             )
                             // The real dock paints its thumbnail while browsing.
-                            if (!expanded.value &&
-                                (!motion || !isTransitionActive &&
-                                    visibility.transition.currentState == EnterExitState.Visible &&
-                                    visibility.transition.targetState == EnterExitState.Visible)
-                            ) Box(
+                            if (dock.showCover && dock.opacity > 0f) Box(
                                 Modifier.align(Alignment.BottomStart)
                                     .padding(start = 34.dp, bottom = 104.dp)
                                     .size(iosMiniCoverSize).background(Color.Red)
@@ -165,6 +163,7 @@ class PlayerSwipeTest {
                             Box(Modifier.align(Alignment.TopCenter).then(cover).size(200.dp).background(Color.Red))
                         }
                     }
+                    Box(Modifier.fillMaxWidth().height(2.dp).background(Color.Green.copy(alpha = dock.opacity)))
                 }
             }.use { scene ->
                 fun center(frame: Int): Int? = scene.render(1_000_000_000L + frame * 16_000_000L).use { image ->
@@ -179,12 +178,20 @@ class PlayerSwipeTest {
                 val centers = (1..60).mapNotNull(::center)
                 assertEquals(99, centers.last())
                 assertEquals(motion, centers.any { it in 130..350 }, "Cover must move only when enabled")
+                fun dockGreen(frame: Int) = scene.render(1_000_000_000L + frame * 16_000_000L).use {
+                    it.toComposeImageBitmap().toPixelMap()[0, 0].green
+                }
+                displacement.floatValue = 35f
+                assertTrue(dockGreen(61) in .25f.. .45f)
+                displacement.floatValue = 0f
+                assertTrue(dockGreen(62) < .01f)
+                displacement.floatValue = 80f
+                assertTrue(dockGreen(63) > .7f)
                 if (motion) {
-                    displacement.floatValue = 80f
-                    val draggedAt = requireNotNull(center(61))
+                    val draggedAt = requireNotNull(center(64))
                     assertEquals(179, draggedAt)
                     expanded.value = false
-                    val closing = (62..120).mapNotNull(::center)
+                    val closing = (65..120).mapNotNull(::center)
                     assertTrue(closing.all { it >= draggedAt - 1 }, "Cover must not jump back up on release: $closing")
                     assertTrue(closing.last() in 355..360)
                 }

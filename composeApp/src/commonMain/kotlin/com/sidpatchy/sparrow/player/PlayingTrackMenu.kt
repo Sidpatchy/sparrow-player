@@ -27,6 +27,10 @@ internal fun PlayingTrackMenu(
     showQueue: () -> Unit,
 ) {
     var page by remember { mutableStateOf("track") }
+    if (page == "radio") {
+        RadioSheet(c, client, track, dismiss)
+        return
+    }
     var entries by remember { mutableStateOf(emptyList<Track>()) }
     var name by remember { mutableStateOf("") }
     val deadline = c.sleepDeadline
@@ -111,10 +115,7 @@ internal fun PlayingTrackMenu(
         when (page) {
             "track" -> {
                 if ("sparrowSonicDiscovery" in c.capabilities && !c.offline) {
-                    MenuAction("Start Radio", Res.drawable.ic_play_arrow) {
-                        dismiss()
-                        c.startRadio(seeded = true)
-                    }
+                    MenuAction("Track radio", Res.drawable.ic_play_arrow, "Preview a station from this track", next = true) { page = "radio" }
                     if (c.radioActive)
                         MenuAction("Stop radio continuation", Res.drawable.ic_settings) {
                             dismiss()

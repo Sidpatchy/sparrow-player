@@ -33,9 +33,9 @@ internal fun PreferenceToggle(title: String, checked: Boolean, change: (Boolean)
 }
 
 @Composable
-internal fun Choice(title: String, value: String, options: List<String>, choose: (Int) -> Unit) {
+internal fun Choice(title: String, value: String, options: List<String>, detail: String? = null, choose: (Int) -> Unit) {
     var open by remember { mutableStateOf(false) }
-    SettingsRow(title, value, Res.drawable.ic_settings, { open = true })
+    SettingsRow(title, value, Res.drawable.ic_settings, { open = true }, detail = detail)
     if (open)
         ContextSheet(title, { open = false }) {
             Column(Modifier.selectableGroup()) {

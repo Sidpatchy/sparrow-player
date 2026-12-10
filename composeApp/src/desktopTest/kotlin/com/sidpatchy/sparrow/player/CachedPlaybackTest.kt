@@ -1,6 +1,7 @@
 package com.sidpatchy.sparrow.player
 
 import androidx.compose.runtime.snapshots.Snapshot
+import com.sidpatchy.sparrow.extensions.SonicRadioBatch
 import com.sidpatchy.sparrow.opensubsonic.*
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.*
@@ -36,6 +37,14 @@ class CachedPlaybackTest {
         override suspend fun volume(value: Int) {}
         override suspend fun stop() { playback = AudioState() }
         override fun close() {}
+
+        suspend fun advanceThroughStartup(controller: PlayerController) {
+            repeat(5) {
+                val next = playback.positionMs + 2000
+                playback = playback.copy(positionMs = next)
+                withTimeout(2000) { while (controller.position != next) delay(10) }
+            }
+        }
     }
 
     @Test
@@ -86,14 +95,17 @@ class CachedPlaybackTest {
             c.play(tracks).join()
             assertNull(audio.local)
             assertEquals(DownloadQuality("mp3", 192), c.streamQuality)
-            // Move the window while the first file is still arriving.
+            awaitSnapshot { c.music.status == "Waiting for smooth playback" }
+            assertEquals(0, firstDownload.get())
+            audio.advanceThroughStartup(c)
             awaitSnapshot { firstDownload.get() > 0 }
+            // A skip prioritizes the new stream over the old cache window.
             c.skipFromSystem(forward = true).join()
             Snapshot.sendApplyNotifications()
             yield()
             finishDownload.complete(Unit)
+            audio.advanceThroughStartup(c)
             awaitSnapshot { c.music.library.copies.size == 2 }
-            assertEquals(1, firstDownload.get())
             c.skipFromSystem(forward = false).join()
 
             c.skipFromSystem(forward = true).join()
@@ -179,6 +191,9 @@ class CachedPlaybackTest {
             awaitSnapshot { !c.busy }
             c.play(listOf(track)).join()
             assertEquals(DownloadQuality("mp3", 96), c.streamQuality)
+            awaitSnapshot { c.music.status == "Waiting for smooth playback" }
+            assertFalse(downloadStarted.isCompleted)
+            audio.advanceThroughStartup(c)
             awaitSnapshot { c.queueSyncMessage != null && downloadStarted.isCompleted }
             audio.playback = audio.playback.copy(buffering = true)
             awaitSnapshot { downloadCancelled.isCompleted && c.music.status == "Waiting for smooth playback" }
@@ -202,6 +217,48 @@ class CachedPlaybackTest {
         } finally {
             scope.cancel()
             c.music.close(clear = true)
+            http.close()
+        }
+    }
+
+    @Test
+    fun radioContinuationDoesNotBlockTransportAndRetriesTheSameBatch() = runBlocking<Unit> {
+        val started = CompletableDeferred<Unit>()
+        val fail = CompletableDeferred<Unit>()
+        val requests = mutableListOf<String>()
+        val http = playerServer { request, method ->
+            if (method != "continueSparrowRadio") return@playerServer null
+            val args = request.body.toByteArray().decodeToString().parseUrlEncodedParameters()
+            requests += listOf("requestId", "played", "revision").joinToString { args[it].orEmpty() }
+            if (started.complete(Unit)) {
+                fail.await()
+                throw HttpRequestTimeoutException(request)
+            }
+            respond("""{"subsonic-response":{"status":"ok","sonicRadio":{"stationId":"station","revision":2,"entry":[{"id":"next","title":"Next"}]}}}""")
+        }
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val audio = RecordingAudio()
+        val c = PlayerController(scope, http, audio) {}
+        try {
+            c.login("https://${UUID.randomUUID()}.example", "listener", "test", true)
+            awaitSnapshot { !c.busy }
+            val tracks = (1..5).map { Track("$it", "Track $it", duration = 90) }
+            c.playStation(requireNotNull(c.client), SonicRadioBatch("station", 1, tracks), null).join()
+            c.next().join()
+            awaitSnapshot { started.isCompleted }
+            withTimeout(1000) { c.next().join() }
+            assertEquals("3", c.current?.id)
+            fail.complete(Unit)
+            awaitSnapshot { c.radioIssue != null }
+            assertTrue(c.playing)
+            assertNull(c.error)
+            c.retryRadio()
+            awaitSnapshot { c.queue.last().id == "next" }
+            assertEquals(2, requests.size)
+            assertEquals(requests.first(), requests.last())
+            assertEquals("3", c.current?.id)
+        } finally {
+            scope.cancel()
             http.close()
         }
     }
