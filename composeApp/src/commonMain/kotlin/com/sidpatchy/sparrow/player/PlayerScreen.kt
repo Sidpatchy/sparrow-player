@@ -1,6 +1,8 @@
 package com.sidpatchy.sparrow.player
 
 import androidx.compose.animation.*
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -115,6 +117,10 @@ internal val LocalIosDock = staticCompositionLocalOf<(@Composable (Modifier) -> 
 internal val iosTabHeight = 64.dp
 internal val iosMiniHeight = 52.dp
 internal val iosDockSpacing = 6.dp
+internal val iosDockInset = 16.dp
+internal val iosMiniInset = 8.dp
+internal val iosMiniAlbumWidth = 44.dp
+internal val iosMiniCoverSize = 36.dp
 
 @Composable
 internal fun artwork(client: OpenSubsonicClient, id: String?, size: Int): ImageBitmap? {
@@ -416,24 +422,48 @@ fun PlayerScreen(
                                                 BottomNavigation(controller)
                                             }
                                         }
+                                        val showDock = !expanded && !sheetOpen && !controller.dialogOpen &&
+                                            controller.error == null &&
+                                            (!moveCover || !isTransitionActive &&
+                                                visibility.transition.currentState == EnterExitState.Visible &&
+                                                visibility.transition.targetState == EnterExitState.Visible)
+                                        // Keep a measured Compose endpoint for the native thumbnail, even
+                                        // while the UIKit dock is covering it. The native album button has
+                                        // the same fixed inset, width and centered cover.
+                                        if (nativeDock != null && current != null && moveCover) {
+                                            Art(
+                                                connection,
+                                                current.coverArt,
+                                                Modifier.align(Alignment.BottomStart)
+                                                    .then(iosMiniCoverEndpoint(visibility, expanded)),
+                                            )
+                                        }
                                         // UIKit needs to sit above the canvas to sample the artwork through the glass.
                                         // Remove it when a Compose sheet, dialog or Now Playing covers it.
-                                        if (nativeDock != null && !expanded && !sheetOpen && !controller.dialogOpen && controller.error == null)
+                                        if (nativeDock != null && showDock)
                                             nativeDock(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                                                .padding(start = 16.dp, end = 16.dp, bottom = iosDockSpacing))
+                                                .padding(start = iosDockInset, end = iosDockInset, bottom = iosDockSpacing))
                                     }
                                 }
                                 AnimatedVisibility(
                                     visible = expanded && current != null,
                                     enter = fadeIn(tween(300)),
-                                    exit = if (LocalIosPlayer.current && !reduceMotion)
-                                        slideOutVertically(tween(220)) { it } + fadeOut(tween(180))
-                                    else fadeOut(tween(if (reduceMotion) 0 else 250)),
+                                    exit = fadeOut(tween(if (reduceMotion) 0 else if (LocalIosPlayer.current) 180 else 250)),
                                     modifier = Modifier.fillMaxSize(),
                                 ) {
                                     val visibility = this
+                                    val ios = LocalIosPlayer.current
+                                    val displacement = remember { mutableFloatStateOf(0f) }
+                                    LaunchedEffect(expanded) {
+                                        if (expanded && displacement.floatValue != 0f) {
+                                            animate(displacement.floatValue, 0f, animationSpec = tween(180)) { value, _ ->
+                                                displacement.floatValue = value
+                                            }
+                                        }
+                                    }
                                     Box(
                                         Modifier.fillMaxSize()
+                                            .then(if (ios && !reduceMotion) playerDismissMotion(displacement) else Modifier)
                                             .then(
                                                 if (!expanded || sheetOpen)
                                                     Modifier.clearAndSetSemantics {}
@@ -456,6 +486,7 @@ fun PlayerScreen(
                                                         visibility,
                                                     )
                                                 else Modifier,
+                                                displacement,
                                             ) {
                                                 expanded = false
                                             }
@@ -488,6 +519,25 @@ fun PlayerScreen(
         }
     }
 }
+
+@OptIn(ExperimentalSharedTransitionApi::class)
+@Composable
+internal fun SharedTransitionScope.iosMiniCoverEndpoint(
+    visibility: AnimatedVisibilityScope,
+    expanded: Boolean,
+): Modifier =
+    Modifier.padding(
+        start = iosDockInset + iosMiniInset + (iosMiniAlbumWidth - iosMiniCoverSize) / 2,
+        bottom = iosTabHeight + iosDockSpacing * 2 + (iosMiniHeight - iosMiniCoverSize) / 2,
+    )
+        .sharedElement(rememberSharedContentState("playing-cover"), visibility)
+        .size(iosMiniCoverSize)
+        .clip(RoundedCornerShape(5.dp))
+        .drawWithContent {
+            if (expanded || isTransitionActive ||
+                visibility.transition.currentState != visibility.transition.targetState)
+                drawContent()
+        }
 
 @Composable
 private fun PlayerViewport(
@@ -1816,6 +1866,7 @@ private fun NowPlaying(
     client: OpenSubsonicClient,
     track: Track,
     coverMotion: Modifier,
+    displacement: MutableFloatState,
     collapse: () -> Unit,
 ) {
     val preferred = if (supportsNowPlayingLayouts) c.music.preferences.nowPlayingLayout else NowPlayingLayout.Artwork
@@ -1858,7 +1909,7 @@ private fun NowPlaying(
         }
         val stackedQueue = queueVisible && largeWithQueue && !queueFitsBeside
         val scroll = key(preferred, queueVisible, queueFitsBeside) { rememberScrollState() }
-        val dismiss = if (LocalIosPlayer.current) swipeDownToCollapse(scroll, collapse) else Modifier
+        val dismiss = if (LocalIosPlayer.current) swipeDownToCollapse(scroll, displacement, collapse) else Modifier
         val scope = rememberCoroutineScope()
         val toggleQueue: () -> Unit = {
             if (stackedQueue) {
@@ -1923,25 +1974,49 @@ private fun NowPlaying(
 }
 
 @Composable
-internal fun swipeDownToCollapse(scroll: ScrollState, collapse: () -> Unit): Modifier {
+internal fun AnimatedVisibilityScope.playerDismissMotion(displacement: MutableFloatState): Modifier {
+    val exitFraction = transition.animateFloat(
+        transitionSpec = { tween(220) },
+        label = "Player dismissal",
+    ) { if (it == EnterExitState.PostExit) 1f else 0f }
+    return Modifier.graphicsLayer {
+        val start = displacement.floatValue.coerceIn(0f, size.height)
+        translationY = start + (size.height - start) * exitFraction.value
+    }
+}
+
+@Composable
+internal fun swipeDownToCollapse(
+    scroll: ScrollState,
+    displacement: MutableFloatState,
+    collapse: () -> Unit,
+): Modifier {
     val onCollapse by rememberUpdatedState(collapse)
-    val displacement = remember { mutableFloatStateOf(0f) }
-    val reduceMotion = reducedMotion()
-    return Modifier.pointerInput(scroll) {
+    val scope = rememberCoroutineScope()
+    return Modifier.pointerInput(scroll, displacement) {
+        var settling: Job? = null
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
             if (scroll.canScrollBackward) return@awaitEachGesture
             var dragging = false
+            var committed = false
+            var delta = Offset.Zero
+            var start = 0f
             try {
                 while (true) {
                     val event = awaitPointerEvent(PointerEventPass.Initial)
                     val change = event.changes.singleOrNull() ?: break
                     if (change.id != down.id || change.isConsumed) break
-                    val delta = change.position - down.position
+                    // Incremental movement remains stable even as the parent
+                    // translates under the finger.
+                    delta += change.position - change.previousPosition
                     if (!change.pressed) {
                         if (dragging) {
                             change.consume()
-                            if (delta.y >= 64.dp.toPx()) onCollapse()
+                            if (delta.y >= 64.dp.toPx()) {
+                                committed = true
+                                onCollapse()
+                            }
                         }
                         break
                     }
@@ -1949,16 +2024,26 @@ internal fun swipeDownToCollapse(scroll: ScrollState, collapse: () -> Unit): Mod
                         if (delta.getDistance() <= viewConfiguration.touchSlop) continue
                         // Leave horizontal scrubs and upward drags to the slider and queue.
                         if (delta.y <= abs(delta.x)) break
+                        settling?.cancel()
+                        start = displacement.floatValue
                         dragging = true
                     }
                     change.consume()
-                    displacement.floatValue = delta.y.coerceAtLeast(0f)
+                    displacement.floatValue = (start + delta.y * .65f).coerceAtLeast(0f)
                 }
             } finally {
-                displacement.floatValue = 0f
+                // A committed swipe hands its current displacement to the
+                // exit transition. Only an abandoned drag returns to rest.
+                if (dragging && !committed) {
+                    settling = scope.launch {
+                        animate(displacement.floatValue, 0f, animationSpec = tween(180)) { value, _ ->
+                            displacement.floatValue = value
+                        }
+                    }
+                }
             }
         }
-    }.graphicsLayer { translationY = if (reduceMotion) 0f else displacement.floatValue * .65f }
+    }
 }
 
 @Composable

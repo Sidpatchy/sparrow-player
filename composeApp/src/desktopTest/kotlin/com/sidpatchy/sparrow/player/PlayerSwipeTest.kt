@@ -1,13 +1,28 @@
 package com.sidpatchy.sparrow.player
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterExitState
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.SharedTransitionLayout
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Slider
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.unit.dp
@@ -30,8 +45,9 @@ class PlayerSwipeTest {
         val scroll = ScrollState(0)
         var dismissals = 0
         var seek = 0f
+        val displacement = mutableFloatStateOf(0f)
         ImageComposeScene(320, 480) {
-            Column(Modifier.fillMaxSize().then(swipeDownToCollapse(scroll) { dismissals++ }).verticalScroll(scroll)) {
+            Column(Modifier.fillMaxSize().then(swipeDownToCollapse(scroll, displacement) { dismissals++ }).verticalScroll(scroll)) {
                 Slider(seek, { seek = it }, Modifier.fillMaxWidth().height(48.dp))
                 Spacer(Modifier.height(900.dp))
             }
@@ -43,6 +59,7 @@ class PlayerSwipeTest {
             assertEquals(0, dismissals)
             scene.swipe(Offset(120f, 85f), Offset(125f, 210f))
             assertEquals(1, dismissals)
+            assertTrue(displacement.floatValue > 0f, "Dismissal must retain the released drag offset")
         }
     }
 
@@ -50,8 +67,9 @@ class PlayerSwipeTest {
     fun downwardDragInQueueScrollsInsteadOfDismissing() {
         val scroll = ScrollState(200)
         var dismissals = 0
+        val displacement = mutableFloatStateOf(0f)
         ImageComposeScene(320, 480) {
-            Column(Modifier.fillMaxSize().then(swipeDownToCollapse(scroll) { dismissals++ }).verticalScroll(scroll)) {
+            Column(Modifier.fillMaxSize().then(swipeDownToCollapse(scroll, displacement) { dismissals++ }).verticalScroll(scroll)) {
                 Spacer(Modifier.height(1000.dp))
             }
         }.use { scene ->
@@ -59,6 +77,118 @@ class PlayerSwipeTest {
             scene.swipe(Offset(120f, 85f), Offset(125f, 210f))
             assertTrue(scroll.value < 200)
             assertEquals(0, dismissals)
+        }
+    }
+
+    @Test
+    fun dismissalContinuesFromLastDrawnPosition() {
+        val expanded = mutableStateOf(true)
+        val displacement = mutableFloatStateOf(0f)
+        val scroll = ScrollState(0)
+        ImageComposeScene(320, 480) {
+            Box(Modifier.fillMaxSize().background(Color.Black)) {
+                AnimatedVisibility(expanded.value, enter = EnterTransition.None, exit = ExitTransition.None) {
+                    Box(Modifier.fillMaxSize().then(playerDismissMotion(displacement))) {
+                        Box(Modifier.fillMaxSize().then(swipeDownToCollapse(scroll, displacement) {
+                            expanded.value = false
+                        }).background(Color.Red))
+                    }
+                }
+            }
+        }.use { scene ->
+            val startTime = 1_000_000_000L
+            fun top(frame: Int): Int = scene.render(startTime + frame * 16_000_000L).use { image ->
+                val pixels = image.toComposeImageBitmap().toPixelMap()
+                (0 until 480).firstOrNull { pixels[160, it].red > .5f } ?: 480
+            }
+            assertEquals(0, top(0))
+            scene.sendPointerEvent(PointerEventType.Press, Offset(160f, 90f), type = PointerType.Touch)
+            scene.sendPointerEvent(PointerEventType.Move, Offset(160f, 130f), type = PointerType.Touch)
+            val cancelledAt = top(1)
+            assertTrue(cancelledAt > 0)
+            scene.sendPointerEvent(PointerEventType.Release, Offset(160f, 130f), type = PointerType.Touch)
+            assertTrue(expanded.value)
+            assertTrue(top(2) in 1..cancelledAt, "Short swipe should animate back, not snap")
+            for (frame in 3..18) top(frame)
+            assertEquals(0, top(19))
+
+            scene.sendPointerEvent(PointerEventType.Press, Offset(160f, 90f), type = PointerType.Touch)
+            scene.sendPointerEvent(PointerEventType.Move, Offset(160f, 150f), type = PointerType.Touch)
+            assertTrue(top(20) > 0)
+            scene.sendPointerEvent(PointerEventType.Move, Offset(160f, 230f), type = PointerType.Touch)
+            val releasedAt = top(21)
+            assertTrue(releasedAt in 85..96, "Panel should follow the finger across rendered frames: $releasedAt")
+            scene.sendPointerEvent(PointerEventType.Release, Offset(160f, 230f), type = PointerType.Touch)
+            assertTrue(!expanded.value)
+            var previous = releasedAt
+            for (frame in 22..44) {
+                val next = top(frame)
+                assertTrue(next >= previous, "Frame $frame jumped back from $previous to $next")
+                previous = next
+            }
+            assertEquals(480, previous)
+        }
+    }
+
+    @OptIn(ExperimentalSharedTransitionApi::class)
+    @Test
+    fun iosThumbnailMovesIntoPlayingCoverOnlyWhenEnabled() {
+        for (motion in listOf(true, false)) {
+            val expanded = mutableStateOf(false)
+            val displacement = mutableFloatStateOf(0f)
+            ImageComposeScene(320, 480) {
+                SharedTransitionLayout(Modifier.fillMaxSize().background(Color.Black)) {
+                    AnimatedVisibility(!expanded.value, modifier = Modifier.fillMaxSize(), exit = fadeOut()) {
+                        val visibility = this
+                        Box(Modifier.fillMaxSize()) {
+                            if (motion) Box(
+                                Modifier.align(Alignment.BottomStart)
+                                    .then(iosMiniCoverEndpoint(visibility, expanded.value))
+                                    .background(Color.Red)
+                            )
+                            // The real dock paints its thumbnail while browsing.
+                            if (!expanded.value &&
+                                (!motion || !isTransitionActive &&
+                                    visibility.transition.currentState == EnterExitState.Visible &&
+                                    visibility.transition.targetState == EnterExitState.Visible)
+                            ) Box(
+                                Modifier.align(Alignment.BottomStart)
+                                    .padding(start = 28.dp, bottom = 84.dp)
+                                    .size(iosMiniCoverSize).background(Color.Red)
+                            )
+                        }
+                    }
+                    AnimatedVisibility(expanded.value, modifier = Modifier.fillMaxSize(), enter = fadeIn()) {
+                        val cover = if (motion) Modifier.sharedElement(rememberSharedContentState("playing-cover"), this)
+                            else Modifier
+                        Box(Modifier.fillMaxSize().then(playerDismissMotion(displacement))) {
+                            Box(Modifier.align(Alignment.TopCenter).then(cover).size(200.dp).background(Color.Red))
+                        }
+                    }
+                }
+            }.use { scene ->
+                fun center(frame: Int): Int? = scene.render(1_000_000_000L + frame * 16_000_000L).use { image ->
+                    val pixels = image.toComposeImageBitmap().toPixelMap()
+                    val rows = (0 until 480).filter { y ->
+                        (0 until 320).any { x -> pixels[x, y].red > .2f }
+                    }
+                    if (rows.isEmpty()) null else (rows.first() + rows.last()) / 2
+                }
+                assertTrue(requireNotNull(center(0)) in 375..380)
+                expanded.value = true
+                val centers = (1..60).mapNotNull(::center)
+                assertEquals(99, centers.last())
+                assertEquals(motion, centers.any { it in 130..350 }, "Cover must move only when enabled")
+                if (motion) {
+                    displacement.floatValue = 80f
+                    val draggedAt = requireNotNull(center(61))
+                    assertEquals(179, draggedAt)
+                    expanded.value = false
+                    val closing = (62..120).mapNotNull(::center)
+                    assertTrue(closing.all { it >= draggedAt - 1 }, "Cover must not jump back up on release: $closing")
+                    assertTrue(closing.last() in 375..380)
+                }
+            }
         }
     }
 }
