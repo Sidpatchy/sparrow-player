@@ -32,6 +32,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -53,6 +54,8 @@ import kotlin.math.roundToLong
 import kotlin.time.Clock
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import org.jetbrains.compose.resources.DrawableResource
 import org.jetbrains.compose.resources.Font
@@ -62,15 +65,19 @@ import org.jetbrains.compose.resources.painterResource
 internal class ArtworkCache {
     private val images = linkedMapOf<Pair<String, Int>, ImageBitmap>()
     private val requests = Semaphore(4)
+    private val pending = Array(32) { Mutex() }
     private var pixels = 0L
 
-    operator fun get(key: Pair<String, Int>) = images[key]
+    operator fun get(key: Pair<String, Int>): ImageBitmap? =
+        images.remove(key)?.also { images[key] = it }
     fun fallback(id: String?) = images.entries.asSequence()
         .filter { it.key.first == id }.maxByOrNull { it.key.second }?.value
 
     suspend fun load(key: Pair<String, Int>, fetch: suspend () -> ImageBitmap?): ImageBitmap? =
-        requests.withPermit {
-            images[key] ?: fetch()?.also { this[key] = it }
+        pending[key.hashCode().mod(pending.size)].withLock {
+            this[key] ?: requests.withPermit {
+                this[key] ?: fetch()?.also { this[key] = it }
+            }
         }
 
     operator fun set(key: Pair<String, Int>, bitmap: ImageBitmap) {
@@ -110,13 +117,14 @@ internal fun artwork(client: OpenSubsonicClient, id: String?, size: Int): ImageB
     val cache = LocalArtCache.current
     val music = LocalOfflineMusic.current
     val offline = LocalOffline.current
-    return key(client, id, size, offline) {
+    return key(client, id, size, offline, cache) {
         val bitmap by
             produceState(id?.let { cache[it to size] }) {
                 if (id != null && value == null)
                     try {
                         value = cache.load(id to size) {
-                            val bytes = if (offline) music?.artwork(id) else client.coverArt(id, size)
+                            val bytes = if (offline) music?.artwork(id)
+                            else music?.browsingArtwork(client, id, size) ?: client.coverArt(id, size)
                             bytes?.let { withContext(Dispatchers.Default) { it.decodeToImageBitmap() } }
                         }
                     } catch (e: CancellationException) {
@@ -127,24 +135,29 @@ internal fun artwork(client: OpenSubsonicClient, id: String?, size: Int): ImageB
     }
 }
 
+private val ArtworkSizes = intArrayOf(64, 128, 192, 320, 480, 640, 960, 1280, 2048)
+
 @Composable
 internal fun Art(
     client: OpenSubsonicClient,
     id: String?,
     modifier: Modifier,
     person: Boolean = false,
-    size: Int = 320,
 ) {
     val cache = LocalArtCache.current
-    val bitmap =
-        artwork(client, id, size)
-            ?: cache.fallback(id)
-    if (bitmap != null) Image(bitmap, null, modifier, contentScale = ContentScale.Crop)
-    else
-        Box(
-            modifier.background(Color.White.copy(alpha = .10f)),
-            contentAlignment = Alignment.Center,
-        ) {
+    var measured by remember { mutableIntStateOf(0) }
+    val requested = measured
+    val variant = ArtworkSizes
+        .firstOrNull { it >= requested } ?: 2048
+    val bitmap = artwork(client, id.takeIf { requested > 0 }, variant) ?: cache.fallback(id)
+    Box(
+        modifier.onSizeChanged { measured = maxOf(it.width, it.height) },
+        contentAlignment = Alignment.Center,
+    ) {
+        if (bitmap != null)
+            Image(bitmap, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
+        else {
+            Box(Modifier.matchParentSize().background(Color.White.copy(alpha = .10f)))
             Icon(
                 painterResource(if (person) Res.drawable.ic_person else Res.drawable.ic_album),
                 null,
@@ -152,6 +165,7 @@ internal fun Art(
                 tint = Muted.copy(alpha = .48f),
             )
         }
+    }
 }
 
 @Composable
@@ -243,8 +257,8 @@ fun PlayerScreen(
         if (!controller.restoring && (connection == null || current == null)) expanded = false
     }
     val holder = rememberSaveableStateHolder()
-    val cache = remember(connection) { ArtworkCache() }
-    val themes = remember(connection) { linkedMapOf<String, ArtworkTheme>() }
+    val cache = remember(connection, controller.music.artworkGeneration) { ArtworkCache() }
+    val themes = remember(connection, controller.music.artworkGeneration) { linkedMapOf<String, ArtworkTheme>() }
     val reduceMotion = reducedMotion()
     val moveCover = controller.music.preferences.coverMotion && !reduceMotion
     CompositionLocalProvider(
@@ -579,7 +593,7 @@ private fun BottomNavigation(c: PlayerController) {
                     NavigationBarItem(
                         selected = c.activeTab == name,
                         onClick = { c.navigate(name) },
-                        enabled = !c.busy,
+                        enabled = !c.blockingBusy,
                         icon = { Icon(painterResource(icon), if (showLabels) null else name) },
                         label = if (showLabels) {
                             { Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis) }
@@ -603,7 +617,7 @@ private fun BottomNavigation(c: PlayerController) {
             tabs.forEach { (name, icon) ->
                 val selected = c.activeTab == name
                 Box(
-                    Modifier.weight(1f).fillMaxHeight().clickable(enabled = !c.busy, role = Role.Button) { c.navigate(name) },
+                    Modifier.weight(1f).fillMaxHeight().clickable(enabled = !c.blockingBusy, role = Role.Button) { c.navigate(name) },
                     contentAlignment = Alignment.Center,
                 ) {
                     val tint =
@@ -814,7 +828,6 @@ private fun Home(c: PlayerController, client: OpenSubsonicClient) {
                     client,
                     track?.coverArt,
                     Modifier.size(46.dp).clip(RoundedCornerShape(3.dp)),
-                    size = 128,
                 )
                 Column(Modifier.weight(1f)) {
                     Text(
@@ -1230,7 +1243,6 @@ private fun ArtistDetail(c: PlayerController, client: OpenSubsonicClient, artist
                             client,
                             album.coverArt,
                             Modifier.size(60.dp).clip(RoundedCornerShape(4.dp)),
-                            size = 128,
                         )
                         Column(Modifier.weight(1f)) {
                             Text(
@@ -1512,7 +1524,7 @@ private fun TrackRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Art(client, t.coverArt, Modifier.size(46.dp).clip(RoundedCornerShape(3.dp)), size = 128)
+        Art(client, t.coverArt, Modifier.size(46.dp).clip(RoundedCornerShape(3.dp)))
         Column(Modifier.weight(1f)) {
             Text(
                 t.title,
@@ -1643,11 +1655,9 @@ private fun Search(c: PlayerController, client: OpenSubsonicClient) {
                 }
         }
         LaunchedEffect(query) {
-            if (query.isNotBlank()) {
-                delay(300)
-                while (c.busy) delay(40)
-                c.search(query)
-            }
+            if (query.isNotBlank()) delay(300)
+            while (c.blockingBusy) delay(40)
+            c.search(query)
         }
         if (query.isBlank()) {
             ListeningChartMenu(c, client)
@@ -1750,7 +1760,6 @@ private fun MiniPlayer(
                                 if (c.expanded) c.openPlayingAlbum(t) else c.openTrackAlbum(t)
                             }
                             .semantics { contentDescription = "Open ${t.album}" },
-                        size = 320,
                     )
                     Column(
                         Modifier.weight(1f)
@@ -1983,7 +1992,6 @@ private fun PlayerPanel(
                     .size(poster)
                     .shadow(14.dp, RoundedCornerShape(8.dp))
                     .clip(RoundedCornerShape(8.dp)),
-                size = 900,
             )
         }
         if (landscape && height <= 150.dp) {

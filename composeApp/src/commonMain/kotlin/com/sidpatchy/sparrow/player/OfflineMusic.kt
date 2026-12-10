@@ -45,6 +45,7 @@ internal data class DevicePreferences(
     val groupArtistReleases: Boolean = true,
     val romanizedArtists: Boolean = false,
     val nowPlayingLayout: NowPlayingLayout = NowPlayingLayout.Artwork,
+    val artworkCacheMiB: Int = 128,
 )
 
 @Serializable
@@ -302,6 +303,48 @@ internal class OfflineMusic(private val scope: CoroutineScope, private val suppo
     suspend fun artwork(id: String): ByteArray? {
         val identity = owner ?: return null
         return store?.artwork(identity, id)
+    }
+
+    var artworkGeneration by mutableIntStateOf(0)
+        private set
+
+    fun invalidateBrowsingArtwork() {
+        artworkGeneration++
+    }
+
+    suspend fun browsingArtwork(client: OpenSubsonicClient, id: String, size: Int): ByteArray {
+        val identity = owner ?: return client.coverArt(id, size)
+        val storage = store ?: return client.coverArt(id, size)
+        val generation = artworkGeneration
+        val saved = if (preferences.artworkCacheMiB > 0) try {
+            storage.browsingArtwork(identity, id, size)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) { null } else null
+        val response = client.coverArtResponse(id, size, saved?.etag)
+        val bytes = response.bytes ?: requireNotNull(saved).bytes
+        val etag = response.etag
+        if (response.bytes != null && etag != null && owner == identity &&
+            generation == artworkGeneration && preferences.artworkCacheMiB > 0) {
+            try {
+                storage.saveBrowsingArtwork(identity, id, size, etag, bytes, preferences.artworkCacheMiB) {
+                    owner == identity && generation == artworkGeneration && preferences.artworkCacheMiB > 0
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // A storage quota or unavailable disk must not prevent browsing.
+            }
+        }
+        return bytes
+    }
+
+    suspend fun browsingArtworkUsage(): Long =
+        owner?.let { store?.browsingArtworkUsage(it) } ?: 0
+
+    suspend fun trimBrowsingArtwork(budgetMiB: Int) {
+        invalidateBrowsingArtwork()
+        owner?.let { store?.trimBrowsingArtwork(it, budgetMiB) }
     }
 
     /** Snapshot the queue by occurrence, then deduplicate files by track ID. */

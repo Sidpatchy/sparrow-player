@@ -3,8 +3,11 @@ package com.sidpatchy.sparrow.player
 import com.sidpatchy.sparrow.opensubsonic.Track
 import kotlin.io.encoding.Base64
 import kotlin.random.Random
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
@@ -105,6 +108,7 @@ internal interface PlayerStorage {
 
 internal class PlayerSessionStore(private val storage: PlayerStorage) {
     private val catalogLock = Mutex()
+    private val browsingArtLock = Mutex()
     private val json = Json { ignoreUnknownKeys = true }
     private var lastQueue: List<Track>? = null
     private var lastQueueOwner: String? = null
@@ -163,6 +167,83 @@ internal class PlayerSessionStore(private val storage: PlayerStorage) {
 
     suspend fun removeArtwork(identity: SavedConnection, id: String) =
         storage.removeCatalog(key(identity, "artwork:$id"))
+
+    @Serializable
+    private data class ArtworkEntry(val etag: String, val bytes: Int)
+
+    internal data class CachedArtwork(val etag: String, val bytes: ByteArray)
+
+    private suspend fun <T> browsingArtwork(
+        identity: SavedConnection,
+        edit: suspend (String, MutableMap<String, ArtworkEntry>) -> T,
+    ): T = withContext(Dispatchers.Default + NonCancellable) {
+        browsingArtLock.withLock {
+            val indexKey = key(identity, "browsingArtwork:${identity.serverId}")
+            storage.lockCatalog(indexKey)
+            try {
+                val index = storage.readCatalog(indexKey)
+                    ?.let { json.decodeFromString<Map<String, ArtworkEntry>>(it).toMutableMap() }
+                    ?: linkedMapOf()
+                edit(indexKey, index)
+            } finally {
+                storage.unlockCatalog(indexKey)
+            }
+        }
+    }
+
+    suspend fun browsingArtwork(identity: SavedConnection, id: String, size: Int): CachedArtwork? =
+        browsingArtwork(identity) { indexKey, index ->
+            val entryKey = "$size:$id"
+            val entry = index.remove(entryKey) ?: return@browsingArtwork null
+            val bytes = storage.readCatalog("$indexKey:$entryKey")?.let { Base64.decode(it) }
+            if (bytes == null) {
+                storage.writeCatalog(indexKey, json.encodeToString(index))
+                return@browsingArtwork null
+            }
+            index[entryKey] = entry
+            storage.writeCatalog(indexKey, json.encodeToString(index))
+            CachedArtwork(entry.etag, bytes)
+        }
+
+    suspend fun saveBrowsingArtwork(
+        identity: SavedConnection, id: String, size: Int, etag: String, bytes: ByteArray,
+        budgetMiB: Int,
+        current: () -> Boolean = { true },
+    ) = browsingArtwork(identity) { indexKey, index ->
+        if (!current()) return@browsingArtwork
+        val encoded = Base64.encode(bytes)
+        val budget = budgetMiB * 1024L * 1024
+        if (encoded.length > budget || budget == 0L) return@browsingArtwork
+        val entryKey = "$size:$id"
+        if (index.remove(entryKey) != null) storage.removeCatalog("$indexKey:$entryKey")
+        var total = index.values.sumOf { it.bytes.toLong() } + encoded.length
+        val iterator = index.iterator()
+        while (total > budget || index.size >= 4096) {
+            val old = iterator.next()
+            storage.removeCatalog("$indexKey:${old.key}")
+            total -= old.value.bytes
+            iterator.remove()
+        }
+        index[entryKey] = ArtworkEntry(etag, encoded.length)
+        storage.writeCatalog(indexKey, json.encodeToString(index))
+        storage.writeCatalog("$indexKey:$entryKey", encoded)
+    }
+
+    suspend fun browsingArtworkUsage(identity: SavedConnection): Long =
+        browsingArtwork(identity) { _, index -> index.values.sumOf { it.bytes.toLong() } }
+
+    suspend fun trimBrowsingArtwork(identity: SavedConnection, budgetMiB: Int) =
+        browsingArtwork(identity) { indexKey, index ->
+            var total = index.values.sumOf { it.bytes.toLong() }
+            val iterator = index.iterator()
+            while (total > budgetMiB * 1024L * 1024) {
+                val old = iterator.next()
+                storage.removeCatalog("$indexKey:${old.key}")
+                total -= old.value.bytes
+                iterator.remove()
+            }
+            storage.writeCatalog(indexKey, json.encodeToString(index))
+        }
 
     suspend fun editMedia(
         identity: SavedConnection,

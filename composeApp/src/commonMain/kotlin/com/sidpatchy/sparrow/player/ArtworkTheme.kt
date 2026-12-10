@@ -205,7 +205,7 @@ internal fun rememberArtworkTheme(client: OpenSubsonicClient?, coverId: String?)
     // Prefer the decoded card, but calculate the palette only for the selected
     // artwork, after the destination has had a chance to draw.
     val card = LocalArtCache.current.fallback(coverId)
-    val bitmap = card ?: artwork(client, coverId, 150)
+    val bitmap = card ?: artwork(client, coverId, 128)
     return key(coverId) {
         val theme by produceState(ArtworkTheme(), themes, bitmap) {
             if (bitmap != null) {

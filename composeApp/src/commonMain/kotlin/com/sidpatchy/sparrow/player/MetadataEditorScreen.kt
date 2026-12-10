@@ -315,7 +315,7 @@ internal fun MetadataEditorSheet(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
                         ) {
-                            Art(client, option.coverArt, Modifier.size(80.dp), size = 256)
+                            Art(client, option.coverArt, Modifier.size(80.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(option.label)
                                 Text(option.source, fontSize = 11.sp, color = Muted)

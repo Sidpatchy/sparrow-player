@@ -116,7 +116,6 @@ internal fun ArtistMergeSheet(
                         current.artist.coverArt,
                         Modifier.size(64.dp),
                         person = true,
-                        size = 128,
                     )
                     Column(Modifier.weight(1f)) {
                         Text(
@@ -175,7 +174,6 @@ internal fun ArtistMergeSheet(
                             artist.coverArt,
                             Modifier.size(42.dp),
                             person = true,
-                            size = 128,
                         )
                         Text(artist.name, Modifier.weight(1f))
                         RadioButton(

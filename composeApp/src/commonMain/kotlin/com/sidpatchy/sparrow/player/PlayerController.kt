@@ -509,6 +509,7 @@ class PlayerController(
 
     private suspend fun reloadMetadata() {
         val conn = requireNotNull(client)
+        music.invalidateBrowsingArtwork()
         artists = conn.artists()
         if (page != "Server") selectedArtist?.let { showArtist(it) }
         val album = selectedAlbum?.id?.takeIf { page != "Server" }?.let { conn.album(it) }
@@ -549,12 +550,21 @@ class PlayerController(
             else -> "Unable to complete request (${failure::class.simpleName})"
         }
 
-    private fun task(block: suspend () -> Unit) {
-        if (busy) return
+    private var searching by mutableStateOf(false)
+    internal val blockingBusy get() = busy && !searching
+    private var taskGeneration = 0L
+
+    private fun task(search: Boolean = false, block: suspend () -> Unit) {
+        if (blockingBusy) return
+        val previous = work?.takeIf { searching }
+        previous?.cancel()
+        val generation = ++taskGeneration
         busy = true
+        searching = search
         error = null
         work = scope.launch {
             try {
+                previous?.join()
                 block()
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -568,9 +578,12 @@ class PlayerController(
                     enterOffline()
                 else error = safeError(failure)
             } finally {
-                busy = false
-                deviceCode = null
-                deviceVerificationUrl = null
+                if (taskGeneration == generation) {
+                    busy = false
+                    searching = false
+                    deviceCode = null
+                    deviceVerificationUrl = null
+                }
             }
         }
     }
@@ -961,14 +974,18 @@ class PlayerController(
                 remoteEndpoint = source?.remote.orEmpty(),
             )
         val connection = preferredRoute(initial, routeIdentity)
-        val user = connection.user(name)
-        val recent = connection.albums()
-        val saved =
+        val (user, recent, saved) = coroutineScope {
+            val profile = async { connection.user(name) }
+            val albums = async { connection.albums() }
+            val queue = async {
             try {
                 connection.queue("indexBasedQueue" in extensions)
             } catch (e: SubsonicException) {
                 if (e.code == 70 || e.code == 0) PlayQueue() else throw e
             }
+            }
+            Triple(profile.await(), albums.await(), queue.await())
+        }
         val credentials = connection.credentials
         val identity =
             routeIdentity.copy(
@@ -1236,22 +1253,29 @@ class PlayerController(
         }
     }
 
-    private suspend fun refreshHome(conn: OpenSubsonicClient) {
-        val frequent = conn.albums("frequent", 15)
-        mixes = (frequent.ifEmpty { albums }).distinctBy { it.artistId ?: it.artist }.take(8)
+    private suspend fun refreshHome(conn: OpenSubsonicClient) = coroutineScope {
+        val frequent = async { conn.albums("frequent", 15) }
         if ("sparrowExperience" in capabilities) {
             val sparrow = SparrowClient(conn)
-            recentPlays = sparrow.recentPlays()
-            overview = sparrow.libraryOverview()
+            val plays = async { sparrow.recentPlays() }
+            val counts = async { sparrow.libraryOverview() }
+            mixes = (frequent.await().ifEmpty { albums }).distinctBy { it.artistId ?: it.artist }.take(8)
+            recentPlays = plays.await()
+            overview = counts.await()
         } else {
-            artists = conn.artists()
-            playlists = conn.playlists()
-            genres = conn.genres()
+            val artistsRequest = async { conn.artists() }
+            val playlistsRequest = async { conn.playlists() }
+            val genresRequest = async { conn.genres() }
+            val status = async { conn.scanStatus() }
+            mixes = (frequent.await().ifEmpty { albums }).distinctBy { it.artistId ?: it.artist }.take(8)
+            artists = artistsRequest.await()
+            playlists = playlistsRequest.await()
+            genres = genresRequest.await()
             overview =
                 LibraryOverview(
                     artists.size,
                     artists.sumOf { it.albumCount },
-                    conn.scanStatus().count.toInt(),
+                    status.await().count.toInt(),
                     genres.size,
                     playlists.size,
                 )
@@ -1357,9 +1381,10 @@ class PlayerController(
         moreAlbums = next.size == 100
     }
 
-    fun search(query: String) = task {
+    fun search(query: String) = task(search = true) {
         searchQuery = query
-        searchResult = if (offline) localSearch(query) else requireNotNull(client).search(query)
+        searchResult = if (query.isBlank()) SearchResult()
+        else if (offline) localSearch(query) else requireNotNull(client).search(query)
         page = "Search"
         selectedArtist = null
         selectedAlbum = null
@@ -1449,19 +1474,27 @@ class PlayerController(
             return
         }
         albums = emptyList()
-        selectedArtist = conn.artist(artist.id)
-        page = requireNotNull(selectedArtist).name
         val includeAlbums = "sparrowAlbumGroupSummaries" in capabilities
-        groups =
-            if ("sparrowEditions" in capabilities)
-                SparrowClient(conn).albumGroups(requireNotNull(selectedArtist).id, includeAlbums)
-            else emptyList()
+        val (details, releases) = coroutineScope {
+            val details = async { conn.artist(artist.id) }
+            val releases = async {
+                if ("sparrowEditions" in capabilities)
+                    SparrowClient(conn).albumGroups(artist.id, includeAlbums)
+                else emptyList()
+            }
+            details.await() to releases.await()
+        }
+        selectedArtist = details
+        page = details.name
+        groups = releases
         albums =
             if (groups.isEmpty()) requireNotNull(selectedArtist).album
             else if (includeAlbums) groups.mapNotNull { it.album }
             else {
                 val sparrow = SparrowClient(conn)
-                groups.mapNotNull { sparrow.albumGroup(it.id).album }
+                groups.chunked(4).flatMap { batch ->
+                    coroutineScope { batch.map { async { sparrow.albumGroup(it.id).album } }.awaitAll().filterNotNull() }
+                }
             }
         groups = emptyList()
     }
@@ -1624,8 +1657,9 @@ class PlayerController(
 
     fun playAlbums(items: List<Album>, random: Boolean = false, enqueue: Boolean = false) = task {
         val conn = requireNotNull(client)
-        val songs =
-            (if (random) items.shuffled() else items).flatMap { resolvedAlbum(conn, it).song }
+        val songs = (if (random) items.shuffled() else items).chunked(4).flatMap { batch ->
+            coroutineScope { batch.map { async { resolvedAlbum(conn, it).song } }.awaitAll().flatten() }
+        }
         if (enqueue) append(songs) else play(songs)
     }
 
@@ -1642,10 +1676,15 @@ class PlayerController(
         val songs =
             (if (random) items.shuffled() else items).flatMap { artist ->
                 if (offline) artist.album.flatMap { it.song }
+                else if ("sparrowAlbumGroupTracks" in capabilities)
+                    SparrowClient(conn).albumGroups(artist.id, includeAlbums = true, includeTracks = true)
+                        .flatMap { it.album?.song.orEmpty() }
                 else if ("sparrowEditions" in capabilities) {
                     val sparrow = SparrowClient(conn)
-                    sparrow.albumGroups(artist.id).flatMap {
-                        sparrow.albumGroup(it.id).album?.song.orEmpty()
+                    sparrow.albumGroups(artist.id).chunked(4).flatMap { batch ->
+                        coroutineScope {
+                            batch.map { async { sparrow.albumGroup(it.id).album?.song.orEmpty() } }.awaitAll().flatten()
+                        }
                     }
                 } else conn.artist(artist.id).album.flatMap { conn.album(it.id).song }
             }
@@ -1783,6 +1822,9 @@ class PlayerController(
 
     private suspend fun startCurrent(resume: Boolean = false) {
         val track = current ?: return
+        // Give the first audio buffer the connection before queue precache starts.
+        deferTransfers = true
+        steadyPlaybackMs = 0
         playbackPathTrack = null
         updatePlaybackClock()
         audio.volume(volume)
@@ -1822,6 +1864,7 @@ class PlayerController(
         loaded = true
         playing = true
         val state = audio.state()
+        deferTransfers = state.buffering && localQuality == null
         position = state.positionMs
         updatePlaybackClock(!state.buffering && !state.paused && !state.ended)
         if (!resume || playStarted == 0L) {

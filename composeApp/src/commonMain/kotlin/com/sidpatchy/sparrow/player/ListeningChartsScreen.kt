@@ -198,7 +198,6 @@ internal fun ListeningChartPage(c: PlayerController, client: OpenSubsonicClient)
                         ?: item.trackItem?.coverArt,
                     Modifier.size(54.dp),
                     person = kind == "artist",
-                    size = 128,
                 )
                 Column(Modifier.weight(1f)) {
                     val artistName = if (LocalRomanizedArtists.current)

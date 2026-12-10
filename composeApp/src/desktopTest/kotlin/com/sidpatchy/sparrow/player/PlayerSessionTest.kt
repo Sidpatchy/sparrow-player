@@ -2,6 +2,7 @@ package com.sidpatchy.sparrow.player
 
 import com.sidpatchy.sparrow.opensubsonic.Track
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
@@ -20,6 +21,27 @@ class PlayerSessionTest {
         override fun remove(key: String) {
             values.remove(key)
         }
+    }
+
+    @Test
+    fun browsingArtworkSurvivesRestartAndEvictsWithoutTouchingPinnedArtwork() = runBlocking {
+        val storage = MemoryStorage()
+        val identity = SavedConnection("https://music.example", "alice")
+        val store = PlayerSessionStore(storage)
+        val bytes = ByteArray(350_000) { 42 }
+        store.saveArtwork(identity, "a", byteArrayOf(1))
+        store.saveBrowsingArtwork(identity, "a", 128, "one", bytes, 1)
+        store.saveBrowsingArtwork(identity, "b", 128, "two", bytes, 1)
+        val reopened = PlayerSessionStore(storage)
+        assertContentEquals(bytes, reopened.browsingArtwork(identity, "a", 128)?.bytes)
+        assertNull(reopened.browsingArtwork(identity.copy(username = "bob"), "a", 128))
+        reopened.saveBrowsingArtwork(identity, "c", 128, "three", bytes, 1)
+        assertNull(reopened.browsingArtwork(identity, "b", 128))
+        assertEquals("one", reopened.browsingArtwork(identity, "a", 128)?.etag)
+        reopened.trimBrowsingArtwork(identity, 0)
+        assertEquals(0L, reopened.browsingArtworkUsage(identity))
+        assertNull(reopened.browsingArtwork(identity, "a", 128))
+        assertContentEquals(byteArrayOf(1), reopened.artwork(identity, "a"))
     }
 
     @Test

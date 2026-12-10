@@ -17,6 +17,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sidpatchy.sparrow.opensubsonic.Track
 import com.sidpatchy.sparrow.sparrow_player.generated.resources.*
+import kotlinx.coroutines.launch
 
 @Composable
 internal fun PreferenceToggle(title: String, checked: Boolean, change: (Boolean) -> Unit) {
@@ -115,6 +116,32 @@ internal fun DownloadSettings(c: PlayerController) {
         val ahead = c.queue.drop(c.index + 1).takeWhile { it.id in ids }.size
         val behind = c.queue.take(c.index).asReversed().takeWhile { it.id in ids }.size
         Text("Ready offline: $behind behind · $ahead ahead", Modifier.padding(15.dp), color = Muted)
+    }
+    SettingsGroup("BROWSING ARTWORK") {
+        val scope = rememberCoroutineScope()
+        var usage by remember { mutableLongStateOf(0) }
+        var status by remember { mutableStateOf("") }
+        LaunchedEffect(music) { usage = runCatching { music.browsingArtworkUsage() }.getOrDefault(0) }
+        val budgets = listOf(0, 32, 64, 128, 256, 512)
+        Choice("Artwork cache budget", "${prefs.artworkCacheMiB} MiB", budgets.map { "$it MiB" }) {
+            val budget = budgets[it]
+            music.configure(prefs.copy(artworkCacheMiB = budget))
+            scope.launch {
+                status = if (runCatching { music.trimBrowsingArtwork(budget) }.isSuccess) "" else
+                    "Could not trim artwork cache"
+                usage = runCatching { music.browsingArtworkUsage() }.getOrDefault(0)
+            }
+        }
+        Text("${size(usage)} stored on this device. Downloads are kept separately.",
+            Modifier.padding(15.dp), color = Muted)
+        FlatButton("Clear browsing artwork", {
+            scope.launch {
+                status = if (runCatching { music.trimBrowsingArtwork(0) }.isSuccess) "" else
+                    "Could not clear artwork cache"
+                usage = runCatching { music.browsingArtworkUsage() }.getOrDefault(0)
+            }
+        })
+        if (status.isNotEmpty()) Text(status, Modifier.padding(15.dp))
     }
     SettingsGroup("TRANSFERS") {
         PreferenceToggle("Pause transfers", prefs.pauseTransfers) {
@@ -331,7 +358,6 @@ private fun DownloadArtwork(c: PlayerController, set: DownloadSet) {
                         client,
                         cover,
                         Modifier.weight(1f).fillMaxWidth(),
-                        size = 128,
                     )
                 }
             }
