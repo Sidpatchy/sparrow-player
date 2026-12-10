@@ -206,6 +206,61 @@ class CachedPlaybackTest {
         }
     }
 
+    @Test
+    fun ratingChangesUpdateAlbumAndFavouriteNavigationWithoutRewritingOnStyleChange() = runBlocking<Unit> {
+        var rating = 4
+        val writes = AtomicInteger()
+        fun song() = """{"id":"song","title":"Song","album":"Album","albumId":"album","duration":180,"userRating":$rating}"""
+        val http = playerServer { request, method ->
+            val response = when (method) {
+                "getStarred2" -> ""","starred2":{"song":[${if (rating >= 4) song() else ""}]}"""
+                "getAlbum" -> ""","album":{"id":"album","name":"Album","song":[${song()}]}"""
+                "setRating" -> {
+                    val params = request.body.toByteArray().decodeToString().parseUrlEncodedParameters()
+                    assertEquals("song", params["id"])
+                    rating = requireNotNull(params["rating"]).toInt()
+                    writes.incrementAndGet()
+                    ""
+                }
+                else -> null
+            }
+            response?.let { respond("""{"subsonic-response":{"status":"ok"$it}}""") }
+        }
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val c = PlayerController(scope, http, RecordingAudio()) {}
+        try {
+            c.attachPersistence(memoryStore())
+            c.login("https://${UUID.randomUUID()}.example", "listener", "test", true)
+            awaitSnapshot { !c.busy }
+            c.navigate("Favourites")
+            awaitSnapshot { !c.busy }
+            val imported = c.tracks.single()
+            assertEquals(4, imported.userRating)
+            c.openTrackAlbum(imported)
+            awaitSnapshot { !c.busy }
+            c.music.configure(c.music.preferences.copy(ratingStyle = RatingStyle.Thumbs))
+            assertEquals(4, c.selectedAlbum?.song?.single()?.userRating)
+            assertEquals(0, writes.get())
+            c.rateTrack(imported, 1)
+            awaitSnapshot { !c.busy }
+            assertEquals(1, c.selectedAlbum?.song?.single()?.userRating)
+            c.back()
+            assertEquals("Favourites", c.page)
+            assertTrue(c.tracks.isEmpty())
+            c.rateTrack(imported, 5)
+            awaitSnapshot { !c.busy }
+            assertEquals(5, c.tracks.single().userRating)
+            c.rateTrack(imported, 0)
+            awaitSnapshot { !c.busy }
+            assertTrue(c.tracks.isEmpty())
+            assertEquals(3, writes.get())
+        } finally {
+            scope.cancel()
+            c.music.close(clear = true)
+            http.close()
+        }
+    }
+
     private fun memoryStore() = PlayerSessionStore(object : PlayerStorage {
         val values = mutableMapOf<String, String>()
         override fun read(key: String) = values[key]

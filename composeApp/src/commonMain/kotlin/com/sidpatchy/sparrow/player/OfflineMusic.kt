@@ -27,6 +27,12 @@ internal enum class NowPlayingLayout(val label: String) {
 }
 
 @Serializable
+internal enum class RatingStyle(val label: String) {
+    Stars("Stars"),
+    Thumbs("Thumbs up/down"),
+}
+
+@Serializable
 internal data class DevicePreferences(
     val tabLabels: Boolean = false,
     val coverMotion: Boolean = true,
@@ -46,6 +52,7 @@ internal data class DevicePreferences(
     val romanizedArtists: Boolean = false,
     val nowPlayingLayout: NowPlayingLayout = NowPlayingLayout.Artwork,
     val artworkCacheMiB: Int = 128,
+    val ratingStyle: RatingStyle = RatingStyle.Stars,
 )
 
 @Serializable
@@ -260,6 +267,19 @@ internal class OfflineMusic(private val scope: CoroutineScope, private val suppo
             } catch (_: Exception) {
                 // An unavailable edition keeps its last usable offline snapshot.
             }
+        }
+    }
+
+    suspend fun updateRating(track: Track) {
+        if (track.id !in library.copies && library.sets.none { set -> set.tracks.any { it.id == track.id } }) return
+        fun rated(original: Track) =
+            if (original.id == track.id) original.copy(userRating = track.userRating, starred = track.starred)
+            else original
+        update { media ->
+            media.copy(
+                sets = media.sets.map { it.copy(tracks = it.tracks.map(::rated)) },
+                copies = media.copies.mapValues { (_, copy) -> copy.copy(track = rated(copy.track)) },
+            )
         }
     }
 

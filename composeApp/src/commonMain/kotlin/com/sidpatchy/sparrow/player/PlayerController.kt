@@ -1319,7 +1319,8 @@ class PlayerController(
             val media = music.library
             albums = media.downloadedAlbums
             artists = media.downloadedArtists
-            tracks = media.downloadedTracks
+            tracks = if (target == "Favourites") media.downloadedTracks.filter { it.ratingValue >= 4 }
+                else media.downloadedTracks
             playlists = media.downloadedPlaylists
             overview = LibraryOverview(artists.size, albums.size, tracks.size, 0, playlists.size)
             page =
@@ -1337,6 +1338,7 @@ class PlayerController(
                             "Albums",
                             "Artists",
                             "Tracks",
+                            "Favourites",
                             "Playlists",
                             "Search",
                             "Downloads",
@@ -1355,6 +1357,7 @@ class PlayerController(
                     if ("sparrowExperience" in capabilities)
                         overview = SparrowClient(conn).libraryOverview()
                 "Tracks" -> tracks = conn.tracks()
+                "Favourites" -> tracks = conn.starredTracks().filter { it.ratingValue >= 4 }
                 "Compilations" ->
                     albums =
                         conn.search("Various Artists").album.filter {
@@ -1656,10 +1659,43 @@ class PlayerController(
         repeatMode = (repeatMode + 1) % 3
     }
 
-    fun rateCurrent(rating: Int) = task {
-        val track = current ?: return@task
+    fun rateCurrent(rating: Int) {
+        current?.let { rateTrack(it, rating) }
+    }
+
+    internal fun rateTrack(track: Track, rating: Int) = task {
         requireNotNull(client).rate(track.id, rating)
-        queue = queue.map { if (it.id == track.id) it.copy(userRating = rating) else it }
+        val rated = track.copy(
+            userRating = rating.takeIf { it > 0 },
+            starred = if (rating >= 4) track.starred ?: Clock.System.now().toString() else null,
+        )
+        fun update(items: List<Track>) = items.map {
+            if (it.id == track.id) it.copy(userRating = rated.userRating, starred = rated.starred) else it
+        }
+        fun updateList(items: List<Track>, page: String): List<Track> {
+            val updated = update(items)
+            if (page != "Favourites") return updated
+            return (updated.filter { it.id != track.id } + listOfNotNull(rated.takeIf { rating >= 4 }))
+                .sortedBy { it.title }
+        }
+        fun updateAlbum(album: Album?) = album?.copy(song = update(album.song))
+        fun updatePlaylist(playlist: Playlist?) = playlist?.copy(entry = update(playlist.entry))
+        queue = update(queue)
+        tracks = updateList(tracks, page)
+        selectedAlbum = updateAlbum(selectedAlbum)
+        selectedPlaylist = updatePlaylist(selectedPlaylist)
+        selectedGroup = selectedGroup?.let { it.copy(album = updateAlbum(it.album)) }
+        searchResult = searchResult.copy(song = update(searchResult.song))
+        history.indices.forEach { index ->
+            val screen = history[index]
+            history[index] = screen.copy(
+                tracks = updateList(screen.tracks, screen.page),
+                album = updateAlbum(screen.album),
+                playlist = updatePlaylist(screen.playlist),
+                group = screen.group?.let { it.copy(album = updateAlbum(it.album)) },
+            )
+        }
+        music.updateRating(rated)
     }
 
     fun playMix(album: Album) = task {

@@ -771,7 +771,7 @@ private fun BrowseContent(c: PlayerController, client: OpenSubsonicClient) {
                     Entry(genre.value, "${genre.songCount} tracks", { c.openGenre(genre) })
                 }
             }
-        c.page == "Tracks" || c.page.startsWith("Genre:") -> TrackList(c, client, c.tracks)
+        c.page in listOf("Tracks", "Favourites") || c.page.startsWith("Genre:") -> TrackList(c, client, c.tracks)
         else -> Albums(c, client)
     }
 }
@@ -974,6 +974,7 @@ private fun Library(c: PlayerController) {
             item { Entry("Soundtracks", null, { c.navigate("Soundtracks") }) }
         }
         item { Entry("Tracks", o?.let { "${it.tracks} tracks" }, { c.navigate("Tracks") }) }
+        item { Entry("Favourites", "Tracks rated four or five stars", { c.navigate("Favourites") }, Res.drawable.ic_star) }
         item {
             Entry("Playlists", o?.let { "${it.playlists} playlists" }, { c.navigate("Playlists") })
         }
@@ -1424,6 +1425,7 @@ private fun AlbumDetail(c: PlayerController, client: OpenSubsonicClient, album: 
                 val track = album.song[i]
                 AlbumTrackRow(
                     track,
+                    c.music.preferences.ratingStyle,
                     track.track.takeIf { it > 0 } ?: i + 1,
                     album.displayArtist,
                     current = c.current?.id == track.id,
@@ -1540,6 +1542,8 @@ private fun TrackList(c: PlayerController, client: OpenSubsonicClient, tracks: L
     Column {
         Toolbar(c, { c.play(tracks) }, { c.play(tracks.shuffled()) }, { c.append(tracks) })
         LazyColumn(state = rememberSessionList(c, c.scrollKey("main"))) {
+            if (c.page == "Favourites" && tracks.isEmpty())
+                item { Text("Tracks rated four or five stars appear here.", Modifier.padding(15.dp), color = Muted) }
             items(tracks.size) { i -> TrackRow(c, client, tracks[i]) { c.play(tracks, i) } }
             if (!c.offline && c.page == "Tracks" && c.moreTracks) {
                 item {
@@ -1606,6 +1610,7 @@ private fun TrackRow(
                 )
             }
         }
+        RatingIndicator(t, c.music.preferences.ratingStyle)
         Text(time, fontSize = 13.sp, color = Muted)
     }
 }
@@ -1613,6 +1618,7 @@ private fun TrackRow(
 @Composable
 private fun AlbumTrackRow(
     track: Track,
+    ratingStyle: RatingStyle,
     number: Int,
     albumArtist: String,
     current: Boolean,
@@ -1669,6 +1675,7 @@ private fun AlbumTrackRow(
                 overflow = TextOverflow.Ellipsis,
             )
         }
+        RatingIndicator(track, ratingStyle, Modifier.padding(start = 8.dp, end = 4.dp))
     }
 }
 
@@ -2471,20 +2478,7 @@ private fun PlaybackControls(
                     }
                 }
             }
-            Row {
-                (1..5).forEach { rating ->
-                    val rated = (track.userRating ?: 0) >= rating
-                    Control(
-                        if (rated) Res.drawable.ic_star else Res.drawable.ic_star_outline,
-                        "Rate $rating stars",
-                        selected = rated,
-                        iconSize = 19.dp,
-                        hitSize = 22.dp,
-                    ) {
-                        c.rateCurrent(rating)
-                    }
-                }
-            }
+            TrackRatingControls(c, track, iconSize = 19.dp, hitSize = 22.dp)
             Box(Modifier.weight(1f)) {
                 if (quality != null && quality.format != "original")
                     Text("${quality.kbps} kbps", fontSize = 13.sp, color = Muted)

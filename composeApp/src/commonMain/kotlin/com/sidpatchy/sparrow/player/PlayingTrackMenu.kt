@@ -98,18 +98,7 @@ internal fun PlayingTrackMenu(
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        (1..5).forEach { rating ->
-                            val selected = (track.userRating ?: 0) >= rating
-                            Control(
-                                if (selected) Res.drawable.ic_star
-                                else Res.drawable.ic_star_outline,
-                                "Rate $rating stars",
-                                selected = selected,
-                                hitSize = 32.dp,
-                            ) {
-                                c.rateCurrent(if (track.userRating == rating) 0 else rating)
-                            }
-                        }
+                        TrackRatingControls(c, track, hitSize = 32.dp)
                     }
                 }
             } else null,

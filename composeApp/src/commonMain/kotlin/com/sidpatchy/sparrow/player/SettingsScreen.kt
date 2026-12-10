@@ -362,6 +362,13 @@ private fun AppearanceSettings(c: PlayerController) {
             c.music.configure(c.music.preferences.copy(tabLabels = it))
         }
     }
+    AppearanceSection("Ratings") {
+        val styles = RatingStyle.entries
+        Choice("Rating style on this device", prefs.ratingStyle.label, styles.map { it.label }) {
+            c.music.configure(c.music.preferences.copy(ratingStyle = styles[it]))
+        }
+        Text("Four or five stars are favourites. Thumbs up sets five stars; thumbs down sets one.", color = Muted, fontSize = 13.sp)
+    }
     AppearanceSection("Artist pages") {
         AppearanceToggle(
             "Prefer romanized artist names",
