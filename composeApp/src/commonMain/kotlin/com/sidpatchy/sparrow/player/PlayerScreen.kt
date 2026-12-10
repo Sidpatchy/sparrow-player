@@ -114,10 +114,12 @@ internal expect val supportsNowPlayingLayouts: Boolean
 internal val LocalMobilePlayer = staticCompositionLocalOf { false }
 internal val LocalIosPlayer = staticCompositionLocalOf { false }
 internal val LocalIosDock = staticCompositionLocalOf<(@Composable (Modifier) -> Unit)?> { null }
-internal val iosTabHeight = 64.dp
+// The native tab bar draws its glass platter inside its frame, leaving
+// space below it. Allow 62 points for the platter and 22 for that margin.
+internal val iosTabHeight = 84.dp
 internal val iosMiniHeight = 52.dp
 internal val iosDockSpacing = 6.dp
-internal val iosDockInset = 16.dp
+internal val iosDockInset = 22.dp
 internal val iosMiniInset = 8.dp
 internal val iosMiniAlbumWidth = 44.dp
 internal val iosMiniCoverSize = 36.dp
@@ -442,7 +444,7 @@ fun PlayerScreen(
                                         // Remove it when a Compose sheet, dialog or Now Playing covers it.
                                         if (nativeDock != null && showDock)
                                             nativeDock(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                                                .padding(start = iosDockInset, end = iosDockInset, bottom = iosDockSpacing))
+                                                .padding(bottom = iosDockSpacing))
                                     }
                                 }
                                 AnimatedVisibility(

@@ -7,7 +7,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.preferredFrameRate
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.*
 import com.sidpatchy.sparrow.opensubsonic.Track
 import kotlinx.cinterop.useContents
@@ -48,7 +47,8 @@ private fun button(name: String, action: () -> Unit) = UIButton.buttonWithType(U
     addAction(UIAction.actionWithHandler { action() }, UIControlEventTouchUpInside)
 }
 
-private class GlassTabs(labels: Boolean, navigate: (String) -> Unit) : UITabBar(frame = CGRectMake(0.0, 0.0, 0.0, 0.0)) {
+private class GlassTabs(labels: Boolean, width: Double, navigate: (String) -> Unit) :
+    UITabBar(frame = CGRectMake(0.0, 0.0, width, iosTabHeight.value.toDouble())) {
     private val tabs = destinations.mapIndexed { index, (name, symbol) ->
         UITabBarItem(title = name.takeIf { labels }, image = UIImage.systemImageNamed(symbol), tag = index.toLong()).apply {
             accessibilityLabel = name
@@ -62,6 +62,7 @@ private class GlassTabs(labels: Boolean, navigate: (String) -> Unit) : UITabBar(
     }
 
     init {
+        itemPositioning = UITabBarItemPositioning.UITabBarItemPositioningFill
         setItems(tabs, animated = false)
         delegate = selectionDelegate
         tintColor = UIColor.labelColor
@@ -77,7 +78,7 @@ private class GlassTabs(labels: Boolean, navigate: (String) -> Unit) : UITabBar(
     }
 }
 
-private data class MiniContent(val track: Track, val artist: String, val cover: UIImage?, val playing: Boolean, val wide: Boolean)
+private data class MiniContent(val track: Track, val artist: String, val cover: UIImage?, val playing: Boolean)
 
 private class GlassMiniPlayer(c: PlayerController, effect: UIVisualEffect) : UIVisualEffectView(effect) {
     private val album = button("Open album") { c.current?.let(c::openTrackAlbum) }
@@ -122,6 +123,10 @@ private class GlassMiniPlayer(c: PlayerController, effect: UIVisualEffect) : UIV
         artist.textColor = UIColor.secondaryLabelColor
         title.font = UIFont.boldSystemFontOfSize(15.0)
         title.textColor = UIColor.labelColor
+        for (label in listOf(artist, title)) {
+            label.lineBreakMode = NSLineBreakByTruncatingTail
+            label.setContentCompressionResistancePriority(UILayoutPriorityDefaultLow, UILayoutConstraintAxisHorizontal)
+        }
         UIStackView(arrangedSubviews = listOf(artist, title)).apply {
             axis = UILayoutConstraintAxisVertical
             distribution = UIStackViewDistributionFillProportionally
@@ -131,8 +136,8 @@ private class GlassMiniPlayer(c: PlayerController, effect: UIVisualEffect) : UIV
         previous.setImage(UIImage.systemImageNamed("backward.end.fill"), UIControlStateNormal)
         next.setImage(UIImage.systemImageNamed("forward.end.fill"), UIControlStateNormal)
         for (control in listOf(album, previous, playPause, next)) {
-            // UIStackView collapses the Previous button on narrow screens.
             control.widthAnchor.constraintEqualToConstant(iosMiniAlbumWidth.value.toDouble()).apply {
+                // Keep transport targets at 44 points, allowing temporary zero-size layouts.
                 if (control != album) priority = 999f
                 active = true
             }
@@ -168,7 +173,6 @@ private class GlassMiniPlayer(c: PlayerController, effect: UIVisualEffect) : UIV
         album.accessibilityLabel = track.album?.let { "Open $it" } ?: "Open album"
         album.enabled = track.albumId != null
         cover.image = content.cover ?: placeholder
-        previous.hidden = !content.wide
         playPause.setImage(if (content.playing) pauseImage else playImage, UIControlStateNormal)
         playPause.accessibilityLabel = if (content.playing) "Pause" else "Play"
     }
@@ -180,11 +184,11 @@ internal fun IosDock(c: PlayerController, modifier: Modifier, cover: UIImage?, m
         c.current?.let { track ->
             val position = rememberPlaybackPosition(c)
             val running by remember(c) { derivedStateOf { c.playbackClock.running } }
-            BoxWithConstraints(
-                Modifier.fillMaxWidth().height(iosMiniHeight)
+            Box(
+                Modifier.fillMaxWidth().padding(horizontal = iosDockInset).height(iosMiniHeight)
                     .preferredFrameRate(if (running) FrameRateCategory.High else FrameRateCategory.Default)
             ) {
-                val content = MiniContent(track, track.displayArtist, cover, c.playing, maxWidth >= 500.dp)
+                val content = MiniContent(track, track.displayArtist, cover, c.playing)
                 UIKitView(
                     factory = { GlassMiniPlayer(c, material()) },
                     modifier = Modifier.fillMaxSize(),
@@ -194,13 +198,17 @@ internal fun IosDock(c: PlayerController, modifier: Modifier, cover: UIImage?, m
             }
         }
         val labels = c.music.preferences.tabLabels
-        key(labels) {
-            UIKitView(
-                factory = { GlassTabs(labels, c::navigate) },
-                modifier = Modifier.fillMaxWidth().height(iosTabHeight),
-                properties = dockInterop,
-                update = { it.updateSelection(c.activeTab, c.busy) },
-            )
+        // UIKit already insets the floating platter horizontally.
+        BoxWithConstraints(Modifier.fillMaxWidth().height(iosTabHeight)) {
+            val width = maxWidth.value.toDouble()
+            key(labels) {
+                UIKitView(
+                    factory = { GlassTabs(labels, width, c::navigate) },
+                    modifier = Modifier.fillMaxSize(),
+                    properties = dockInterop,
+                    update = { it.updateSelection(c.activeTab, c.busy) },
+                )
+            }
         }
     }
 }

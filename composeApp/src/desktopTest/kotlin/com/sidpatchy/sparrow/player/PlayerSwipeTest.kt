@@ -153,7 +153,7 @@ class PlayerSwipeTest {
                                     visibility.transition.targetState == EnterExitState.Visible)
                             ) Box(
                                 Modifier.align(Alignment.BottomStart)
-                                    .padding(start = 28.dp, bottom = 84.dp)
+                                    .padding(start = 34.dp, bottom = 104.dp)
                                     .size(iosMiniCoverSize).background(Color.Red)
                             )
                         }
@@ -174,7 +174,7 @@ class PlayerSwipeTest {
                     }
                     if (rows.isEmpty()) null else (rows.first() + rows.last()) / 2
                 }
-                assertTrue(requireNotNull(center(0)) in 375..380)
+                assertTrue(requireNotNull(center(0)) in 355..360)
                 expanded.value = true
                 val centers = (1..60).mapNotNull(::center)
                 assertEquals(99, centers.last())
@@ -186,7 +186,7 @@ class PlayerSwipeTest {
                     expanded.value = false
                     val closing = (62..120).mapNotNull(::center)
                     assertTrue(closing.all { it >= draggedAt - 1 }, "Cover must not jump back up on release: $closing")
-                    assertTrue(closing.last() in 375..380)
+                    assertTrue(closing.last() in 355..360)
                 }
             }
         }
