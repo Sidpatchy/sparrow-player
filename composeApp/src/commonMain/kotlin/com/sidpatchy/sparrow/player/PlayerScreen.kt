@@ -243,7 +243,6 @@ fun PlayerScreen(
         connection,
         controller.restoring,
         sheetOpen,
-        controller.dialogOpen,
         controller.error,
     ) {
         if (
@@ -467,7 +466,7 @@ fun PlayerScreen(
                         controller.error
                             ?.takeIf { connection != null || controller.nativeClient }
                             ?.let {
-                                AlertDialog(
+                                SparrowAlertDialog(
                                     onDismissRequest = controller::clearError,
                                     title = { Text("Sparrow") },
                                     text = { Text(it) },
@@ -481,7 +480,7 @@ fun PlayerScreen(
                                 MetadataEditorSheet(controller, client, target)
                             }
                         }
-                        ContextSheetOverlay(sheets)
+                        if (sheetOpen) TextEntryModal { ContextSheetOverlay(sheets) }
                         if (!sheetOpen) StatusTooltipOverlay(statusTooltips)
                     }
                 }

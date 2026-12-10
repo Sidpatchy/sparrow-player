@@ -34,7 +34,7 @@ internal fun ProviderSettingsDialog(client: OpenSubsonicClient, dismiss: () -> U
             error = e.message ?: "Unable to load provider settings"
         }
     }
-    AlertDialog(
+    SparrowAlertDialog(
         onDismissRequest = { if (!busy) dismiss() },
         title = { Text("Provider settings") },
         text = {
@@ -122,7 +122,7 @@ internal fun PodcastStorageDialog(client: OpenSubsonicClient, dismiss: () -> Uni
             error = e.message ?: "Unable to load podcast storage"
         }
     }
-    AlertDialog(
+    SparrowAlertDialog(
         onDismissRequest = { if (!busy) dismiss() },
         title = { Text("Podcast storage") },
         text = {

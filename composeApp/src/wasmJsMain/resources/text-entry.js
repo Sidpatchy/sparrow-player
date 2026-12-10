@@ -1,6 +1,35 @@
 // Real editing controls, kept in the DOM for native selection, IME and autofill.
 globalThis.sparrowTextEntry = (() => {
   let serial = 0;
+  let layerSerial = 0;
+  const layers = [];
+  const refreshLayer = root => {
+    const covered = root.sparrowLayer !== (layers.at(-1) || 0);
+    if (covered && root.contains(document.activeElement)) document.activeElement.blur();
+    root.hidden = covered;
+  };
+  const refreshLayers = () => document.querySelectorAll(".sparrow-entry:not(form .sparrow-entry)").forEach(refreshLayer);
+  function openLayer() {
+    const layer = ++layerSerial;
+    layers.push(layer);
+    refreshLayers();
+    return layer;
+  }
+  function closeLayer(layer) {
+    const index = layers.indexOf(layer);
+    if (index !== -1) layers.splice(index, 1);
+    refreshLayers();
+    return layers.at(-1) || 0;
+  }
+  function focusField(root) {
+    if (root && !root.hidden && !root.sparrowEntry.control.disabled) root.sparrowEntry.control.focus();
+  }
+  function focusCanvas(root) {
+    if (!root.contains(document.activeElement)) return;
+    const container = root.parentElement?.parentElement?.parentElement;
+    const canvas = container?.firstElementChild?.shadowRoot?.querySelector("canvas");
+    canvas?.focus({preventScroll: true});
+  }
   const element = (tag, className, text) => {
     const node = document.createElement(tag);
     if (className) node.className = className;
@@ -21,7 +50,7 @@ globalThis.sparrowTextEntry = (() => {
     control.spellcheck = kind === "Text" || kind === "Search";
     control.style.webkitTextSecurity = kind === "SetupCode" ? "disc" : "";
   };
-  function mountField(root, field, label, kind, multiline, placeholder, onValue, onFocus, onSubmit) {
+  function mountField(root, field, label, kind, multiline, placeholder, onValue, onFocus, onSubmit, onTab, layer) {
     root.className = "sparrow-entry" + (kind === "Search" ? " search" : "");
     const box = element("fieldset");
     const legend = element("legend", "", label);
@@ -39,6 +68,8 @@ globalThis.sparrowTextEntry = (() => {
     box.append(legend, caption, control);
     root.append(box);
     root.sparrowEntry = { control, legend, caption, box, composing: false };
+    root.sparrowLayer = layer;
+    if (onTab) refreshLayer(root);
     const changed = () => {
       if (field === "release-year" && !root.sparrowEntry.composing) {
         const year = control.value.replace(/[^\p{Nd}]/gu, "").slice(0, 4);
@@ -63,6 +94,14 @@ globalThis.sparrowTextEntry = (() => {
       onFocus(false);
     });
     control.addEventListener("keydown", event => {
+      if (event.key === "Tab" && !event.ctrlKey && !event.altKey && !event.metaKey &&
+          !event.isComposing && !root.sparrowEntry.composing && onTab) {
+        if (onTab(event.shiftKey)) {
+          event.preventDefault();
+          focusCanvas(root);
+        }
+        return;
+      }
       if (event.key === "Enter" && !event.isComposing && !root.sparrowEntry.composing && onSubmit) {
         event.preventDefault();
         onSubmit();
@@ -244,5 +283,5 @@ globalThis.sparrowTextEntry = (() => {
     window.addEventListener("resize", adjust);
     adjust();
   }
-  return { mountField, updateField, mountLogin, resizeViewport };
+  return { mountField, updateField, mountLogin, resizeViewport, openLayer, closeLayer, focusField, focusCanvas };
 })();

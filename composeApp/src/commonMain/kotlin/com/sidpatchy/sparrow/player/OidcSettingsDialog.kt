@@ -34,7 +34,7 @@ internal fun OidcSettingsDialog(client: OpenSubsonicClient, dismiss: () -> Unit)
             error = e.message ?: "Unable to load authentication settings"
         }
     }
-    AlertDialog(
+    SparrowAlertDialog(
         onDismissRequest = { if (!busy) dismiss() },
         title = { Text("OpenID Connect") },
         text = {

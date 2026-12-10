@@ -30,6 +30,8 @@
   min-width: 0;
 }
 .sparrow-entry[hidden], .sparrow-login [hidden] { display: none !important; }
+/* Compose interop wrappers sit above the entire canvas, including its modals. */
+div:has(> .sparrow-entry[hidden]) { visibility: hidden !important; pointer-events: none !important; }
 .sparrow-entry fieldset {
   margin: 0;
   padding: 0 15px;

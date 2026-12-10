@@ -6,6 +6,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -33,6 +35,7 @@ internal fun Management(controller: PlayerController) {
     var podcastStorage by remember { mutableStateOf(false) }
     var oidcSettings by remember { mutableStateOf(false) }
     var newUser by remember { mutableStateOf(false) }
+    val addUserFocus = remember { FocusRequester() }
     var deactivate by remember { mutableStateOf<User?>(null) }
     var permissions by remember { mutableStateOf<User?>(null) }
     DisposableEffect(editRoots, newUser, deactivate, permissions, providerSettings, podcastStorage, oidcSettings, controller.editingPreferences != null) {
@@ -328,8 +331,11 @@ internal fun Management(controller: PlayerController) {
             Row(Modifier.padding(12.dp)) {
                 FlatButton(
                     "Add user",
-                    { newUser = true },
-                    Modifier.fillMaxWidth(),
+                    {
+                        addUserFocus.requestFocus()
+                        newUser = true
+                    },
+                    Modifier.fillMaxWidth().focusRequester(addUserFocus),
                     enabled = !controller.busy,
                 )
             }
@@ -356,7 +362,7 @@ internal fun Management(controller: PlayerController) {
             rootText = settings?.roots?.joinToString("\n").orEmpty()
             editRoots = false
         }
-        AlertDialog(
+        SparrowAlertDialog(
             onDismissRequest = cancel,
             title = { Text("Music folders") },
             text = {
@@ -404,7 +410,7 @@ internal fun Management(controller: PlayerController) {
         var name by remember { mutableStateOf("") }
         var email by remember { mutableStateOf("") }
         var password by remember { mutableStateOf("") }
-        AlertDialog(
+        SparrowAlertDialog(
             onDismissRequest = { newUser = false },
             title = { Text("Add local user") },
             text = {
@@ -450,7 +456,7 @@ internal fun Management(controller: PlayerController) {
         )
     }
     deactivate?.let { user ->
-        AlertDialog(
+        SparrowAlertDialog(
             onDismissRequest = { deactivate = null },
             title = { Text("Deactivate ${user.username}?") },
             text = {

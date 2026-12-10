@@ -10,9 +10,12 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.*
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
@@ -28,6 +31,9 @@ internal actual class TextEntryFocus actual constructor() {
         requester.requestFocus()
     }
 }
+
+@Composable
+internal actual fun TextEntryModal(content: @Composable () -> Unit) = content()
 
 @Composable
 internal actual fun SparrowTextField(
@@ -47,10 +53,19 @@ internal actual fun SparrowTextField(
     onFocusChange: (Boolean) -> Unit,
     onSubmit: (() -> Unit)?,
 ) {
+    val focusManager = LocalFocusManager.current
     val decorated =
         modifier
             .then(if (focus != null) Modifier.focusRequester(focus.requester) else Modifier)
             .onFocusChanged { onFocusChange(it.isFocused) }
+            .onPreviewKeyEvent {
+                if (it.key == Key.Tab && it.type == KeyEventType.KeyDown &&
+                    !it.isCtrlPressed && !it.isAltPressed && !it.isMetaPressed
+                ) {
+                    focusManager.moveFocus(if (it.isShiftPressed) FocusDirection.Previous else FocusDirection.Next)
+                    true
+                } else false
+            }
             .semantics { contentDescription = label }
     val options =
         KeyboardOptions(

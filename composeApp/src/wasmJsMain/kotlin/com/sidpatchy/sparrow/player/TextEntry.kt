@@ -6,15 +6,21 @@
 package com.sidpatchy.sparrow.player
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.HtmlElementView
@@ -28,14 +34,35 @@ internal actual class TextEntryFocus actual constructor() {
     internal var root: HTMLElement? = null
 
     actual fun requestFocus() {
-        root?.querySelector("input, textarea")?.let { (it as HTMLElement).focus() }
+        root?.let(::focusField)
     }
+}
+
+private val LocalTextEntryLayer = compositionLocalOf { 0 }
+private var activeTextEntryLayer by mutableIntStateOf(0)
+
+@JsFun("() => sparrowTextEntry.openLayer()") private external fun openLayer(): Int
+@JsFun("(layer) => sparrowTextEntry.closeLayer(layer)") private external fun closeLayer(layer: Int): Int
+@JsFun("(root) => sparrowTextEntry.focusField(root)") private external fun focusField(root: HTMLElement)
+@JsFun("(root) => sparrowTextEntry.focusCanvas(root)") private external fun focusCanvas(root: HTMLElement)
+
+@Composable
+internal actual fun TextEntryModal(content: @Composable () -> Unit) {
+    // Register before composing the dialog's independent focus/layout tree.
+    var layer by remember { mutableStateOf<Int?>(null) }
+    DisposableEffect(Unit) {
+        val opened = openLayer()
+        layer = opened
+        activeTextEntryLayer = opened
+        onDispose { activeTextEntryLayer = closeLayer(opened) }
+    }
+    layer?.let { CompositionLocalProvider(LocalTextEntryLayer provides it, content = content) }
 }
 
 private fun Color.css(): String = "#" + (toArgb() and 0xffffff).toString(16).padStart(6, '0')
 
 @JsFun(
-    "(root, field, label, kind, multiline, placeholder, changed, focused, submit) => sparrowTextEntry.mountField(root, field, label, kind, multiline, placeholder, changed, focused, submit)"
+    "(root, field, label, kind, multiline, placeholder, changed, focused, submit, tab, layer) => sparrowTextEntry.mountField(root, field, label, kind, multiline, placeholder, changed, focused, submit, tab, layer)"
 )
 private external fun mountField(
     root: HTMLElement,
@@ -47,6 +74,8 @@ private external fun mountField(
     changed: (String) -> Unit,
     focused: (Boolean) -> Unit,
     submit: (() -> Unit)?,
+    tab: (Boolean) -> Boolean,
+    layer: Int,
 )
 
 @JsFun(
@@ -84,7 +113,13 @@ internal actual fun SparrowTextField(
     val changedFocus by rememberUpdatedState(onFocusChange)
     val submit by rememberUpdatedState(onSubmit)
     val bringIntoView = remember { BringIntoViewRequester() }
+    val requester = remember { FocusRequester() }
+    val manager = LocalFocusManager.current
+    val layer = LocalTextEntryLayer.current
+    val active = activeTextEntryLayer == layer
     val coroutine = rememberCoroutineScope()
+    var element by remember { mutableStateOf<HTMLElement?>(null) }
+    var composeFocused by remember { mutableStateOf(false) }
     var focused by remember { mutableStateOf(false) }
     val accent = MaterialTheme.colorScheme.primary.css()
     val outline = MaterialTheme.colorScheme.outline.css()
@@ -93,6 +128,12 @@ internal actual fun SparrowTextField(
     val lines = if (singleLine) 1 else value.lines().size.coerceIn(minLines, maxLines)
     LaunchedEffect(viewport, focused) {
         if (focused) bringIntoView.bringIntoView()
+    }
+    LaunchedEffect(composeFocused, element) {
+        if (composeFocused) {
+            bringIntoView.bringIntoView()
+            element?.let(::focusField)
+        }
     }
     Column(modifier.bringIntoViewRequester(bringIntoView)) {
         HtmlElementView(
@@ -109,20 +150,31 @@ internal actual fun SparrowTextField(
                         {
                             focused = it
                             changedFocus(it)
-                            if (it) coroutine.launch { bringIntoView.bringIntoView() }
+                            if (it) {
+                                requester.requestFocus()
+                                coroutine.launch { bringIntoView.bringIntoView() }
+                            }
                         },
                         if (onSubmit != null) ({ submit?.invoke() }) else null,
+                        { reverse -> manager.moveFocus(if (reverse) FocusDirection.Previous else FocusDirection.Next) },
+                        layer,
                     )
+                    element = root
                     focus?.root = root
                 }
             },
             modifier =
                 Modifier.then(if (search) Modifier else Modifier.defaultMinSize(minWidth = 280.dp))
                     .fillMaxWidth()
-                    .height(if (search) 32.dp else (64 + (lines - 1) * 22).dp),
+                    .height(if (search) 32.dp else (64 + (lines - 1) * 22).dp)
+                    .focusRequester(requester)
+                    .onFocusChanged { composeFocused = it.isFocused }
+                    .focusable(enabled && active),
             update = { updateField(it, value, label, enabled, accent, outline, placeholder) },
             onRelease = {
+                focusCanvas(it)
                 if (focus?.root == it) focus.root = null
+                element = null
                 changedFocus(false)
             },
         )

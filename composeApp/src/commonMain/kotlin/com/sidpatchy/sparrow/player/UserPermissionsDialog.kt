@@ -35,7 +35,7 @@ internal fun UserPermissionsDialog(user: User, dismiss: () -> Unit, save: (Map<S
     var bitrate by remember(user) { mutableStateOf(user.maxBitRate) }
     val bitrates = listOf(0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320)
     fun quality(value: Int) = if (value == 0) "Unlimited" else "$value kbps"
-    AlertDialog(
+    SparrowAlertDialog(
         onDismissRequest = dismiss,
         title = { Text("Permissions for ${user.username}") },
         text = {

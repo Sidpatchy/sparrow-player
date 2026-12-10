@@ -250,7 +250,7 @@ internal fun Settings(c: PlayerController) {
             c.dialogOpen = true
             onDispose { c.dialogOpen = false }
         }
-        AlertDialog(
+        SparrowAlertDialog(
             onDismissRequest = { disconnect = false },
             title = { Text("Disconnect from server?") },
             text = {

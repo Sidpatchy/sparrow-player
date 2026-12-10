@@ -463,6 +463,14 @@ async function run(engine, mobile, layoutsOnly = false) {
   async function fields(values) {
     for (const [field, value] of Object.entries(values)) await edit(field, value, {restore: true});
   }
+  async function tabTo(field, reverse = false) {
+    await page.keyboard.press(reverse ? 'Shift+Tab' : 'Tab');
+    await expect(input(field)).toBeFocused();
+    await expect.poll(() => input(field).evaluate(node => {
+      const rect = node.getBoundingClientRect();
+      return document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2) === node;
+    })).toBe(true);
+  }
 
   try {
     await page.goto(f.origin + '/player/');
@@ -601,14 +609,85 @@ async function run(engine, mobile, layoutsOnly = false) {
     await visit('Settings', {page: 'Server'}, 10000);
     await fields({'local-endpoint': 'http://127.0.0.1:4040', 'remote-endpoint': 'https://music.example.test'});
     await visit('Settings', {page: 'Server'}, 10000);
+    if (!mobile) {
+      await click(input('local-endpoint'));
+      await tabTo('remote-endpoint');
+      await tabTo('local-endpoint', true);
+      await page.keyboard.insertText('http://unsaved.example.test:4040');
+    }
     await click(btn('Add user'));
+    await expect(input('new-user-username')).toBeVisible();
+    for (const field of ['local-endpoint', 'remote-endpoint']) {
+      await expect(input(field)).toBeHidden();
+    }
+    if (!mobile) {
+      // The underlying native fields must not affect pixels even outside the dialog.
+      // Temporarily remove their interop wrappers from painting to check the real frame.
+      const frame = await page.screenshot();
+      await page.evaluate(() => {
+        for (const field of document.querySelectorAll('[data-sparrow-field$="-endpoint"]'))
+          field.closest('.sparrow-entry').parentElement.style.opacity = '0';
+      });
+      assert((await page.screenshot()).equals(frame), 'Background textboxes bleed through the modal');
+      await page.evaluate(() => {
+        for (const field of document.querySelectorAll('[data-sparrow-field$="-endpoint"]'))
+          field.closest('.sparrow-entry').parentElement.style.removeProperty('opacity');
+      });
+      await click(input('new-user-username'));
+      for (const field of ['local-endpoint', 'remote-endpoint']) {
+        assert(await input(field).evaluate(node => {
+          const wrapper = node.closest('.sparrow-entry').parentElement;
+          const rect = wrapper.getBoundingClientRect();
+          node.focus();
+          return document.activeElement !== node &&
+            !wrapper.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+        }), `${field} can receive input through the modal`);
+      }
+      await tabTo('new-user-email');
+      await tabTo('new-user-password');
+      await tabTo('new-user-email', true);
+      await tabTo('new-user-username', true);
+      // Create is disabled on an empty form. Tab from Password must reach Cancel,
+      // and pressing Enter after dismissal should reopen the focused Add user button.
+      await tabTo('new-user-email');
+      await tabTo('new-user-password');
+      await page.keyboard.press('Tab');
+      await page.keyboard.press('Enter');
+      await expect(input('new-user-username')).toHaveCount(0);
+      await expect(input('local-endpoint')).toBeVisible();
+      // Compose keeps the exiting dialog's focus layer until its animation ends.
+      await page.waitForTimeout(350);
+      await page.keyboard.press('Enter');
+      await expect(input('new-user-username')).toBeVisible();
+      await tabTo('new-user-username');
+    }
     await edit('new-user-username', 'new-field-user');
     await edit('new-user-email', 'listener@example.test');
     await edit('new-user-password', 'new-listener-password');
     assert.equal(await input('new-user-password').getAttribute('autocomplete'), 'new-password');
-    await click(btn('Cancel'));
+    if (!mobile) {
+      // With all fields filled, the enabled Create action is reachable from Password.
+      await page.keyboard.press('Tab');
+      await page.waitForTimeout(250);
+      await page.keyboard.press('Enter');
+      await expect(input('new-user-username')).toHaveCount(0);
+      await expect.poll(async () =>
+        (await rest('getUsers')).users.user.some(user => user.username === 'new-field-user')).toBe(true);
+      await expect(input('local-endpoint')).toBeVisible();
+      assert((await input('local-endpoint').inputValue()).includes('http://unsaved.example.test:4040'));
+    } else await click(btn('Cancel'));
     await visit('Settings', {page: 'Server'}, mobile ? 1000 : 800);
     await click(btn(/Provider settings/));
+    if (!mobile) {
+      const viewport = page.viewportSize();
+      await page.setViewportSize({width: viewport.width, height: 475});
+      const order = ['provider-musicbrainz-url', 'provider-acoustid-url', 'provider-user-agent',
+        'provider-acoustid-key', 'provider-fanart-key', 'provider-public-url'];
+      await click(input(order[0]));
+      for (const field of order.slice(1)) await tabTo(field);
+      for (const field of order.slice(0, -1).reverse()) await tabTo(field, true);
+      await page.setViewportSize(viewport);
+    }
     await fields({
       'provider-musicbrainz-url': 'https://metadata.example.test/ws/2',
       'provider-acoustid-url': 'https://fingerprint.example.test/lookup',
