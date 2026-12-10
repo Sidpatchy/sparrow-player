@@ -51,8 +51,8 @@ internal fun RadioSheet(c: PlayerController, client: OpenSubsonicClient, current
                             try {
                                 val api = SonicClient(client)
                                 val next = if (custom)
-                                    api.startCustomRadio(requestId, seed.track, seed.artist, variety, gap, history, count = 15)
-                                else api.startRadio(requestId, seed.track, history, count = 15)
+                                    api.startCustomRadio(requestId, seed.track, seed.artist, variety, gap, history, count = 5)
+                                else api.startRadio(requestId, seed.track, history, count = 5)
                                 if (next.entry.isEmpty()) issue = "No matches. Try another seed."
                                 else batch = next
                             } catch (cancelled: CancellationException) {

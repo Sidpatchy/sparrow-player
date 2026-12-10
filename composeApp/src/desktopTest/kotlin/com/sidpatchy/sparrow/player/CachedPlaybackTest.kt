@@ -2,6 +2,7 @@ package com.sidpatchy.sparrow.player
 
 import androidx.compose.runtime.snapshots.Snapshot
 import com.sidpatchy.sparrow.extensions.SonicRadioBatch
+import com.sidpatchy.sparrow.extensions.SonicListeningEvent
 import com.sidpatchy.sparrow.opensubsonic.*
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.*
@@ -13,6 +14,7 @@ import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.*
 import kotlinx.coroutines.*
+import kotlinx.serialization.json.Json
 
 class CachedPlaybackTest {
     private class RecordingAudio : AudioEngine {
@@ -229,12 +231,14 @@ class CachedPlaybackTest {
         val http = playerServer { request, method ->
             if (method != "continueSparrowRadio") return@playerServer null
             val args = request.body.toByteArray().decodeToString().parseUrlEncodedParameters()
-            requests += listOf("requestId", "played", "revision").joinToString { args[it].orEmpty() }
+            requests += listOf("requestId", "played", "revision", "count", "stationId").joinToString { args[it].orEmpty() }
+            assertTrue(requireNotNull(args["count"]).toInt() in 2..6)
             if (started.complete(Unit)) {
                 fail.await()
-                throw HttpRequestTimeoutException(request)
             }
-            respond("""{"subsonic-response":{"status":"ok","sonicRadio":{"stationId":"station","revision":2,"entry":[{"id":"next","title":"Next"}]}}}""")
+            if (requests.size <= 4) throw HttpRequestTimeoutException(request)
+            val revision = if (requests.size == 5) 1 else 2
+            respond("""{"subsonic-response":{"status":"ok","sonicRadio":{"stationId":"station","revision":$revision,"entry":[{"id":"next","title":"Next"}]}}}""")
         }
         val scope = CoroutineScope(coroutineContext + SupervisorJob())
         val audio = RecordingAudio()
@@ -242,25 +246,224 @@ class CachedPlaybackTest {
         try {
             c.login("https://${UUID.randomUUID()}.example", "listener", "test", true)
             awaitSnapshot { !c.busy }
-            val tracks = (1..5).map { Track("$it", "Track $it", duration = 90) }
+            val tracks = (1..5).map { Track("$it", "Track $it", duration = 60) }
             c.playStation(requireNotNull(c.client), SonicRadioBatch("station", 1, tracks), null).join()
             c.next().join()
             awaitSnapshot { started.isCompleted }
             withTimeout(1000) { c.next().join() }
             assertEquals("3", c.current?.id)
             fail.complete(Unit)
-            awaitSnapshot { c.radioIssue != null }
             assertTrue(c.playing)
             assertNull(c.error)
+            withTimeout(22_000) { while (c.radioIssue == null) delay(20) }
+            assertEquals(tracks.size, c.queue.size)
             c.retryRadio()
             awaitSnapshot { c.queue.last().id == "next" }
-            assertEquals(2, requests.size)
-            assertEquals(requests.first(), requests.last())
+            assertEquals(6, requests.size)
+            assertEquals(1, requests.distinct().size)
             assertEquals("3", c.current?.id)
         } finally {
             scope.cancel()
             http.close()
         }
+    }
+
+    @Test
+    fun lateStationRefillAdvancesOnceAndHonoursPauseStopAndSleep() = runBlocking<Unit> {
+        for (gesture in listOf("continue", "pause", "stop", "sleep")) {
+            val release = CompletableDeferred<Unit>()
+            val http = playerServer { _, method ->
+                if (method != "continueSparrowRadio") return@playerServer null
+                release.await()
+                respond("""{"subsonic-response":{"status":"ok","sonicRadio":{"stationId":"s","revision":2,"entry":[{"id":"new","title":"New","duration":600}]}}}""")
+            }
+            val scope = CoroutineScope(coroutineContext + SupervisorJob())
+            val audio = RecordingAudio()
+            val c = PlayerController(scope, http, audio) {}
+            try {
+                c.login("https://music.example", "listener", "test", true)
+                awaitSnapshot { !c.busy }
+                c.playStation(requireNotNull(c.client), SonicRadioBatch("s", 1, listOf(Track("old", "Old", duration = 60))), null).join()
+                audio.playback = audio.playback.copy(positionMs = 60_000, ended = true)
+                awaitSnapshot { audio.playback == AudioState() } // Ended file was released.
+                when (gesture) {
+                    "pause" -> c.togglePlayback().join()
+                    "stop" -> c.stopFromSystem().join()
+                    "sleep" -> c.sleepTimer(boundary = "track")
+                }
+                release.complete(Unit)
+                awaitSnapshot { c.queue.size == 2 }
+                assertEquals(if (gesture == "stop") "old" else "new", c.current?.id, gesture)
+                assertEquals(gesture == "continue", c.playing, gesture)
+                assertEquals(if (gesture == "continue") 2 else 1, audio.loads, gesture)
+            } finally {
+                scope.cancel()
+                http.close()
+            }
+        }
+    }
+
+    @Test
+    fun listeningEventsFollowActualPlaybackAcrossSelectionsAndRetryUnchanged() = runBlocking<Unit> {
+        val received = java.util.concurrent.CopyOnWriteArrayList<SonicListeningEvent>()
+        val failed = CompletableDeferred<Unit>()
+        val http = playerServer(taste = true) { request, method ->
+            if ("ListeningEvents" !in method) return@playerServer null
+            val form = request.body.toByteArray().decodeToString().parseUrlEncodedParameters()
+            received += Json.decodeFromString<List<SonicListeningEvent>>(requireNotNull(form["events"]))
+            if (failed.complete(Unit)) throw HttpRequestTimeoutException(request)
+            respond("""{"subsonic-response":{"status":"ok"}}""")
+        }
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val audio = RecordingAudio()
+        val c = PlayerController(scope, http, audio) {}
+        val tracks = listOf(600, 600, 0, 100_000).mapIndexed { index, duration ->
+            Track("${index + 1}", "Track ${index + 1}", duration = duration)
+        }
+        suspend fun progress(ms: Long) {
+            val next = audio.playback.positionMs + ms
+            audio.playback = audio.playback.copy(positionMs = next)
+            awaitSnapshot { c.position == next }
+        }
+        try {
+            c.attachPersistence(memoryStore())
+            c.login("https://music.example", "listener", "test", true)
+            awaitSnapshot { !c.busy }
+            c.play(tracks).join()
+            progress(100)
+            c.seek(42_000).join()
+            c.togglePlayback().join()
+            progress(80) // Decoder moved while paused.
+            c.togglePlayback().join()
+            audio.playback = audio.playback.copy(buffering = true)
+            progress(90)
+            audio.playback = audio.playback.copy(buffering = false)
+            progress(90)
+            progress(100)
+            c.jumpToQueue(2).join() // Track 2 in the queue was never loaded.
+            awaitSnapshot { failed.isCompleted }
+            progress(100)
+            audio.playback = audio.playback.copy(ended = true)
+            awaitSnapshot { c.index == 3 }
+            progress(100)
+            c.previous().join()
+            progress(100)
+            c.jumpToQueue(1).join() // Back to the previously skipped-over entry is a manual selection.
+            progress(100)
+            c.jumpToQueue(0).join()
+            progress(100)
+            c.play(listOf(tracks.first()), shuffled = true).join()
+            progress(100)
+            c.playStation(requireNotNull(c.client), SonicRadioBatch("station", 1, tracks), null).join()
+            progress(100)
+            c.next().join()
+            progress(100)
+            c.stopFromSystem().join()
+            awaitSnapshot { received.distinctBy { it.eventId }.size == 9 }
+
+            assertEquals(received[0], received[1])
+            val events = received.distinctBy { it.eventId }
+            assertEquals(200L, events.first().listenedMs)
+            assertEquals(0L, events[1].durationMs)
+            assertEquals(86_400_000L, events[2].durationMs)
+            assertEquals(listOf("1", "3", "4", "3", "2", "1", "1", "1", "2"), events.map { it.trackId })
+            assertEquals(listOf("skip", "complete", "skip", "skip", "skip", "skip", "skip", "skip", "stop"), events.map { it.action })
+            assertEquals(listOf("manual", "manual", "queue", "replay", "manual", "replay", "shuffle", "radio", "radio"), events.map { it.source })
+            assertEquals(1, events.take(6).map { it.sessionId }.distinct().size)
+            assertEquals(1, events.takeLast(2).map { it.sessionId }.distinct().size)
+            assertEquals(3, events.map { it.sessionId }.distinct().size)
+            assertTrue(events.takeLast(2).all { it.stationId == "station" })
+            assertTrue(events.dropLast(2).all { it.stationId == null })
+        } finally {
+            scope.cancel()
+            c.music.close(clear = true)
+            http.close()
+        }
+    }
+
+    @Test
+    fun seekBackAndRelistenCanExceedTrackDuration() = runBlocking<Unit> {
+        val received = CompletableDeferred<SonicListeningEvent>()
+        val http = playerServer(taste = true) { request, method ->
+            if ("ListeningEvents" !in method) return@playerServer null
+            val form = request.body.toByteArray().decodeToString().parseUrlEncodedParameters()
+            received.complete(Json.decodeFromString<List<SonicListeningEvent>>(requireNotNull(form["events"])).single())
+            respond("""{"subsonic-response":{"status":"ok"}}""")
+        }
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val audio = RecordingAudio()
+        val c = PlayerController(scope, http, audio) {}
+        try {
+            c.login("https://music.example", "listener", "test", true)
+            awaitSnapshot { !c.busy }
+            c.play(listOf(Track("short", "Short", duration = 1))).join()
+            repeat(2) {
+                for (position in 200L..800L step 200L) {
+                    audio.playback = audio.playback.copy(positionMs = position)
+                    awaitSnapshot { c.position == position }
+                }
+                c.seek(0).join()
+            }
+            c.stopFromSystem().join()
+            assertEquals(1600L, withTimeout(2000) { received.await() }.listenedMs)
+        } finally {
+            scope.cancel()
+            http.close()
+        }
+    }
+
+    @Test
+    fun shutdownListenWaitsForTheSameServerAccountAndCapabilityAfterRelaunch() = runBlocking<Unit> {
+        val store = memoryStore()
+        val deliveries = java.util.concurrent.CopyOnWriteArrayList<SonicListeningEvent>()
+        suspend fun launchPlayer(host: String, user: String, capable: Boolean, play: Boolean, fail: Boolean) {
+            val http = playerServer(taste = capable) { request, method ->
+                when {
+                    method == "getUser" ->
+                        respond("""{"subsonic-response":{"status":"ok","user":{"username":"$user"}}}""")
+                    "ListeningEvents" in method -> {
+                        val form = request.body.toByteArray().decodeToString().parseUrlEncodedParameters()
+                        val event = Json.decodeFromString<List<SonicListeningEvent>>(requireNotNull(form["events"])).single()
+                        deliveries.add(event)
+                        assertEquals("alice", user)
+                        assertEquals("one.example", host)
+                        assertTrue(capable)
+                        if (fail) throw HttpRequestTimeoutException(request)
+                        respond("""{"subsonic-response":{"status":"ok"}}""")
+                    }
+                    else -> null
+                }
+            }
+            val scope = CoroutineScope(coroutineContext + SupervisorJob())
+            val audio = RecordingAudio()
+            val c = PlayerController(scope, http, audio) {}
+            try {
+                c.attachPersistence(store)
+                c.login("https://$host", user, "test", true)
+                awaitSnapshot { !c.busy }
+                assertNull(c.error)
+                if (play) {
+                    c.play(listOf(Track("song", "Song", duration = 60))).join()
+                    audio.playback = audio.playback.copy(positionMs = 100)
+                    awaitSnapshot { c.position == 100L }
+                }
+                c.shutdown()
+            } finally {
+                scope.cancel()
+                http.close()
+            }
+        }
+        launchPlayer("one.example", "alice", capable = true, play = true, fail = true)
+        val event = deliveries.first()
+        assertEquals("stop", event.action)
+        val attempts = deliveries.size
+        launchPlayer("one.example", "bob", capable = true, play = false, fail = false)
+        launchPlayer("two.example", "alice", capable = true, play = false, fail = false)
+        launchPlayer("one.example", "alice", capable = false, play = true, fail = false)
+        assertEquals(attempts, deliveries.size)
+        launchPlayer("one.example", "alice", capable = true, play = false, fail = false)
+        assertEquals(attempts + 1, deliveries.size)
+        assertTrue(deliveries.all { it == event })
     }
 
     @Test
@@ -329,6 +532,7 @@ class CachedPlaybackTest {
 
     private fun playerServer(
         localRoute: String? = null,
+        taste: Boolean = false,
         handle: suspend MockRequestHandleScope.(HttpRequestData, String) -> HttpResponseData?,
     ) = HttpClient(MockEngine { request ->
         val method = request.url.encodedPath.substringAfterLast('/').substringBefore('.')
@@ -336,6 +540,7 @@ class CachedPlaybackTest {
             val body = when (method) {
                 "getOpenSubsonicExtensions" -> {
                     val extensions = listOfNotNull("formPost", "sparrowDownloadTranscoding",
+                        "sparrowTasteProfile".takeIf { taste },
                         localRoute?.let { "sparrowPlayerSettings" })
                     ""","openSubsonicExtensions":[${extensions.joinToString { """{"name":"$it","versions":[1]}""" }}]"""
                 }

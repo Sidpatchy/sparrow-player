@@ -102,6 +102,18 @@ class PlaybackService : MediaSessionService() {
 
                 override fun isCommandAvailable(command: Int) = availableCommands.contains(command)
 
+                override fun play() = mediaAction(app.controller, "play")
+
+                override fun pause() = mediaAction(app.controller, "pause")
+
+                override fun setPlayWhenReady(playWhenReady: Boolean) {
+                    if (playWhenReady) play() else pause()
+                }
+
+                override fun stop() { app.controller.stopFromSystem() }
+
+                override fun seekTo(positionMs: Long) { app.controller.seek(positionMs) }
+
                 override fun seekToNext() {
                     app.controller.next()
                 }

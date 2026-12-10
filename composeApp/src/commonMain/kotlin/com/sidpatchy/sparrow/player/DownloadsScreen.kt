@@ -327,7 +327,7 @@ internal fun DownloadsPage(c: PlayerController) {
                 }
                 MenuAction("Shuffle", Res.drawable.ic_shuffle, enabled = tracks.isNotEmpty()) {
                     removing = null
-                    c.play(tracks.shuffled())
+                    c.play(tracks.shuffled(), shuffled = true)
                 }
                 MenuAction("Remove download", Res.drawable.ic_close, next = true) {
                     confirmRemove = true

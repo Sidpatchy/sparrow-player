@@ -1,5 +1,6 @@
 package com.sidpatchy.sparrow.player
 
+import com.sidpatchy.sparrow.extensions.SonicListeningEvent
 import com.sidpatchy.sparrow.opensubsonic.Track
 import kotlin.io.encoding.Base64
 import kotlin.random.Random
@@ -21,6 +22,7 @@ internal data class SavedConnection(
     val remoteEndpoint: String = "",
     val localOverride: String = "",
     val remoteOverride: String = "",
+    val tasteProfile: Boolean = false,
 )
 
 @Serializable
@@ -128,6 +130,32 @@ internal class PlayerSessionStore(private val storage: PlayerStorage) {
         .isSuccess
 
     fun connection(): SavedConnection? = read("connection")
+
+    // Browser pagehide cannot await an IndexedDB transaction or network acknowledgement.
+    fun closingListen(owner: SavedConnection): SonicListeningEvent? =
+        read(key(owner, "closingListen:${owner.serverId}"))
+
+    fun saveClosingListen(owner: SavedConnection, event: SonicListeningEvent?) =
+        write(key(owner, "closingListen:${owner.serverId}"), event)
+
+    suspend fun editListening(
+        owner: SavedConnection, additions: List<SonicListeningEvent> = emptyList(),
+        acknowledged: Set<String> = emptySet(),
+    ): List<SonicListeningEvent> = catalogLock.withLock {
+        val key = key(owner, "listening:${owner.serverId}")
+        storage.lockCatalog(key)
+        try {
+            val old = storage.readCatalog(key)?.let { json.decodeFromString<List<SonicListeningEvent>>(it) }.orEmpty()
+            val next = (old + additions).distinctBy { it.eventId }.filterNot { it.eventId in acknowledged }.takeLast(256)
+            if (old != next) {
+                if (next.isEmpty()) storage.removeCatalog(key)
+                else storage.writeCatalog(key, json.encodeToString(next))
+            }
+            next
+        } finally {
+            storage.unlockCatalog(key)
+        }
+    }
 
     fun preferences(): DevicePreferences =
         storage.readShared("preferences")?.let {

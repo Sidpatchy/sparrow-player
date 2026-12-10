@@ -15,6 +15,39 @@ The shared Material 3 typography uses bundled Inter 4.1 fonts (SIL Open Font
 License 1.1; see `composeApp/src/commonMain/composeResources/files/inter-license.txt`),
 with platform font fallback where needed.
 
+## Listening and radio
+
+When a server advertises `sparrowTasteProfile`, the player reports how much of
+each loaded track was heard and whether it completed, was skipped, or was
+stopped. It measures changes in the audio engine’s position; pauses, buffering,
+and seek jumps do not add time. Queued tracks that never play contribute
+nothing. Events distinguish manual selections, automatic queue playback,
+shuffle, radio, and a return to a previously heard queue entry. A station keeps
+the same listening session across refills. Re-listening after a seek can add
+more than the track’s length; unknown track lengths are reported as zero.
+Both time fields are limited to 24 hours. OpenSubsonic scrobbling is separate.
+
+Finalized events are saved locally for the signed-in account and server. The
+player attempts delivery at track boundaries, on reconnect, every 30 seconds,
+and on orderly exit. Offline playback uses the server’s last advertised
+capability. Retries send the same event IDs and measurements. The newest 256
+pending events are kept per account/server, in batches of up to 32; the oldest
+are dropped if that limit is reached. Clearing local player data removes
+unsent events. A force-quit can lose the still-playing track’s unfinished
+measurement. Browsers checkpoint it on page exit for the next connection.
+
+Open **Settings → Account → Listener profile** to see which recordings and genres
+are shaping radio. Track bars show the strength of positive listening evidence;
+genre bars show its distribution across tagged recordings. Both use the server’s
+recent evidence, while the listening-time totals cover all reports since reset.
+
+Radio starts with up to five tracks. When the queue has at most three upcoming
+tracks and four minutes of audio left, the player requests a small refill based
+on their typical duration. A temporary outage retries the same continuation
+with increasing delays, up to one minute apart. If the current track ends
+first, playback continues when the tracks arrive, unless you paused, stopped,
+or set a sleep boundary.
+
 ## Project layout
 
 - `composeApp/` is the Kotlin Multiplatform module. `composeApp/src/commonMain` contains the shared UI and controller; platform source sets provide Android, iOS, desktop and web implementations.

@@ -92,12 +92,16 @@ fun main() {
         SystemMediaSession(controller)
         DisposableEffect(controller) {
             val persist: (Event) -> Unit = { controller.persistNow() }
-            window.addEventListener("pagehide", persist)
+            val hide: (Event) -> Unit = { controller.browserPageHidden() }
+            val show: (Event) -> Unit = { controller.browserPageShown() }
+            window.addEventListener("pagehide", hide)
+            window.addEventListener("pageshow", show)
             document.addEventListener("visibilitychange", persist)
             onDispose {
-                window.removeEventListener("pagehide", persist)
+                window.removeEventListener("pagehide", hide)
+                window.removeEventListener("pageshow", show)
                 document.removeEventListener("visibilitychange", persist)
-                controller.persistNow()
+                controller.browserPageHidden()
             }
         }
         val navigation = remember { BrowserNavigation() }

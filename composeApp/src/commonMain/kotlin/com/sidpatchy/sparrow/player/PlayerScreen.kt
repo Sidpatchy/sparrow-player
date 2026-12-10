@@ -1391,7 +1391,7 @@ private fun AlbumDetail(c: PlayerController, client: OpenSubsonicClient, album: 
                                 "Shuffle album",
                                 enabled = album.song.isNotEmpty(),
                             ) {
-                                c.play(album.song.shuffled())
+                                c.play(album.song.shuffled(), shuffled = true)
                             }
                             Control(Res.drawable.ic_more_vert, "Album actions") {
                                 menuOpen = true
@@ -1495,7 +1495,7 @@ private fun AlbumActions(c: PlayerController, album: Album, dismiss: () -> Unit)
             }
             MenuAction("Shuffle", Res.drawable.ic_shuffle, enabled = hasTracks) {
                 dismiss()
-                c.play(album.song.shuffled())
+                c.play(album.song.shuffled(), shuffled = true)
             }
             MenuAction("Add to Queue", Res.drawable.ic_playlist_add, enabled = hasTracks) {
                 dismiss()
@@ -1556,7 +1556,7 @@ private fun AlbumActions(c: PlayerController, album: Album, dismiss: () -> Unit)
 @Composable
 private fun TrackList(c: PlayerController, client: OpenSubsonicClient, tracks: List<Track>) {
     Column {
-        Toolbar(c, { c.play(tracks) }, { c.play(tracks.shuffled()) }, { c.append(tracks) })
+        Toolbar(c, { c.play(tracks) }, { c.play(tracks.shuffled(), shuffled = true) }, { c.append(tracks) })
         LazyColumn(state = rememberSessionList(c, c.scrollKey("main"))) {
             if (c.page == "Favourites" && tracks.isEmpty())
                 item { Text("Tracks rated four or five stars appear here.", Modifier.padding(15.dp), color = Muted) }
