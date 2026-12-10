@@ -949,15 +949,20 @@ class PlayerController(
         rememberSecret: Boolean = false,
         identityHint: SavedConnection? = null,
     ) {
-        initial.ping()
-        val extensions =
-            try {
-                initial.extensions().map { it.name }.toSet()
-            } catch (e: SubsonicException) {
-                emptySet()
-            } catch (e: HttpFailure) {
-                if (e.status == 404) emptySet() else throw e
+        val extensions = coroutineScope {
+            val ping = async { initial.ping() }
+            val capabilities = async {
+                try {
+                    initial.extensions().map { it.name }.toSet()
+                } catch (e: SubsonicException) {
+                    emptySet()
+                } catch (e: HttpFailure) {
+                    if (e.status == 404) emptySet() else throw e
+                }
             }
+            ping.await()
+            capabilities.await()
+        }
         val source =
             if ("sparrowPlayerSettings" in extensions) SparrowClient(initial).sourceSettings()
             else null
@@ -1035,9 +1040,19 @@ class PlayerController(
             page = "Home"
             activeTab = "Home"
             history.clear()
-            refreshHome(connection)
-            if (reconnecting) sessionStore?.navigation(identity)?.let { restoreNavigation(it) }
-            else restoreLocalSession(identity, saved)
+            val navigation = sessionStore?.navigation(identity)
+            val needsHome = navigation == null || "sparrowExperience" !in extensions ||
+                (navigation.history + navigation.screen).any { it.page == "Home" }
+            if (needsHome) refreshHome(connection)
+            else {
+                mixes = emptyList()
+                recentPlays = emptyList()
+                overview = null
+            }
+            if (reconnecting) navigation?.let { restoreNavigation(it) }
+            else restoreLocalSession(identity, saved, navigation)
+            // A removed bookmarked item can fall back to Home.
+            if (!needsHome && page == "Home") refreshHome(connection)
             activeSession = identity
             scope.launch { music.refreshSavedAlbums(connection) }
             sessionStore?.rememberConnection(identity)
@@ -1140,7 +1155,12 @@ class PlayerController(
         editingPreferences = null
     }
 
-    private suspend fun restoreLocalSession(identity: SavedConnection, serverQueue: PlayQueue) {
+    private suspend fun restoreLocalSession(
+        identity: SavedConnection,
+        serverQueue: PlayQueue,
+        navigation: SavedNavigation? =
+            sessionStore?.navigation(identity, offline) ?: sessionStore?.navigation(identity),
+    ) {
         val store = sessionStore ?: return
         val checkpoint = store.playback(identity)
         val savedQueue = store.queue(identity)
@@ -1167,9 +1187,7 @@ class PlayerController(
                 updatePlaybackClock()
             }
         }
-        (store.navigation(identity, offline) ?: store.navigation(identity))?.let {
-            restoreNavigation(it)
-        }
+        navigation?.let { restoreNavigation(it) }
         val timerExpired =
             sleepDeadline > 0 && sleepDeadline <= Clock.System.now().toEpochMilliseconds()
         if (timerExpired) sleepDeadline = 0
@@ -1207,7 +1225,10 @@ class PlayerController(
         val restored = mutableListOf<Screen>()
         for (bookmark in saved.history + saved.screen) {
             try {
-                restoreScreen(bookmark)
+                if (home.page == "Home" && bookmark.page == "Home" &&
+                    bookmark.artistId == null && bookmark.albumId == null &&
+                    bookmark.playlistId == null && bookmark.groupId == null) applyScreen(home)
+                else restoreScreen(bookmark)
                 restored.add(screen().copy(returnToPlayer = bookmark.returnToPlayer))
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -1234,7 +1255,7 @@ class PlayerController(
         when {
             bookmark.albumId != null ->
                 showAlbum(albumDetails(bookmark.albumId), exactEdition = true, push = false)
-            bookmark.artistId != null -> showArtist(artistDetails(bookmark.artistId))
+            bookmark.artistId != null -> showArtist(artistDetails(bookmark.artistId), detailsLoaded = true)
             bookmark.playlistId != null -> showPlaylist(bookmark.playlistId)
             bookmark.groupId != null && !offline -> {
                 selectedGroup = SparrowClient(conn).albumGroup(bookmark.groupId)
@@ -1457,10 +1478,10 @@ class PlayerController(
     internal fun openAlbumArtist(id: String) = task {
         val artist = artistDetails(id)
         pushScreen()
-        showArtist(artist)
+        showArtist(artist, detailsLoaded = true)
     }
 
-    private suspend fun showArtist(artist: Artist) {
+    private suspend fun showArtist(artist: Artist, detailsLoaded: Boolean = false) {
         val conn = requireNotNull(client)
         moreAlbums = false
         page = artist.name
@@ -1476,7 +1497,7 @@ class PlayerController(
         albums = emptyList()
         val includeAlbums = "sparrowAlbumGroupSummaries" in capabilities
         val (details, releases) = coroutineScope {
-            val details = async { conn.artist(artist.id) }
+            val details = async { if (detailsLoaded) artist else conn.artist(artist.id) }
             val releases = async {
                 if ("sparrowEditions" in capabilities)
                     SparrowClient(conn).albumGroups(artist.id, includeAlbums)
@@ -1532,7 +1553,7 @@ class PlayerController(
                 }
                 ?: throw IllegalStateException("Artist unavailable")
         val previous = screen().copy(returnToPlayer = true)
-        showArtist(artist)
+        showArtist(artist, detailsLoaded = id != null)
         history.add(previous)
         expanded = false
     }
@@ -1677,7 +1698,7 @@ class PlayerController(
             (if (random) items.shuffled() else items).flatMap { artist ->
                 if (offline) artist.album.flatMap { it.song }
                 else if ("sparrowAlbumGroupTracks" in capabilities)
-                    SparrowClient(conn).albumGroups(artist.id, includeAlbums = true, includeTracks = true)
+                    SparrowClient(conn).albumGroups(artist.id, includeAlbums = true, includeTracks = true, includeWaveforms = false)
                         .flatMap { it.album?.song.orEmpty() }
                 else if ("sparrowEditions" in capabilities) {
                     val sparrow = SparrowClient(conn)

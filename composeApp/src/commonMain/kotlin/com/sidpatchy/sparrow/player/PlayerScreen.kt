@@ -68,8 +68,12 @@ internal class ArtworkCache {
     private val pending = Array(32) { Mutex() }
     private var pixels = 0L
 
-    operator fun get(key: Pair<String, Int>): ImageBitmap? =
-        images.remove(key)?.also { images[key] = it }
+    operator fun get(key: Pair<String, Int>): ImageBitmap? {
+        val stored = if (key in images) key else images.keys
+            .filter { it.first == key.first && it.second >= key.second }
+            .minByOrNull { it.second } ?: return null
+        return images.remove(stored)?.also { images[stored] = it }
+    }
     fun fallback(id: String?) = images.entries.asSequence()
         .filter { it.key.first == id }.maxByOrNull { it.key.second }?.value
 
