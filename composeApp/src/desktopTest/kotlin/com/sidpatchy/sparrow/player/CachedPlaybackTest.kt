@@ -214,7 +214,7 @@ class CachedPlaybackTest {
         val http = playerServer { request, method ->
             val response = when (method) {
                 "getStarred2" -> ""","starred2":{"song":[${if (rating >= 4) song() else ""}]}"""
-                "getAlbum" -> ""","album":{"id":"album","name":"Album","song":[${song()}]}"""
+                "getAlbum" -> ""","album":{"id":"album","name":"Album","userRating":5,"song":[${song()}]}"""
                 "setRating" -> {
                     val params = request.body.toByteArray().decodeToString().parseUrlEncodedParameters()
                     assertEquals("song", params["id"])
@@ -238,12 +238,14 @@ class CachedPlaybackTest {
             assertEquals(4, imported.userRating)
             c.openTrackAlbum(imported)
             awaitSnapshot { !c.busy }
+            assertEquals(5, c.selectedAlbum?.ratingValue)
             c.music.configure(c.music.preferences.copy(ratingStyle = RatingStyle.Thumbs))
             assertEquals(4, c.selectedAlbum?.song?.single()?.userRating)
             assertEquals(0, writes.get())
             c.rateTrack(imported, 1)
             awaitSnapshot { !c.busy }
             assertEquals(1, c.selectedAlbum?.song?.single()?.userRating)
+            assertEquals(5, c.selectedAlbum?.ratingValue)
             c.back()
             assertEquals("Favourites", c.page)
             assertTrue(c.tracks.isEmpty())

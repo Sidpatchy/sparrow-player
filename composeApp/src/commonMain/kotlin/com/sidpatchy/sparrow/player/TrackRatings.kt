@@ -10,6 +10,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.sidpatchy.sparrow.opensubsonic.Album
 import com.sidpatchy.sparrow.opensubsonic.Track
 import com.sidpatchy.sparrow.sparrow_player.generated.resources.*
 
@@ -18,26 +19,37 @@ import com.sidpatchy.sparrow.sparrow_player.generated.resources.*
 internal val Track.ratingValue: Int
     get() = userRating ?: if (starred != null) 5 else 0
 
+internal val Album.ratingValue: Int
+    get() = userRating ?: if (starred != null) 5 else 0
+
 @Composable
-internal fun RatingIndicator(track: Track, style: RatingStyle, modifier: Modifier = Modifier) {
-    val rating = track.ratingValue.takeIf { it in 1..5 } ?: return
+internal fun RatingIndicator(rating: Int, style: RatingStyle) {
+    if (rating !in 1..5) return
     val favourite = rating >= 4
-    val thumb = style == RatingStyle.Thumbs && (favourite || rating == 1)
-    val tint = if (favourite) LocalPalette.current.accent else Muted
     Row(
-        modifier.clearAndSetSemantics {
+        Modifier.clearAndSetSemantics {
             contentDescription = "Rated $rating out of 5" + if (favourite) ", favourite" else ""
         },
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (style == RatingStyle.Stars) 0.dp else 3.dp),
     ) {
-        val icon = when {
-            thumb && favourite -> Res.drawable.ic_thumb_up
-            thumb -> Res.drawable.ic_thumb_down
-            else -> Res.drawable.ic_star
+        if (style == RatingStyle.Stars) {
+            for (value in 1..5) {
+                Symbol(
+                    if (value <= rating) Res.drawable.ic_star else Res.drawable.ic_star_outline,
+                    null, Modifier.size(15.dp), Muted.copy(alpha = .42f),
+                )
+            }
+        } else {
+            val tint = if (favourite) LocalPalette.current.accent else Muted
+            val icon = when {
+                favourite -> Res.drawable.ic_thumb_up
+                rating == 1 -> Res.drawable.ic_thumb_down
+                else -> Res.drawable.ic_star
+            }
+            Symbol(icon, null, Modifier.size(15.dp), tint)
+            if (rating in 2..3) Text("$rating", fontSize = 12.sp, color = tint)
         }
-        Symbol(icon, null, Modifier.size(15.dp), tint)
-        if (!thumb) Text("$rating", fontSize = 12.sp, color = tint)
     }
 }
 

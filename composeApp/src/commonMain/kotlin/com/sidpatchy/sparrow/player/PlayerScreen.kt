@@ -1355,6 +1355,7 @@ private fun AlbumDetail(c: PlayerController, client: OpenSubsonicClient, album: 
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
+                        RatingIndicator(album.ratingValue, c.music.preferences.ratingStyle)
                     }
                     Column(
                         horizontalAlignment = Alignment.End,
@@ -1576,7 +1577,8 @@ private fun TrackRow(
         Modifier.fillMaxWidth()
             .clickable(role = Role.Button, onClick = onClick)
             .semantics {
-                availability?.let { contentDescription = "${t.title} $artistName $time $it" }
+                contentDescription = listOfNotNull(t.title, artistName.takeIf { it.isNotBlank() }, time, availability)
+                    .joinToString(", ")
             }
             .heightIn(min = 59.dp)
             .padding(horizontal = 15.dp, vertical = 6.dp),
@@ -1592,13 +1594,21 @@ private fun TrackRow(
                 overflow = TextOverflow.Ellipsis,
                 color = if (c.current?.id == t.id) LocalPalette.current.accent else TextPrimary,
             )
-            Text(
-                artistName,
-                color = Muted,
-                fontSize = 13.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    artistName,
+                    Modifier.weight(1f, fill = false),
+                    color = Muted,
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(time, fontSize = 13.sp, color = Muted)
+                RatingIndicator(t.ratingValue, c.music.preferences.ratingStyle)
+            }
         }
         if (availability != null) {
             StatusTooltip(availability) {
@@ -1612,8 +1622,6 @@ private fun TrackRow(
                 )
             }
         }
-        RatingIndicator(t, c.music.preferences.ratingStyle)
-        Text(time, fontSize = 13.sp, color = Muted)
     }
 }
 
@@ -1628,17 +1636,14 @@ private fun AlbumTrackRow(
     onClick: () -> Unit,
 ) {
     val time = duration(track.duration * 1000L)
-    val subtitle =
-        if (track.artist.isNotBlank() && track.artist != albumArtist) "$time · ${track.displayArtist}"
-        else time
+    val guestArtist = track.displayArtist.takeIf { track.artist.isNotBlank() && track.artist != albumArtist }
+    val subtitle = if (guestArtist != null) "$time · $guestArtist" else time
     Row(
         Modifier.fillMaxWidth()
             .clickable(role = Role.Button, onClick = onClick)
             .semantics {
-                if (current) {
-                    val status = if (playing) "Playing" else "Paused"
-                    contentDescription = "$number ${track.title}, $status, $subtitle"
-                }
+                val status = if (current) (if (playing) "Playing" else "Paused") else null
+                contentDescription = listOfNotNull("$number ${track.title}", status, subtitle).joinToString(", ")
             }
             .heightIn(min = 48.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1669,15 +1674,24 @@ private fun AlbumTrackRow(
                 overflow = TextOverflow.Ellipsis,
                 color = TextPrimary,
             )
-            Text(
-                subtitle,
-                fontSize = 13.sp,
-                color = Muted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(time, fontSize = 13.sp, color = Muted)
+                RatingIndicator(track.ratingValue, ratingStyle)
+                guestArtist?.let {
+                    Text(
+                        "· $it",
+                        Modifier.weight(1f, fill = false),
+                        fontSize = 13.sp,
+                        color = Muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         }
-        RatingIndicator(track, ratingStyle, Modifier.padding(start = 8.dp, end = 4.dp))
     }
 }
 
