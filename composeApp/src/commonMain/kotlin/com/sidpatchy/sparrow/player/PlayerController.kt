@@ -622,25 +622,43 @@ class PlayerController(
     internal val canEditMetadata: Boolean
         get() = !offline && profile?.adminRole == true && "sparrowMetadata" in capabilities
 
-    internal fun refreshMetadata() = task { reloadMetadata() }
+    internal val canFixMetadataMatch: Boolean
+        get() = canEditMetadata && "sparrowMetadataEditor" in capabilities
 
-    private suspend fun reloadMetadata() {
+    internal fun refreshMetadata(editedAlbumId: String? = null) = task { reloadMetadata(editedAlbumId) }
+
+    private suspend fun reloadMetadata(editedAlbumId: String? = null) {
         val conn = requireNotNull(client)
         music.invalidateBrowsingArtwork()
         artists = conn.artists()
         if (page !in serverSettingsPages) selectedArtist?.let { showArtist(it) }
-        val album = selectedAlbum?.id?.takeIf { page !in serverSettingsPages }?.let { conn.album(it) }
+        val selectedId = selectedAlbum?.id?.takeIf { page !in serverSettingsPages }
+        val updatedAlbums = coroutineScope {
+            listOfNotNull(selectedId, current?.albumId, editedAlbumId).distinct()
+                .map { id -> async { conn.album(id) } }.awaitAll().associateBy { it.id }
+        }
+        val album = updatedAlbums[selectedId]
         if (album != null) showAlbum(album, exactEdition = true, push = false)
-        val currentAlbum =
-            current?.albumId?.let { id ->
-                if (id == album?.id) album else conn.album(id)
+        val updatedTracks = updatedAlbums.values.flatMap { it.song }.associateBy { it.id }
+        fun track(old: Track) = updatedTracks[old.id]?.copy(userRating = old.userRating, starred = old.starred) ?: old
+        fun summary(old: Album) = updatedAlbums[old.id]?.copy(
+            song = old.song.map(::track), userRating = old.userRating, starred = old.starred,
+        ) ?: old
+        albums = albums.map(::summary)
+        tracks = tracks.map(::track)
+        selectedPlaylist = selectedPlaylist?.let { it.copy(entry = it.entry.map(::track)) }
+        val updatedArtists = artists.associateBy { it.id }
+        searchResult = searchResult.copy(
+            artist = searchResult.artist.map { updatedArtists[it.id] ?: it },
+            album = searchResult.album.map(::summary),
+            song = searchResult.song.map(::track),
+        )
+        if (updatedTracks.isNotEmpty()) {
+            val updatedQueue = queue.map(::track)
+            if (updatedQueue != queue) {
+                queue = updatedQueue
+                requestQueueSave()
             }
-        val tracks = (album?.song.orEmpty() + currentAlbum?.song.orEmpty()).associateBy { it.id }
-        if (tracks.isNotEmpty()) {
-            queue = queue.map { old ->
-                tracks[old.id]?.copy(userRating = old.userRating, starred = old.starred) ?: old
-            }
-            requestQueueSave()
         }
         music.refreshSavedAlbums(conn)
     }

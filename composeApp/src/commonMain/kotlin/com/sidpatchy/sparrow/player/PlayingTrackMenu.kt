@@ -122,11 +122,7 @@ internal fun PlayingTrackMenu(
                             c.endRadio()
                         }
                 }
-                if (c.canEditMetadata)
-                    MenuAction("Edit track metadata", Res.drawable.ic_settings, next = true) {
-                        dismiss()
-                        c.metadataTarget = MetadataTarget("track", track.id)
-                    }
+                if (c.canEditMetadata) TrackMetadataActions(c, track, dismiss = dismiss)
                 DownloadButton(c, "track:${track.id}", track.title, listOf(track), inMenu = true)
                 MenuAction("Add to Playlist…", Res.drawable.ic_playlist_add, next = true) {
                     entries = listOf(track)

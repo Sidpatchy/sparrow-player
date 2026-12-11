@@ -99,6 +99,7 @@ internal class ContextSheetRequest(
     val dismiss: () -> Unit,
     val header: @Composable (() -> Unit)?,
     val footer: @Composable (() -> Unit)?,
+    val expanded: Boolean,
     val content: @Composable ColumnScope.() -> Unit,
 )
 
@@ -118,6 +119,7 @@ internal fun ContextSheet(
     dismiss: () -> Unit,
     header: @Composable (() -> Unit)? = null,
     footer: @Composable (() -> Unit)? = null,
+    expanded: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val host = LocalContextSheetState.current
@@ -125,13 +127,14 @@ internal fun ContextSheet(
     val latestContent = rememberUpdatedState(content)
     val latestHeader = rememberUpdatedState(header)
     val latestFooter = rememberUpdatedState(footer)
-    DisposableEffect(host, title, header != null, footer != null) {
+    DisposableEffect(host, title, header != null, footer != null, expanded) {
         val request =
             ContextSheetRequest(
                 title,
                 { latestDismiss.value() },
                 header?.let { { latestHeader.value?.invoke() } },
                 footer?.let { { latestFooter.value?.invoke() } },
+                expanded,
             ) {
                 latestContent.value(this)
             }
@@ -163,13 +166,16 @@ internal fun ContextSheetOverlay(host: ContextSheetState) {
                     )
                     .clearAndSetSemantics {}
             )
-            val shape = RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp)
+            val floating = request.expanded && maxWidth >= 720.dp && maxHeight >= 420.dp
+            val shape = if (floating) RoundedCornerShape(16.dp)
+                else RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp)
             // Very short landscape windows still need room for scrollable actions and Close.
             val pinDetails = maxHeight >= 260.dp
             Box(
-                Modifier.align(Alignment.BottomCenter)
+                Modifier.align(if (floating) Alignment.Center else Alignment.BottomCenter)
+                    .widthIn(max = if (floating) minOf(maxWidth - 40.dp, 1040.dp) else maxWidth)
                     .fillMaxWidth()
-                    .heightIn(max = maxHeight * .9f)
+                    .heightIn(max = maxHeight * if (request.expanded) .96f else .9f)
                     .then(sheetBackdrop(shape))
                     .clip(shape)
                     .onPreviewKeyEvent {

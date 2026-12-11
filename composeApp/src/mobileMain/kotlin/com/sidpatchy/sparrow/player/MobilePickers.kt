@@ -9,24 +9,23 @@ import io.ktor.client.statement.*
 import io.ktor.http.*
 import io.ktor.http.content.OutgoingContent
 import io.ktor.utils.io.*
-import kotlin.io.encoding.Base64
 import kotlinx.coroutines.*
 import kotlinx.io.buffered
 import kotlinx.io.readByteArray
 
-internal actual suspend fun chooseArtistPortrait(): String? {
+internal actual suspend fun chooseMetadataImage(): ByteArray? {
     val file = FileKit.openFilePicker(FileKitType.Image) ?: return null
     return withContext(Dispatchers.IO) {
         file.withScopedAccess {
             val bytes =
                 file.source().buffered().use { source ->
-                    require(!source.request(512L * 1024 + 1)) {
-                        "Choose an image smaller than 512 KB"
+                    require(!source.request(MetadataImageLimit.toLong() + 1)) {
+                        "Choose an image up to 12 MB"
                     }
                     source.readByteArray()
                 }
             require(bytes.isNotEmpty()) { "Choose a non-empty image" }
-            Base64.encode(bytes)
+            bytes
         }
     }
 }

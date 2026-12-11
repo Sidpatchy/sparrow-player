@@ -32,7 +32,7 @@ globalThis.sparrowOffline = (() => {
         input.click();
       });
     },
-    pickPortrait() {
+    pickArtwork(maxBytes) {
       return new Promise((resolve, reject) => {
         const input = document.createElement("input");
         input.type = "file";
@@ -41,7 +41,7 @@ globalThis.sparrowOffline = (() => {
         input.addEventListener("change", () => {
           const file = input.files?.[0];
           if (!file) return resolve(null);
-          if (file.size > 512 * 1024) return reject(new Error("Choose an image smaller than 512 KB"));
+          if (!file.size || file.size > maxBytes) return reject(new Error("Choose a non-empty image up to 12 MB"));
           const reader = new FileReader();
           reader.onerror = () => reject(new Error("Could not read image"));
           reader.onload = () => resolve(String(reader.result).split(",")[1]);

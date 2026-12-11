@@ -1220,6 +1220,7 @@ private fun ArtistDetail(c: PlayerController, client: OpenSubsonicClient, artist
                     "UNCLASSIFIED")
                 .mapNotNull { title -> grouped[title]?.let { title to it } }
         } else listOf("RELEASES" to albums)
+    var artistMenu by remember(artist.id) { mutableStateOf(false) }
     LazyVerticalGrid(
         if (large) GridCells.Adaptive(150.dp) else GridCells.Fixed(1),
         Modifier.fillMaxSize(),
@@ -1266,8 +1267,8 @@ private fun ArtistDetail(c: PlayerController, client: OpenSubsonicClient, artist
                             c.playArtists(listOf(artist), enqueue = true)
                         }
                         if (c.canEditMetadata)
-                            Control(Res.drawable.ic_more_vert, "Edit artist metadata") {
-                                c.metadataTarget = MetadataTarget("artist", artist.id)
+                            Control(Res.drawable.ic_more_vert, "Artist actions") {
+                                artistMenu = true
                             }
                     }
                 }
@@ -1318,6 +1319,24 @@ private fun ArtistDetail(c: PlayerController, client: OpenSubsonicClient, artist
             }
         }
     }
+    if (artistMenu) {
+        val target = MetadataTarget("artist", artist.id, artist.displayName, coverArt = artist.coverArt)
+        ContextSheet(artist.displayName, { artistMenu = false }) {
+            MenuAction("Edit artist", Res.drawable.ic_settings, next = true) {
+                artistMenu = false
+                c.metadataTarget = target
+            }
+            MenuAction("Change portrait", Res.drawable.ic_person, next = true) {
+                artistMenu = false
+                c.metadataTarget = target.copy(page = MetadataPage.Artwork)
+            }
+            if (c.canFixMetadataMatch)
+                MenuAction("Fix match", Res.drawable.ic_search, next = true) {
+                    artistMenu = false
+                    c.metadataTarget = target.copy(page = MetadataPage.Match)
+                }
+        }
+    }
 }
 
 @Composable
@@ -1334,7 +1353,19 @@ private fun AlbumDetail(c: PlayerController, client: OpenSubsonicClient, album: 
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(15.dp),
             ) {
-                Art(client, album.coverArt, Modifier.size(142.dp).clip(RoundedCornerShape(6.dp)))
+                Box(
+                    Modifier.size(142.dp).clip(RoundedCornerShape(6.dp)).then(
+                        if (c.canEditMetadata) Modifier.clickable(role = Role.Button) {
+                            c.metadataTarget = album.metadataTarget(MetadataPage.Artwork)
+                        }.semantics { contentDescription = "Change cover" } else Modifier
+                    ),
+                ) {
+                    Art(client, album.coverArt, Modifier.fillMaxSize())
+                    if (c.canEditMetadata)
+                        Text("Change cover", Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                            .background(Color.Black.copy(alpha = .68f)).padding(vertical = 6.dp),
+                            color = Color.White, fontSize = 12.sp, textAlign = TextAlign.Center)
+                }
                 Column(
                     Modifier.weight(1f).heightIn(min = 142.dp),
                     verticalArrangement = Arrangement.SpaceBetween,
@@ -1431,6 +1462,8 @@ private fun AlbumDetail(c: PlayerController, client: OpenSubsonicClient, album: 
             items(indices) { i ->
                 val track = album.song[i]
                 AlbumTrackRow(
+                    c,
+                    album,
                     track,
                     c.music.preferences.ratingStyle,
                     track.track.takeIf { it > 0 } ?: i + 1,
@@ -1449,29 +1482,20 @@ private fun AlbumDetail(c: PlayerController, client: OpenSubsonicClient, album: 
 @Composable
 private fun AlbumActions(c: PlayerController, album: Album, dismiss: () -> Unit) {
     var editions by remember(album.id) { mutableStateOf(false) }
-    var editTracks by remember(album.id) { mutableStateOf(false) }
     val group = c.selectedGroup
     val hasTracks = album.song.isNotEmpty()
     ContextSheet(
-        if (editTracks) "Edit track metadata" else if (editions) "Editions" else album.name,
+        if (editions) "Album versions" else album.name,
         dismiss,
     ) {
-        if (editTracks) {
-            MenuAction("Back", Res.drawable.ic_arrow_back) { editTracks = false }
-            album.song.forEach { track ->
-                MenuAction(track.title, Res.drawable.ic_settings, next = true) {
-                    dismiss()
-                    c.metadataTarget = MetadataTarget("track", track.id)
-                }
-            }
-        } else if (editions && group != null) {
+        if (editions && group != null) {
             MenuAction("Back", Res.drawable.ic_arrow_back) { editions = false }
             group.edition.forEach { edition ->
                 val current = edition.id == album.id
                 MenuAction(
                     edition.version ?: edition.name,
                     Res.drawable.ic_album,
-                    subtitle = if (current) "Current edition" else null,
+                    subtitle = if (current) "Current version" else null,
                     selected = current,
                     enabled = !c.busy,
                 ) {
@@ -1505,25 +1529,25 @@ private fun AlbumActions(c: PlayerController, album: Album, dismiss: () -> Unit)
             }
             DownloadButton(c, "album:${album.id}", album.name, album.song, inMenu = true)
             if (c.canEditMetadata) {
-                album.sparrowAlbumGroupId?.let { id ->
-                    MenuAction("Edit release metadata", Res.drawable.ic_settings, next = true) {
-                        dismiss()
-                        c.metadataTarget = MetadataTarget("release", id)
-                    }
-                }
-                MenuAction("Edit edition metadata", Res.drawable.ic_settings, next = true) {
+                MenuAction("Edit album", Res.drawable.ic_settings, "Details, tracks and cover", next = true) {
                     dismiss()
-                    c.metadataTarget = MetadataTarget("edition", album.id)
+                    c.metadataTarget = album.metadataTarget()
                 }
-                MenuAction("Edit track metadata", Res.drawable.ic_settings, next = true) {
-                    editTracks = true
+                MenuAction("Change cover", Res.drawable.ic_album, next = true) {
+                    dismiss()
+                    c.metadataTarget = album.metadataTarget(MetadataPage.Artwork)
                 }
+                if (c.canFixMetadataMatch)
+                    MenuAction("Fix match", Res.drawable.ic_search, next = true) {
+                        dismiss()
+                        c.metadataTarget = album.metadataTarget(MetadataPage.Match)
+                    }
             }
             if (group != null) {
                 HorizontalDivider(color = Color.White.copy(alpha = .13f))
                 if (group.edition.size > 1)
                     MenuAction(
-                        "Editions (${group.edition.size})",
+                        "Versions (${group.edition.size})",
                         Res.drawable.ic_album,
                         next = true,
                     ) {
@@ -1531,7 +1555,7 @@ private fun AlbumActions(c: PlayerController, album: Album, dismiss: () -> Unit)
                     }
                 val preferred = group.preferredEditionId == album.id
                 MenuAction(
-                    if (preferred) "Preferred edition" else "Set as preferred",
+                    if (preferred) "Preferred version" else "Set as preferred",
                     Res.drawable.ic_check,
                     selected = preferred,
                     enabled = !preferred && !c.busy,
@@ -1626,11 +1650,14 @@ private fun TrackRow(
                 )
             }
         }
+        if (c.canEditMetadata) TrackMetadataButton(c, t)
     }
 }
 
 @Composable
 private fun AlbumTrackRow(
+    c: PlayerController,
+    album: Album,
     track: Track,
     ratingStyle: RatingStyle,
     number: Int,
@@ -1695,6 +1722,36 @@ private fun AlbumTrackRow(
                     )
                 }
             }
+        }
+        if (c.canEditMetadata) TrackMetadataButton(c, track, album)
+    }
+}
+
+@Composable
+private fun TrackMetadataButton(c: PlayerController, track: Track, album: Album? = null) {
+    var open by remember(track.id) { mutableStateOf(false) }
+    Control(Res.drawable.ic_more_vert, "Track actions: ${track.title}", hitSize = 36.dp) { open = true }
+    if (open) ContextSheet(track.title, { open = false }) {
+        TrackMetadataActions(c, track, album) { open = false }
+    }
+}
+
+@Composable
+internal fun TrackMetadataActions(c: PlayerController, track: Track, album: Album? = null, dismiss: () -> Unit) {
+    MenuAction("Edit details", Res.drawable.ic_settings, next = true) {
+        dismiss()
+        c.metadataTarget = album?.metadataTarget(MetadataPage.Tracks, track.id) ?: track.metadataTarget()
+    }
+    if (c.canFixMetadataMatch)
+        MenuAction("Fix match", Res.drawable.ic_search, next = true) {
+            dismiss()
+            c.metadataTarget = track.metadataTarget(MetadataPage.Match)
+        }
+    track.albumId?.let { id ->
+        MenuAction("Change album cover", Res.drawable.ic_album, next = true) {
+            dismiss()
+            c.metadataTarget = album?.metadataTarget(MetadataPage.Artwork) ?:
+                MetadataTarget("edition", id, track.album.ifBlank { "Album" }, track.artist, track.coverArt, MetadataPage.Artwork)
         }
     }
 }
