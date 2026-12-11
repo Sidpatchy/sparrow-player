@@ -748,6 +748,114 @@ class CachedPlaybackTest {
     }
 
     @Test
+    fun switchingTabsPreservesIndependentAlbumAndSettingsBackStacks() = runBlocking<Unit> {
+        val albumRequests = AtomicInteger()
+        var playlistUpdated = false
+        val http = playerServer { request, method ->
+            when (method) {
+                "getAlbum" -> {
+                    albumRequests.incrementAndGet()
+                    val id = request.url.parameters["id"]
+                    respond("""{"subsonic-response":{"status":"ok","album":{
+                        "id":"$id","name":"Album $id","song":[{"id":"track-$id","title":"Song","duration":180}]
+                    }}}""")
+                }
+                "getAlbumList2" -> respond("""{"subsonic-response":{"status":"ok","albumList2":{
+                    "album":[{"id":"one","name":"Album one"},{"id":"two","name":"Album two"}]
+                }}}""")
+                "getPlaylists" -> respond("""{"subsonic-response":{"status":"ok","playlists":{
+                    "playlist":[{"id":"list","name":"Playlist"}]
+                }}}""")
+                "getPlaylist" -> {
+                    val entry = if (playlistUpdated) """,{"id":"track-one","title":"Song"}""" else ""
+                    respond("""{"subsonic-response":{"status":"ok","playlist":{
+                        "id":"list","name":"Playlist","entry":[{"id":"original","title":"Original"}$entry]
+                    }}}""")
+                }
+                "updatePlaylist" -> {
+                    playlistUpdated = true
+                    respond("""{"subsonic-response":{"status":"ok"}}""")
+                }
+                else -> null
+            }
+        }
+        val store = memoryStore()
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val c = PlayerController(scope, http, RecordingAudio()) {}
+        try {
+            c.attachPersistence(store)
+            c.login("https://${UUID.randomUUID()}.example", "listener", "test", true)
+            awaitSnapshot { !c.busy && c.client != null }
+            c.navigate("Library")
+            awaitSnapshot { !c.busy && c.page == "Library" }
+            c.navigate("Albums")
+            awaitSnapshot { !c.busy && c.page == "Albums" }
+            c.openAlbum(c.albums.first())
+            awaitSnapshot { !c.busy && c.selectedAlbum?.id == "one" }
+            val track = c.selectedAlbum!!.song.single()
+            c.navigate("Settings")
+            awaitSnapshot { !c.busy && c.page == "Settings" }
+            c.navigate("Support")
+            awaitSnapshot { !c.busy && c.page == "Support" }
+            c.navigate("Debug log")
+            awaitSnapshot { !c.busy && c.page == "Debug log" }
+            c.rateTrack(track, 5)
+            awaitSnapshot { !c.busy && c.error == null }
+            c.navigate("Home")
+            awaitSnapshot { !c.busy && c.page == "Home" }
+            c.openAlbum(c.albums.last())
+            awaitSnapshot { !c.busy && c.selectedAlbum?.id == "two" }
+            val fetched = albumRequests.get()
+            c.navigate("Library")
+            awaitSnapshot { !c.busy && c.activeTab == "Library" }
+            assertEquals("one", c.selectedAlbum?.id)
+            assertEquals(5, c.selectedAlbum?.song?.single()?.userRating)
+            assertEquals(2, c.navigationDepth)
+            assertEquals(fetched, albumRequests.get())
+            c.navigate("Settings")
+            awaitSnapshot { !c.busy && c.activeTab == "Settings" }
+            assertEquals("Debug log", c.page)
+            c.back()
+            assertEquals("Support", c.page)
+            c.navigate("Home")
+            awaitSnapshot { !c.busy && c.activeTab == "Home" }
+            assertEquals("two", c.selectedAlbum?.id)
+            c.back()
+            assertEquals("Home", c.page)
+            c.navigate("Library")
+            awaitSnapshot { !c.busy && c.activeTab == "Library" }
+            c.back()
+            assertEquals("Albums", c.page)
+            assertEquals(listOf("one", "two"), c.albums.map { it.id })
+            c.back()
+            assertEquals("Library", c.page)
+            assertFalse(c.canGoBack)
+            c.navigate("Settings")
+            awaitSnapshot { !c.busy && c.activeTab == "Settings" }
+            assertEquals("Support", c.page)
+            c.navigate("Settings")
+            awaitSnapshot { !c.busy && c.page == "Settings" }
+            assertFalse(c.canGoBack)
+            c.navigate("Library")
+            awaitSnapshot { !c.busy && c.page == "Library" }
+            c.navigate("Playlists")
+            awaitSnapshot { !c.busy && c.page == "Playlists" }
+            c.openPlaylist(c.playlists.single())
+            awaitSnapshot { !c.busy && c.selectedPlaylist?.id == "list" }
+            c.navigate("Home")
+            awaitSnapshot { !c.busy && c.activeTab == "Home" }
+            c.savePlaylist("Playlist", listOf(track), id = "list") {}
+            awaitSnapshot { !c.busy && playlistUpdated }
+            c.navigate("Library")
+            awaitSnapshot { !c.busy && c.activeTab == "Library" }
+            assertEquals(listOf("original", "track-one"), c.selectedPlaylist?.entry?.map { it.id })
+        } finally {
+            scope.cancel()
+            http.close()
+        }
+    }
+
+    @Test
     fun remoteOverrideChangesActiveClientAndSurvivesRestartWithoutUsingLoginAddress() = runBlocking {
         val old = "https://proxy.example"
         val direct = "http://100.92.115.112:4040"

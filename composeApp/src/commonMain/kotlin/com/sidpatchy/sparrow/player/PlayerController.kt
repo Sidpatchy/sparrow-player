@@ -154,12 +154,14 @@ class PlayerController(
                 album?.id,
                 playlist?.id,
                 group?.id,
-                if (page == "Albums") albums.size else 0,
                 returnToPlayer,
-                if (page == "Tracks") tracks.size else 0,
             )
     }
 
+    private data class TabStack(val screen: Screen, val history: List<Screen>)
+
+    // Inactive tabs retain their destination and back stack for this session.
+    private val tabStacks = mutableMapOf<String, TabStack>()
     private val history = mutableStateListOf<Screen>()
     val canGoBack: Boolean
         get() = history.isNotEmpty()
@@ -183,6 +185,14 @@ class PlayerController(
 
     private fun pushScreen() {
         history.add(screen())
+    }
+
+    private fun updateSavedScreens(update: (Screen) -> Screen) {
+        history.indices.forEach { index -> history[index] = update(history[index]) }
+        for (entry in tabStacks.entries) {
+            val stack = entry.value
+            entry.setValue(TabStack(update(stack.screen), stack.history.map(update)))
+        }
     }
 
     fun back() {
@@ -242,16 +252,6 @@ class PlayerController(
     internal var expanded by mutableStateOf(false)
     internal var queueTab by mutableIntStateOf(1)
     internal var remainingTime by mutableStateOf(true)
-    private val scrolls = mutableStateMapOf<String, SavedScroll>()
-
-    internal fun scrollKey(slot: String): String =
-        "$activeTab:$page:${selectedAlbum?.id ?: selectedArtist?.id ?: selectedPlaylist?.id.orEmpty()}:$slot"
-
-    internal fun savedScroll(key: String): SavedScroll = scrolls[key] ?: SavedScroll()
-
-    internal fun saveScroll(key: String, value: SavedScroll) {
-        if (scrolls[key] != value) scrolls[key] = value
-    }
 
     private var sessionStore: PlayerSessionStore? = null
     internal val debugLog = PlayerDebugLog().also { it.observe(http) }
@@ -421,7 +421,6 @@ class PlayerController(
             expanded,
             queueTab,
             remainingTime,
-            scrolls.toMap(),
         )
 
     private fun playbackSnapshot(positionMs: Long = position) =
@@ -756,9 +755,7 @@ class PlayerController(
         val connection = endpointClient(url, Credentials.Password(username.trim(), password))
         SparrowClient(connection).completeSetup(code.trim(), username.trim(), password)
         connectForLogin(connection, username.trim())
-        activeTab = "Settings"
-        showPage("Settings")
-        history.clear()
+        showTab("Settings", restore = false)
         pushScreen()
         showPage("Server")
     }
@@ -1022,6 +1019,7 @@ class PlayerController(
         heard.clear()
         persistNow()
         activeSession = null
+        tabStacks.clear()
         audio.stop()
         loaded = false
         playing = false
@@ -1206,6 +1204,7 @@ class PlayerController(
             page = "Home"
             activeTab = "Home"
             history.clear()
+            tabStacks.clear()
             val navigation = sessionStore?.navigation(identity)
             val needsHome = navigation == null || "sparrowExperience" !in extensions ||
                 (navigation.history + navigation.screen).any { it.page == "Home" }
@@ -1387,8 +1386,6 @@ class PlayerController(
         expanded = saved.expanded && current != null
         queueTab = saved.queueTab.coerceIn(0, 2)
         remainingTime = saved.remaining
-        scrolls.clear()
-        scrolls.putAll(saved.scrolls)
         val restored = mutableListOf<Screen>()
         for (bookmark in saved.history + saved.screen) {
             try {
@@ -1431,13 +1428,7 @@ class PlayerController(
                 selectedPlaylist = null
                 page = "Album"
             }
-            else -> {
-                showPage(bookmark.page)
-                if (bookmark.page == "Albums") {
-                    while (moreAlbums && albums.size < bookmark.albumCount) loadNextAlbums()
-                    while (moreTracks && tracks.size < bookmark.trackCount) loadNextTracks()
-                }
-            }
+            else -> showPage(bookmark.page)
         }
     }
 
@@ -1471,20 +1462,33 @@ class PlayerController(
     }
 
     fun navigate(target: String) = task {
-        val tab = target in listOf("Home", "Library", "Search", "Downloads", "Settings")
-        if (!tab) pushScreen()
-        showPage(target)
-        if (tab) {
-            activeTab = target
-            history.clear()
+        if (target in listOf("Home", "Library", "Search", "Downloads", "Settings")) {
+            showTab(target)
+        } else {
+            pushScreen()
+            showPage(target)
         }
     }
 
-    internal fun selectSettingsSection(target: String) = task {
-        if (page == target) return@task
-        showPage("Settings")
-        activeTab = "Settings"
+    private suspend fun showTab(target: String, restore: Boolean = true) {
+        val previousTab = activeTab
+        val previous = if (target != previousTab) TabStack(screen(), history.toList()) else null
+        // Selecting the already active tab is an explicit return to its root.
+        val saved = if (restore && previous != null) tabStacks[target] else null
+        // Refresh Music's recent activity on its overview, while retaining any open detail page.
+        if (saved != null && !(target == "Home" && saved.screen.page == "Home" && saved.history.isEmpty()))
+            applyScreen(saved.screen)
+        else showPage(target)
+        if (previous != null) tabStacks[previousTab] = previous
+        tabStacks.remove(target)
+        activeTab = target
         history.clear()
+        if (saved != null) history.addAll(saved.history)
+    }
+
+    internal fun selectSettingsSection(target: String) = task {
+        if (activeTab == "Settings" && page == target) return@task
+        showTab("Settings", restore = false)
         if (target != "Settings") {
             pushScreen()
             showPage(target)
@@ -1602,6 +1606,7 @@ class PlayerController(
     }
 
     fun search(query: String) = task(search = true) {
+        if (page != "Search") return@task
         searchQuery = query
         searchResult = if (query.isBlank()) SearchResult()
         else if (offline) localSearch(query) else requireNotNull(client).search(query)
@@ -1838,7 +1843,20 @@ class PlayerController(
         else conn.addToPlaylist(id, entries)
         done()
         playlists = conn.playlists()
-        if (selectedPlaylist?.id == id && id != null) selectedPlaylist = conn.playlist(id)
+        if (id != null) {
+            val visible = selectedPlaylist?.id == id
+            val cached = history.any { it.playlist?.id == id } ||
+                tabStacks.values.any { stack ->
+                    stack.screen.playlist?.id == id || stack.history.any { it.playlist?.id == id }
+                }
+            if (visible || cached) {
+                val updated = conn.playlist(id)
+                if (visible) selectedPlaylist = updated
+                updateSavedScreens { screen ->
+                    if (screen.playlist?.id == id) screen.copy(playlist = updated) else screen
+                }
+            }
+        }
         overview = overview?.copy(playlists = playlists.size)
     }
 
@@ -1890,15 +1908,14 @@ class PlayerController(
         selectedPlaylist = updatePlaylist(selectedPlaylist)
         selectedGroup = selectedGroup?.let { it.copy(album = updateAlbum(it.album)) }
         searchResult = searchResult.copy(song = update(searchResult.song))
-        history.indices.forEach { index ->
-            val screen = history[index]
-            history[index] = screen.copy(
+        fun updateScreen(screen: Screen) =
+            screen.copy(
                 tracks = updateList(screen.tracks, screen.page),
                 album = updateAlbum(screen.album),
                 playlist = updatePlaylist(screen.playlist),
                 group = screen.group?.let { it.copy(album = updateAlbum(it.album)) },
             )
-        }
+        updateSavedScreens(::updateScreen)
         music.updateRating(rated)
     }
 
@@ -2554,6 +2571,7 @@ class PlayerController(
         if (offline) return
         val saved = navigationSnapshot()
         offline = true
+        tabStacks.clear()
         showPage("Library")
         activeTab = "Library"
         history.clear()
@@ -2972,7 +2990,6 @@ class PlayerController(
                     expanded = false
                     queueTab = 1
                     remainingTime = true
-                    scrolls.clear()
                     descending = false
                     users = emptyList()
                     librarySettings = null
@@ -2982,6 +2999,7 @@ class PlayerController(
                     capabilities = emptySet()
                     moreAlbums = false
                     history.clear()
+                    tabStacks.clear()
                     mixes = emptyList()
                     recentPlays = emptyList()
                     overview = null

@@ -454,11 +454,16 @@ async function run(engine, mobile, layoutsOnly = false) {
   }
   async function visit(tab, screen, offset = 0) {
     await page.goto(f.origin + '/player/offline.js');
-    await page.evaluate(([key, tab, screen, offset]) => sessionStorage.setItem(key + 'navigation',
-      JSON.stringify({tab, screen, history: [{page: tab}],
-        scrolls: {[`${tab}:${screen.page}::main`]: {index: 0, offset}}})), [prefix, tab, screen, offset]);
+    await page.evaluate(([key, tab, screen]) => sessionStorage.setItem(key + 'navigation',
+      JSON.stringify({tab, screen, history: [{page: tab}]})), [prefix, tab, screen]);
     await page.goto(f.origin + '/player/');
     await btn('Library').waitFor({timeout: 30000});
+    if (offset) {
+      const {width, height} = page.viewportSize();
+      await page.mouse.move(width * 0.7, height * 0.55);
+      await page.mouse.wheel(0, offset);
+      await pause(350);
+    }
   }
   async function fields(values) {
     for (const [field, value] of Object.entries(values)) await edit(field, value, {restore: true});

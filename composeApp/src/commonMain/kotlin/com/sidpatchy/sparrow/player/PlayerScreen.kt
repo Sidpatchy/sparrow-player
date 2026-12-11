@@ -11,6 +11,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.lazy.items
@@ -18,7 +19,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -280,7 +280,6 @@ fun PlayerScreen(
     LaunchedEffect(connection, current == null, controller.restoring) {
         if (!controller.restoring && (connection == null || current == null)) expanded = false
     }
-    val holder = rememberSaveableStateHolder()
     val cache = remember(connection, controller.music.artworkGeneration) { ArtworkCache() }
     val themes = remember(connection, controller.music.artworkGeneration) { linkedMapOf<String, ArtworkTheme>() }
     val reduceMotion = reducedMotion()
@@ -399,7 +398,7 @@ fun PlayerScreen(
                                             )
                                     ) {
                                         val pageKey =
-                                            controller.page +
+                                            controller.activeTab + ":" + controller.page +
                                                 ":" +
                                                 (controller.selectedAlbum?.id
                                                     ?: controller.selectedPlaylist?.id
@@ -418,9 +417,7 @@ fun PlayerScreen(
                                                             Modifier.fillMaxWidth().height(2.dp)
                                                         )
                                                     Box(Modifier.weight(1f).fillMaxWidth()) {
-                                                        holder.SaveableStateProvider(pageKey) {
-                                                            Content(controller, connection, if (nativeDock != null) dockHeight else 0.dp)
-                                                        }
+                                                        Content(controller, connection, if (nativeDock != null) dockHeight else 0.dp)
                                                     }
                                                 }
                                             }
@@ -574,7 +571,7 @@ private fun BrowsePageCrossfade(
     content: @Composable () -> Unit,
 ) {
     if (reduceMotion) {
-        Box(modifier) { content() }
+        Box(modifier) { key(pageKey) { content() } }
         return
     }
     Crossfade(pageKey, modifier, animationSpec = tween(160), label = "Browse page") { page ->
@@ -756,7 +753,7 @@ private fun BrowseContent(c: PlayerController, client: OpenSubsonicClient) {
         c.page == "Home" -> Home(c, client)
         c.page == "Library" -> Library(c)
         c.page == "Playlists" ->
-            LazyColumn(state = rememberSessionList(c, c.scrollKey("main"))) {
+            LazyColumn(state = remember { LazyListState() }) {
                 items(c.playlists) { list ->
                     Entry(
                         list.name,
@@ -773,7 +770,7 @@ private fun BrowseContent(c: PlayerController, client: OpenSubsonicClient) {
         c.page in playerSettingsPages -> Settings(c)
         c.page in serverSettingsPages -> Management(c)
         c.page in listOf("Artist Genres", "Album Genres") ->
-            LazyColumn(state = rememberSessionList(c, c.scrollKey("main"))) {
+            LazyColumn(state = remember { LazyListState() }) {
                 items(c.genres) { genre ->
                     Entry(genre.value, "${genre.songCount} tracks", { c.openGenre(genre) })
                 }
@@ -807,7 +804,7 @@ private fun Section(title: String, action: (() -> Unit)? = null) {
 private fun Home(c: PlayerController, client: OpenSubsonicClient) {
     var radioOpen by remember { mutableStateOf(false) }
     if (radioOpen) RadioSheet(c, client, null) { radioOpen = false }
-    LazyColumn(Modifier.fillMaxSize(), state = rememberSessionList(c, c.scrollKey("main"))) {
+    LazyColumn(Modifier.fillMaxSize(), state = remember { LazyListState() }) {
         if ("sparrowSonicDiscovery" in c.capabilities && !c.offline) {
             item {
                 Entry("Radio", "Build a station and preview the next tracks", { radioOpen = true })
@@ -819,7 +816,7 @@ private fun Home(c: PlayerController, client: OpenSubsonicClient) {
                 Text("Play music to discover mixes.", Modifier.padding(15.dp), color = Muted)
             else
                 LazyRow(
-                    state = rememberSessionList(c, c.scrollKey("mixes")),
+                    state = remember { LazyListState() },
                     contentPadding = PaddingValues(15.dp, 10.dp),
                     horizontalArrangement = Arrangement.spacedBy(15.dp),
                 ) {
@@ -925,7 +922,7 @@ private fun Home(c: PlayerController, client: OpenSubsonicClient) {
         }
         item {
             LazyRow(
-                state = rememberSessionList(c, c.scrollKey("recently-added")),
+                state = remember { LazyListState() },
                 contentPadding = PaddingValues(15.dp, 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(15.dp),
             ) {
@@ -975,7 +972,7 @@ private fun Entry(
 private fun Library(c: PlayerController) {
     LaunchedEffect(c, c.client, c.offline) { c.refreshLibraryCounts() }
     val o = c.overview
-    LazyColumn(Modifier.fillMaxSize(), state = rememberSessionList(c, c.scrollKey("main"))) {
+    LazyColumn(Modifier.fillMaxSize(), state = remember { LazyListState() }) {
         item { Entry("Artists", o?.let { "${it.artists} artists" }, { c.navigate("Artists") }) }
         item { Entry("Albums", o?.let { "${it.albums} albums" }, { c.navigate("Albums") }) }
         if (!c.offline) {
@@ -1041,7 +1038,7 @@ private fun Artists(c: PlayerController, client: OpenSubsonicClient, dockInset: 
             if (c.descending) c.artists.sortedByDescending { it.displayName(romanized).lowercase() }
             else c.artists.sortedBy { it.displayName(romanized).lowercase() }
         }
-    val grid = rememberSessionGrid(c, c.scrollKey("main"))
+    val grid = remember { LazyGridState() }
     val scope = rememberCoroutineScope()
     Column(Modifier.fillMaxSize()) {
         Toolbar(
@@ -1137,7 +1134,7 @@ private fun Albums(c: PlayerController, client: OpenSubsonicClient) {
         else
             LazyVerticalGrid(
                 GridCells.Adaptive(120.dp),
-                state = rememberSessionGrid(c, c.scrollKey("main")),
+                state = remember { LazyGridState() },
                 contentPadding = PaddingValues(15.dp),
                 horizontalArrangement = Arrangement.spacedBy(15.dp),
                 verticalArrangement = Arrangement.spacedBy(18.dp),
@@ -1226,7 +1223,7 @@ private fun ArtistDetail(c: PlayerController, client: OpenSubsonicClient, artist
     LazyVerticalGrid(
         if (large) GridCells.Adaptive(150.dp) else GridCells.Fixed(1),
         Modifier.fillMaxSize(),
-        state = rememberSessionGrid(c, c.scrollKey(if (large) "artist-grid" else "artist-list")),
+        state = remember(large) { LazyGridState() },
         contentPadding = PaddingValues(15.dp),
         horizontalArrangement = Arrangement.spacedBy(15.dp),
         verticalArrangement = Arrangement.spacedBy(15.dp),
@@ -1328,7 +1325,7 @@ private fun AlbumDetail(c: PlayerController, client: OpenSubsonicClient, album: 
     var menuOpen by remember(album.id) { mutableStateOf(false) }
     LazyColumn(
         Modifier.fillMaxSize(),
-        state = rememberSessionList(c, c.scrollKey("main")),
+        state = remember { LazyListState() },
         contentPadding = PaddingValues(15.dp),
         verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
@@ -1551,7 +1548,7 @@ private fun AlbumActions(c: PlayerController, album: Album, dismiss: () -> Unit)
 private fun TrackList(c: PlayerController, client: OpenSubsonicClient, tracks: List<Track>) {
     Column {
         Toolbar(c, { c.play(tracks) }, { c.play(tracks.shuffled(), shuffled = true) }, { c.append(tracks) })
-        LazyColumn(state = rememberSessionList(c, c.scrollKey("main"))) {
+        LazyColumn(state = remember { LazyListState() }) {
             if (c.page == "Favourites" && tracks.isEmpty())
                 item { Text("Tracks rated four or five stars appear here.", Modifier.padding(15.dp), color = Muted) }
             items(tracks.size) { i -> TrackRow(c, client, tracks[i]) { c.play(tracks, i) } }
@@ -1746,7 +1743,7 @@ private fun Search(c: PlayerController, client: OpenSubsonicClient) {
             ListeningChartMenu(c, client)
             return@Column
         }
-        LazyColumn(state = rememberSessionList(c, c.scrollKey("results"))) {
+        LazyColumn(state = remember(query) { LazyListState() }) {
             if (c.searchResult.artist.isNotEmpty()) {
                 item { Section("ARTISTS") }
                 items(c.searchResult.artist) {
@@ -1938,7 +1935,7 @@ private fun NowPlaying(
             else -> width >= 700.dp && height >= 600.dp
         }
         val stackedQueue = queueVisible && largeWithQueue && !queueFitsBeside
-        val scroll = rememberSessionScroll(c, "player:scroll")
+        val scroll = remember { ScrollState(0) }
         val dismiss = if (LocalIosPlayer.current) swipeDownToCollapse(scroll, displacement, collapse) else Modifier
         val scope = rememberCoroutineScope()
         val toggleQueue: () -> Unit = {
@@ -2346,7 +2343,7 @@ private fun QueuePanel(
         } else
             LazyColumn(
                 Modifier.fillMaxSize(),
-                state = rememberSessionList(c, "player:queue:$tab"),
+                state = remember(tab) { LazyListState() },
                 userScrollEnabled = scrollTracks,
                 contentPadding = PaddingValues(vertical = 8.dp),
             ) {

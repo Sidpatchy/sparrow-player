@@ -96,7 +96,7 @@ internal fun PlexImportScreen(c: PlayerController, client: OpenSubsonicClient) {
     }
     Column(Modifier.fillMaxSize()) {
         Box(Modifier.weight(1f)) {
-            SettingsPage(c) {
+            SettingsPage {
                 Text("Import from Plex", fontSize = 26.sp, fontWeight = FontWeight.Bold)
                 Text(
                     "Import music history into existing Sparrow listener profiles. The original database is copied privately and retained with its checksum. Nothing is imported until you confirm a preview.",

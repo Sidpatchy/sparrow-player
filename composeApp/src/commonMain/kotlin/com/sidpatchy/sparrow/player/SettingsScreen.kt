@@ -90,7 +90,7 @@ internal fun SettingsLayout(c: PlayerController, content: @Composable () -> Unit
                 }
                 Column(
                     Modifier.width(236.dp).fillMaxHeight()
-                        .verticalScroll(rememberScrollState())
+                        .verticalScroll(remember { ScrollState(0) })
                         .selectableGroup()
                         .padding(top = 12.dp, end = 12.dp, bottom = 24.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -125,13 +125,13 @@ internal fun SettingsLayout(c: PlayerController, content: @Composable () -> Unit
 }
 
 @Composable
-internal fun SettingsPage(c: PlayerController, content: @Composable ColumnScope.() -> Unit) {
+internal fun SettingsPage(content: @Composable ColumnScope.() -> Unit) {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Column(
             Modifier.widthIn(max = 760.dp)
                 .fillMaxWidth()
                 .fillMaxHeight()
-                .verticalScroll(rememberSessionScroll(c, c.scrollKey("main")))
+                .verticalScroll(remember { ScrollState(0) })
                 .padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(22.dp),
             content = content,
@@ -235,7 +235,7 @@ private fun ConnectionStatus(c: PlayerController) {
 internal fun Settings(c: PlayerController) {
     val scope = rememberCoroutineScope()
     var disconnect by remember { mutableStateOf(false) }
-    SettingsPage(c) {
+    SettingsPage {
         when (c.page) {
             "Debug log" -> DebugLogSettings(c)
             "Automatic diagnostics" -> AutomaticDiagnosticsSettings(c)

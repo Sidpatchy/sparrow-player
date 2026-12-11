@@ -33,12 +33,8 @@ internal data class ScreenBookmark(
     val albumId: String? = null,
     val playlistId: String? = null,
     val groupId: String? = null,
-    val albumCount: Int = 0,
     val returnToPlayer: Boolean = false,
-    val trackCount: Int = 0,
 )
-
-@Serializable internal data class SavedScroll(val index: Int = 0, val offset: Int = 0)
 
 @Serializable
 internal data class SavedNavigation(
@@ -50,7 +46,6 @@ internal data class SavedNavigation(
     val expanded: Boolean = false,
     val queueTab: Int = 1,
     val remaining: Boolean = true,
-    val scrolls: Map<String, SavedScroll> = emptyMap(),
 )
 
 @Serializable internal data class SavedQueue(val signature: Long, val tracks: List<Track>)

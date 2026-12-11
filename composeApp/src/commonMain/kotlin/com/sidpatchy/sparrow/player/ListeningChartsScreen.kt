@@ -3,6 +3,7 @@ package com.sidpatchy.sparrow.player
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -21,7 +22,7 @@ internal val chartPages =
 
 @Composable
 internal fun ListeningChartMenu(c: PlayerController, client: OpenSubsonicClient) {
-    SettingsPage(c) {
+    SettingsPage {
         if ("sparrowListeningCharts" in c.capabilities && !c.offline) {
             SettingsGroup("YOUR LISTENING") {
                 SettingsRow(
@@ -106,7 +107,7 @@ internal fun ListeningChartPage(c: PlayerController, client: OpenSubsonicClient)
     }
     LazyColumn(
         Modifier.fillMaxSize(),
-        state = rememberSessionList(c, c.scrollKey("chart")),
+        state = remember { LazyListState() },
         contentPadding = PaddingValues(15.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -240,7 +241,7 @@ private fun ListeningActivityPage(c: PlayerController, client: OpenSubsonicClien
             error = e.message.orEmpty()
         }
     }
-    SettingsPage(c) {
+    SettingsPage {
         SettingsGroup("LIFETIME PLAYS") {
             stats?.let {
                 Text(

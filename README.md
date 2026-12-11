@@ -243,9 +243,11 @@ in browser storage. Linux desktop sign-ins use the system Secret Service through
 `secret-tool` when available; other browser connections keep credentials in
 memory. Disconnect signs out and clears the active local session.
 
-The player checkpoints its browsing location, back stack, search, scroll
-positions, queue, player layout, playback position and preferences per
-server/listener. Desktop also restores window geometry. Closing the player
+The player checkpoints its browsing location, back stack, search, queue,
+player layout, playback position and preferences per server/listener.
+Each tab keeps its own browsing destination and back stack while the player
+is running. Pages open from the top, including after a restart.
+Desktop also restores window geometry. Closing the player
 keeps this checkpoint; browser autoplay policies may require pressing Play
 again after a reload. If a credential is unavailable or expired, signing into
 the same account restores its saved context.

@@ -19,7 +19,7 @@ import kotlinx.coroutines.delay
 @Composable
 internal fun Management(controller: PlayerController) {
     if (controller.profile?.adminRole != true || controller.offline) {
-        SettingsPage(controller) {
+        SettingsPage {
             SettingsHeading("Server administration", "Connect as an administrator to manage this server.")
         }
         return
@@ -49,7 +49,7 @@ internal fun Management(controller: PlayerController) {
             editRoots || newUser || deactivate != null || permissions != null || providerSettings || podcastStorage || oidcSettings || controller.editingPreferences != null
         onDispose { controller.dialogOpen = false }
     }
-    SettingsPage(controller) {
+    SettingsPage {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically,

@@ -3,6 +3,7 @@ package com.sidpatchy.sparrow.player
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
@@ -306,7 +307,7 @@ internal fun DownloadsPage(c: PlayerController) {
     var confirmRemove by remember { mutableStateOf(false) }
     LazyColumn(
         Modifier.fillMaxSize(),
-        state = rememberSessionList(c, c.scrollKey("main")),
+        state = remember { LazyListState() },
         contentPadding = PaddingValues(15.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {

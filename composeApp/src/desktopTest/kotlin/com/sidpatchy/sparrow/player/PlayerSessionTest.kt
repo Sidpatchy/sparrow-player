@@ -4,6 +4,7 @@ import com.sidpatchy.sparrow.opensubsonic.Track
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlinx.coroutines.runBlocking
@@ -88,7 +89,6 @@ class PlayerSessionTest {
                 search = "First",
                 expanded = true,
                 queueTab = 0,
-                scrolls = mapOf("Search:Album:edition-2:main" to SavedScroll(12, 19)),
             )
         val playback =
             SavedPlayback(
@@ -101,12 +101,21 @@ class PlayerSessionTest {
         val store = PlayerSessionStore(storage)
         store.rememberConnection(alice)
         store.saveNavigation(alice, nav)
+        // Older installations included scroll offsets in their navigation checkpoint.
+        val navigationKey = "${alice.server}\u001f${alice.username}\u001fnavigation"
+        storage.write(
+            navigationKey,
+            storage.read(navigationKey)!!.dropLast(1) +
+                ""","scrolls":{"Search:Album:edition-2:main":{"index":12,"offset":19}}}""",
+        )
         store.savePlayback(alice, queue, playback)
         store.saveNavigation(bob, SavedNavigation(tab = "Library"))
 
         val reopened = PlayerSessionStore(storage)
         assertEquals(alice, reopened.connection())
         assertEquals(nav, reopened.navigation(alice))
+        reopened.saveNavigation(alice, nav)
+        assertFalse(storage.read(navigationKey)!!.contains("\"scrolls\""))
         assertEquals(queue, reopened.queue(alice)?.tracks)
         val restored = reopened.playback(alice)!!
         assertEquals(reopened.queue(alice)?.signature, restored.queueSignature)
