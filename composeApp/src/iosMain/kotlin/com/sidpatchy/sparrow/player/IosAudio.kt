@@ -3,6 +3,8 @@
 package com.sidpatchy.sparrow.player
 
 import com.sidpatchy.sparrow.opensubsonic.*
+import kotlinx.cinterop.useContents
+import kotlinx.cinterop.readValue
 import platform.AVFAudio.*
 import platform.AVFoundation.*
 import platform.CoreMedia.*
@@ -14,6 +16,9 @@ internal class IosAudio : AudioEngine {
     override val prefersCachedAudio = true
     private var ended = false
     private var observer: Any? = null
+    private var streamOffset = 0L
+    private var stream: Pair<OpenSubsonicClient, Track>? = null
+    private var streamBitrate = 0
     override var activeStreamFormat: String? = null
         private set
 
@@ -34,11 +39,14 @@ internal class IosAudio : AudioEngine {
         if (player.timeControlStatus != AVPlayerTimeControlStatusPlaying) {
             check(session.setActive(true, null)) { "Could not activate iOS audio" }
         }
+        streamOffset = if (localSource == null && format != "raw") positionMs / 1000 * 1000 else 0
+        stream = if (localSource == null && format != "raw") client to track else null
+        streamBitrate = bitrate
         val url =
             if (localSource != null) NSURL.fileURLWithPath(localSource)
             else
                 requireNotNull(
-                    NSURL.URLWithString(client.streamUrl(track.id, format, maxBitRate = bitrate))
+                    NSURL.URLWithString(client.streamUrl(track.id, format, streamOffset / 1000, bitrate))
                 )
         // Existing downloads use extensionless hashed filenames. Identify the bytes on disk,
         // which may be MP3 even when the album and the streaming preference are lossless.
@@ -46,6 +54,7 @@ internal class IosAudio : AudioEngine {
         val item = if (localSource != null && mime != null)
             AVPlayerItem(asset = AVURLAsset(uRL = url, options = mapOf(AVURLAssetOverrideMIMETypeKey to mime)))
         else AVPlayerItem(uRL = url)
+        if (localSource == null) item.preferredForwardBufferDuration = 30.0
         removeEndObserver()
         activeStreamFormat = if (localSource == null) format else null
         observer =
@@ -58,7 +67,9 @@ internal class IosAudio : AudioEngine {
             }
         player.automaticallyWaitsToMinimizeStalling = localSource == null
         player.replaceCurrentItemWithPlayerItem(item)
-        if (positionMs > 0) seek(positionMs)
+        if (positionMs > 0 && streamOffset == 0L) {
+            player.seekToTime(CMTimeMake(positionMs, 1000))
+        }
         player.play()
     }
 
@@ -67,11 +78,20 @@ internal class IosAudio : AudioEngine {
             "iOS could not play this track"
         }
         val seconds = CMTimeGetSeconds(player.currentTime())
+        val bufferedAhead = player.currentItem?.loadedTimeRanges?.mapNotNull { value ->
+            val range = (value as NSValue).CMTimeRangeValue
+            range.useContents {
+                val from = CMTimeGetSeconds(start.readValue())
+                val end = from + CMTimeGetSeconds(duration.readValue())
+                if (seconds >= from && seconds <= end) ((end - seconds) * 1000).toLong() else null
+            }
+        }?.maxOrNull() ?: 0L
         return AudioState(
-            if (seconds.isFinite()) (seconds * 1000).toLong() else 0,
+            streamOffset + if (seconds.isFinite()) (seconds * 1000).toLong() else 0,
             player.timeControlStatus == AVPlayerTimeControlStatusPaused,
             ended,
             player.timeControlStatus == AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate,
+            bufferedAhead,
         )
     }
 
@@ -81,7 +101,13 @@ internal class IosAudio : AudioEngine {
 
     override suspend fun seek(positionMs: Long) {
         ended = false
-        player.seekToTime(CMTimeMake(positionMs, 1000))
+        val currentStream = stream
+        if (currentStream != null) {
+            val paused = player.timeControlStatus == AVPlayerTimeControlStatusPaused
+            load(currentStream.first, currentStream.second, positionMs, null,
+                requireNotNull(activeStreamFormat), streamBitrate)
+            if (paused) player.pause()
+        } else player.seekToTime(CMTimeMake(positionMs, 1000))
     }
 
     // AVPlayer stays at unity gain. The hardware buttons and Control Center own volume on iOS.
@@ -99,6 +125,8 @@ internal class IosAudio : AudioEngine {
         removeEndObserver()
         player.pause()
         player.replaceCurrentItemWithPlayerItem(null)
+        stream = null
+        streamOffset = 0
         AVAudioSession.sharedInstance().setActive(false, null)
     }
 }

@@ -62,6 +62,7 @@ internal class AndroidAudio(private val context: Context) : AudioEngine {
                 player.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE,
             player.playbackState == Player.STATE_ENDED,
             player.playbackState == Player.STATE_BUFFERING,
+            player.totalBufferedDuration.coerceAtLeast(0),
         )
     }
 

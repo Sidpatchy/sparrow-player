@@ -4,6 +4,7 @@ import com.sidpatchy.sparrow.extensions.SonicListeningEvent
 import com.sidpatchy.sparrow.opensubsonic.Track
 import kotlin.io.encoding.Base64
 import kotlin.random.Random
+import kotlin.time.Clock
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
@@ -201,9 +202,9 @@ internal class PlayerSessionStore(private val storage: PlayerStorage) {
         storage.removeCatalog(key(identity, "artwork:$id"))
 
     @Serializable
-    private data class ArtworkEntry(val etag: String, val bytes: Int)
+    private data class ArtworkEntry(val etag: String, val bytes: Int, val validatedAt: Long = 0)
 
-    internal data class CachedArtwork(val etag: String, val bytes: ByteArray)
+    internal data class CachedArtwork(val etag: String, val bytes: ByteArray, val validatedAt: Long)
 
     private suspend fun <T> browsingArtwork(
         identity: SavedConnection,
@@ -234,7 +235,7 @@ internal class PlayerSessionStore(private val storage: PlayerStorage) {
             }
             index[entryKey] = entry
             storage.writeCatalog(indexKey, json.encodeToString(index))
-            CachedArtwork(entry.etag, bytes)
+            CachedArtwork(entry.etag, bytes, entry.validatedAt)
         }
 
     suspend fun saveBrowsingArtwork(
@@ -256,7 +257,7 @@ internal class PlayerSessionStore(private val storage: PlayerStorage) {
             total -= old.value.bytes
             iterator.remove()
         }
-        index[entryKey] = ArtworkEntry(etag, encoded.length)
+        index[entryKey] = ArtworkEntry(etag, encoded.length, Clock.System.now().toEpochMilliseconds())
         storage.writeCatalog(indexKey, json.encodeToString(index))
         storage.writeCatalog("$indexKey:$entryKey", encoded)
     }

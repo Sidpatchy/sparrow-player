@@ -7,6 +7,7 @@ import com.sidpatchy.sparrow.opensubsonic.*
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.*
 import io.ktor.client.plugins.HttpRequestTimeoutException
+import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.request.*
 import io.ktor.http.*
 import java.io.File
@@ -23,6 +24,7 @@ class CachedPlaybackTest {
         var local: String? = null
         var format = ""
         var loads = 0
+        var loadedPosition = 0L
         var playback = AudioState()
 
         override suspend fun load(client: OpenSubsonicClient, track: Track, positionMs: Long,
@@ -30,6 +32,7 @@ class CachedPlaybackTest {
             local = localSource
             this.format = format
             loads++
+            loadedPosition = positionMs
             playback = AudioState(positionMs, paused = false)
         }
 
@@ -521,6 +524,158 @@ class CachedPlaybackTest {
             c.music.close(clear = true)
             http.close()
         }
+    }
+
+    @Test
+    fun queueRetriesAndPrefetchesUpcomingTracksWhenBufferIsHealthy() = runBlocking<Unit> {
+        val requests = mutableListOf<String>()
+        val slowStarted = CompletableDeferred<Unit>()
+        val slowCancelled = CompletableDeferred<Unit>()
+        val http = playerServer { request, method ->
+            if (method != "stream") return@playerServer null
+            val id = requireNotNull(request.url.parameters["id"])
+            requests += id
+            if (requests.size == 1) throw HttpRequestTimeoutException(request)
+            if (requests.size == 2) {
+                slowStarted.complete(Unit)
+                try { awaitCancellation() } finally { slowCancelled.complete(Unit) }
+            }
+            respond(byteArrayOf(1, 2, 3), headers = headersOf(HttpHeaders.ContentType, "audio/mpeg"))
+        }
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val audio = RecordingAudio()
+        val c = PlayerController(scope, http, audio) {}
+        try {
+            c.attachPersistence(memoryStore())
+            c.music.configure(c.music.preferences.copy(unmeteredOnly = false))
+            c.login("https://${UUID.randomUUID()}.example", "listener", "test", true)
+            awaitSnapshot { !c.busy }
+            c.play(listOf(Track("first", "First", duration = 180), Track("next", "Next", duration = 180))).join()
+            audio.playback = audio.playback.copy(bufferedAheadMs = 1_000)
+            audio.advanceThroughStartup(c)
+            assertTrue(requests.isEmpty())
+            audio.playback = audio.playback.copy(bufferedAheadMs = 25_000)
+            audio.advanceThroughStartup(c)
+            awaitSnapshot { requests.size == 1 && c.music.status.startsWith("Transfer interrupted") }
+            assertEquals("next", requests.first())
+            // No change in queue or preferences: timeout must still trigger a retry.
+            awaitSnapshot { slowStarted.isCompleted }
+            audio.playback = audio.playback.copy(bufferedAheadMs = 1_000)
+            awaitSnapshot { slowCancelled.isCompleted && c.music.status == "Waiting for smooth playback" }
+            assertTrue(c.music.library.copies.isEmpty())
+            c.togglePlayback().join()
+            awaitSnapshot { c.music.library.copies.size == 2 }
+            assertFalse(c.playing)
+        } finally {
+            scope.cancel()
+            c.music.close(clear = true)
+            http.close()
+        }
+    }
+
+    @Test
+    fun stalledStreamRestartsAtTheCurrentCursorWithoutSkipping() = runBlocking<Unit> {
+        val http = playerServer { _, _ -> null }
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val audio = RecordingAudio()
+        val c = PlayerController(scope, http, audio) {}
+        try {
+            c.attachPersistence(memoryStore())
+            c.music.configure(c.music.preferences.copy(pauseTransfers = true))
+            c.login("https://${UUID.randomUUID()}.example", "listener", "test", true)
+            awaitSnapshot { !c.busy }
+            c.play(listOf(Track("first", "First", duration = 180), Track("next", "Next", duration = 180))).join()
+            audio.playback = audio.playback.copy(positionMs = 21_000, buffering = true, bufferedAheadMs = 0)
+            withTimeout(20_000) {
+                while (audio.loads < 2) delay(100)
+            }
+            awaitSnapshot { c.position == 21_000L && c.playing }
+            assertEquals(21_000L, audio.loadedPosition)
+            assertEquals(0, c.index)
+            assertNull(c.error)
+        } finally {
+            scope.cancel()
+            c.music.close(clear = true)
+            http.close()
+        }
+    }
+
+    @Test
+    fun slowTransferHasAnIdleDeadlineInsteadOfATotalDeadline() = runBlocking<Unit> {
+        val result = withTransferProgress(idleMs = 500) { progress ->
+            repeat(5) {
+                delay(200)
+                progress()
+            }
+            42
+        }
+        assertEquals(42, result)
+        assertFailsWith<TransferTimeout> {
+            withTransferProgress(idleMs = 100) { awaitCancellation() }
+        }
+        val http = HttpClient(MockEngine {
+            delay(300)
+            respond(byteArrayOf(1, 2, 3), headers = headersOf(HttpHeaders.ContentType, "audio/mpeg"))
+        }) {
+            install(HttpTimeout) { requestTimeoutMillis = 100 }
+        }
+        val client = OpenSubsonicClient("https://music.example", http, Credentials.ApiKey("test"))
+        val key = "slow-transfer-${UUID.randomUUID()}"
+        try {
+            val size = MediaFiles.fetch(key, client, client.streamUrl("song"))
+            assertEquals(3L, size)
+            assertContentEquals(byteArrayOf(1, 2, 3), File(assertNotNull(MediaFiles.source(key))).readBytes())
+        } finally {
+            MediaFiles.remove(key)
+            http.close()
+        }
+    }
+
+    @Test
+    fun cachedArtworkAvoidsRevalidationUntilExplicitRefresh() = runBlocking {
+        val requests = AtomicInteger()
+        val http = playerServer { request, method ->
+            if (method != "getCoverArt") return@playerServer null
+            requests.incrementAndGet()
+            if (request.headers[HttpHeaders.IfNoneMatch] == "cover") {
+                respond("", HttpStatusCode.NotModified, headersOf(HttpHeaders.ETag, "cover"))
+            } else respond(byteArrayOf(4, 2), headers = headersOf(HttpHeaders.ETag, "cover"))
+        }
+        val identity = SavedConnection("https://music.example", "listener")
+        val store = memoryStore()
+        val music = OfflineMusic(this).apply {
+            attach(store)
+            open(identity)
+        }
+        try {
+            val client = OpenSubsonicClient(identity.server, http, Credentials.ApiKey("test"))
+            repeat(3) { assertContentEquals(byteArrayOf(4, 2), music.browsingArtwork(client, "one", 128)) }
+            assertEquals(1, requests.get())
+            delay(5)
+            music.invalidateBrowsingArtwork()
+            assertContentEquals(byteArrayOf(4, 2), music.browsingArtwork(client, "one", 128))
+            assertEquals(2, requests.get())
+            val reopened = OfflineMusic(this).apply {
+                attach(store)
+                open(identity)
+            }
+            assertContentEquals(byteArrayOf(4, 2), reopened.browsingArtwork(client, "one", 128))
+            assertEquals(2, requests.get())
+        } finally {
+            music.close(clear = true)
+            http.close()
+        }
+    }
+
+    @Test
+    fun changingBufferMeasurementsDoNotResetListeningBaseline() = runBlocking {
+        val start = AudioState(paused = false, bufferedAheadMs = 5_000)
+        val pass = ListeningPass(Track("song", "Song", duration = 180), "session", "queue", null, start)
+        delay(400)
+        pass.sample(start.copy(bufferedAheadMs = 6_000))
+        delay(400)
+        pass.sample(start.copy(positionMs = 800, bufferedAheadMs = 7_000))
+        assertEquals(800L, assertNotNull(pass.finish("stop")).listenedMs)
     }
 
     @Test

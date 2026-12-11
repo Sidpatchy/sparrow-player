@@ -7,6 +7,8 @@ import io.ktor.client.HttpClient
 import io.ktor.client.plugins.HttpRequestTimeoutException
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
 import kotlin.uuid.Uuid
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
@@ -321,6 +323,7 @@ class PlayerController(
                     offline,
                     queue,
                     deferTransfers,
+                    playing && localQuality == null,
                     playbackQuality,
                     "sparrowDownloadTranscoding" in capabilities,
                     music.preferences.ahead,
@@ -349,6 +352,7 @@ class PlayerController(
                                 profile?.downloadRole == true,
                                 offline,
                                 deferTransfers,
+                                playing && localQuality == null,
                             ) { index == cursor }
                         }
                     }
@@ -567,6 +571,10 @@ class PlayerController(
     private var steadyPlaybackMs = 0L
     private var awaitingAudioProgress = false
     private var lastBuffering = false
+    private var stalledSince: TimeMark? = null
+    private var stalledBufferedAhead = 0L
+    private var recoveryAttempts = 0
+    private var recoveredPlaybackMs = 0L
 
     internal var localQuality by mutableStateOf<DownloadQuality?>(null)
         private set
@@ -2094,6 +2102,7 @@ class PlayerController(
         debugLog.event("Play: queue entry ${index + 1}")
         awaitingAudioProgress = true
         lastBuffering = false
+        resetStallRecovery()
         // Give the first audio buffer the connection before queue precache starts.
         deferTransfers = true
         steadyPlaybackMs = 0
@@ -2176,6 +2185,78 @@ class PlayerController(
         playbackOutput = audio.outputDescription
     }
 
+    private fun resetStallRecovery() {
+        stalledSince = null
+        stalledBufferedAhead = 0L
+        recoveryAttempts = 0
+        recoveredPlaybackMs = 0
+    }
+
+    private suspend fun recoverStalledStream(state: AudioState, elapsed: Long) {
+        if (!playing || localQuality != null || offline) {
+            resetStallRecovery()
+            return
+        }
+        if (elapsed in 1..2500) {
+            stalledSince = null
+            stalledBufferedAhead = 0L
+            if (!state.buffering) recoveredPlaybackMs += elapsed
+            if (recoveredPlaybackMs >= 10_000) resetStallRecovery()
+            return
+        }
+        val ahead = state.bufferedAheadMs ?: 0
+        if (ahead > stalledBufferedAhead + 250) {
+            stalledBufferedAhead = ahead
+            stalledSince = TimeSource.Monotonic.markNow()
+            return
+        }
+        val since = stalledSince ?: TimeSource.Monotonic.markNow().also { stalledSince = it }
+        if (since.elapsedNow().inWholeMilliseconds < 15_000L * (1 shl recoveryAttempts)) return
+        val track = current ?: return
+        deferTransfers = true
+        steadyPlaybackMs = 0
+        updatePlaybackClock()
+        if (recoveryAttempts >= 3) {
+            debugLog.media("Audio recovery exhausted: position=$position ms")
+            finishListening("stop")
+            error = "Playback stalled. Tap Play to reconnect."
+            audio.stop()
+            loaded = false
+            playing = false
+            resumePending = true
+            requestQueueSave()
+            return
+        }
+        recoveryAttempts++
+        recoveredPlaybackMs = 0
+        debugLog.media("Audio retry $recoveryAttempts: position=$position ms")
+        try {
+            val next = withTimeoutOrNull(15_000) {
+                loadCurrent(track)
+                audio.state()
+            } ?: throw IllegalStateException("Audio recovery timed out")
+            position = next.positionMs.coerceAtLeast(0)
+            listeningPass?.baseline(next)
+            awaitingAudioProgress = true
+            lastBuffering = false
+            updatePlaybackClock(!next.buffering && !next.paused && !next.ended)
+            stalledSince = TimeSource.Monotonic.markNow()
+            stalledBufferedAhead = next.bufferedAheadMs ?: 0
+            requestQueueSave()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            debugLog.event("Audio retry failed")
+            finishListening("stop")
+            audio.stop()
+            loaded = false
+            playing = false
+            resumePending = true
+            error = "Couldn't restart playback. Tap Play to reconnect."
+            requestQueueSave()
+        }
+    }
+
     fun togglePlayback() = playback {
         if (current == null) return@playback
         debugLog.event(if (playing) "Pause requested" else "Play requested")
@@ -2185,6 +2266,11 @@ class PlayerController(
         } else if (!loaded) startCurrent(resume = resumePending, source = pausedSelectionSource ?: queueSource)
         else {
             sampleListening()
+            resetStallRecovery()
+            if (!playing && localQuality == null) {
+                deferTransfers = true
+                steadyPlaybackMs = 0
+            }
             audio.pause(playing)
             val state = audio.state()
             listeningPass?.baseline(state)
@@ -2353,6 +2439,11 @@ class PlayerController(
 
     private suspend fun seekInternal(ms: Long) {
         sampleListening()
+        resetStallRecovery()
+        if (playing && localQuality == null) {
+            deferTransfers = true
+            steadyPlaybackMs = 0
+        }
         position = ms.coerceIn(0, (current?.duration ?: 0) * 1000L)
         updatePlaybackClock()
         if (loaded) {
@@ -2528,10 +2619,10 @@ class PlayerController(
                             val elapsed = state.positionMs - position
                             if (browserOrigin == null && !state.paused && !state.ended) {
                                 if (state.buffering && !lastBuffering) {
-                                    debugLog.media("Audio buffering: position=${state.positionMs} ms")
+                                    debugLog.media("Audio buffering: position=${state.positionMs} ms, bufferedAhead=${state.bufferedAheadMs?.let { "$it ms" } ?: "unknown"}")
                                     awaitingAudioProgress = true
                                 } else if (!state.buffering && awaitingAudioProgress && elapsed in 1..2500) {
-                                    debugLog.media("Audio advancing: position=${state.positionMs} ms")
+                                    debugLog.media("Audio advancing: position=${state.positionMs} ms, bufferedAhead=${state.bufferedAheadMs?.let { "$it ms" } ?: "unknown"}")
                                     awaitingAudioProgress = false
                                 }
                                 lastBuffering = state.buffering
@@ -2540,14 +2631,20 @@ class PlayerController(
                             if (position != state.positionMs) dirty = true
                             position = state.positionMs
                             playing = !state.paused && !state.ended
+                            val ahead = state.bufferedAheadMs
+                            val previouslyDeferred = deferTransfers
                             if (!playing || localQuality != null) {
                                 deferTransfers = false
-                            } else if (state.buffering) {
+                            } else if (state.buffering || ahead != null && ahead < 3_000) {
                                 deferTransfers = true
                                 steadyPlaybackMs = 0
                             } else if (deferTransfers) {
                                 if (elapsed in 1..2500) steadyPlaybackMs += elapsed
-                                if (steadyPlaybackMs >= 10_000) deferTransfers = false
+                                if (steadyPlaybackMs >= 10_000 && (ahead == null || ahead >= 10_000))
+                                    deferTransfers = false
+                            }
+                            if (previouslyDeferred != deferTransfers && playing && localQuality == null) {
+                                debugLog.media("Cache transfers ${if (deferTransfers) "deferred" else "allowed"}: bufferedAhead=${ahead?.let { "$it ms" } ?: "unknown"}")
                             }
                             updatePlaybackClock(playing && !state.buffering, discontinuity = false)
                             val track = current
@@ -2611,6 +2708,8 @@ class PlayerController(
                                 }
                             } else if (state.ended) {
                                 advance(true)
+                            } else {
+                                recoverStalledStream(state, elapsed)
                             }
                         } else if (
                             !restoring &&

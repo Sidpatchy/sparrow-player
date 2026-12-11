@@ -54,7 +54,9 @@ internal class ListeningPass(
             delta <= sampled.elapsedNow().inWholeMilliseconds + 250) {
             listened += delta
         }
-        if (previous != state || state.paused || state.buffering) baseline(state)
+        if (previous.positionMs != state.positionMs || previous.ended != state.ended ||
+            previous.paused || previous.buffering || state.paused || state.buffering
+        ) baseline(state)
     }
 
     fun finish(action: String): SonicListeningEvent? {

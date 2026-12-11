@@ -1,6 +1,8 @@
 package com.sidpatchy.sparrow.player
 
 import com.sidpatchy.sparrow.opensubsonic.OpenSubsonicClient
+import io.ktor.client.plugins.HttpTimeoutConfig
+import io.ktor.client.plugins.timeout
 import io.ktor.client.request.*
 import io.ktor.client.statement.*
 import io.ktor.http.*
@@ -43,6 +45,8 @@ internal abstract class MobileStorage : PlayerStorage {
 }
 
 internal actual object MediaFiles {
+    actual fun available() = true
+
     private val directory
         get() = mobileDataDirectory / "audio"
 
@@ -51,33 +55,40 @@ internal actual object MediaFiles {
             fs.createDirectories(directory)
             val temp = directory / "${Uuid.random()}.part"
             try {
-                client.http
-                    .prepareGet(url) { with(client) { authenticate() } }
-                    .execute { response ->
-                        val type = response.contentType()
-                        check(
-                            response.status.isSuccess() &&
-                                type?.contentType in setOf("audio", "application") &&
-                                type?.contentSubtype !in setOf("json", "xml")
-                        ) {
-                            "Download failed"
+                withTransferProgress { progress ->
+                    client.http
+                        .prepareGet(url) {
+                            with(client) { authenticate() }
+                            timeout { requestTimeoutMillis = HttpTimeoutConfig.INFINITE_TIMEOUT_MS }
                         }
-                        val channel = response.bodyAsChannel()
-                        val bytes = ByteArray(64 * 1024)
-                        var count = 0L
-                        fs.sink(temp).buffer().use { sink ->
-                            while (true) {
-                                val n = channel.readAvailable(bytes)
-                                if (n < 0) break
-                                sink.write(bytes, 0, n)
-                                count += n
+                        .execute { response ->
+                            progress()
+                            val type = response.contentType()
+                            check(
+                                response.status.isSuccess() &&
+                                    type?.contentType in setOf("audio", "application") &&
+                                    type?.contentSubtype !in setOf("json", "xml")
+                            ) {
+                                "Download failed"
                             }
+                            val channel = response.bodyAsChannel()
+                            val bytes = ByteArray(64 * 1024)
+                            var count = 0L
+                            fs.sink(temp).buffer().use { sink ->
+                                while (true) {
+                                    val n = channel.readAvailable(bytes)
+                                    if (n < 0) break
+                                    if (n > 0) progress()
+                                    sink.write(bytes, 0, n)
+                                    count += n
+                                }
+                            }
+                            check(count > 0 && (response.contentLength() ?: count) == count)
+                            currentCoroutineContext().ensureActive()
+                            fs.atomicMove(temp, directory / fileName(key))
+                            count
                         }
-                        check(count > 0 && (response.contentLength() ?: count) == count)
-                        currentCoroutineContext().ensureActive()
-                        fs.atomicMove(temp, directory / fileName(key))
-                        count
-                    }
+                }
             } finally {
                 fs.delete(temp)
             }

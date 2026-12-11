@@ -25,11 +25,7 @@ class BrowserAudioEngine : AudioEngine {
             audio.addEventListener(event, {
                 if (source != null || localUrl != null) {
                     val position = audio.currentTime
-                    val ranges = audio.buffered
-                    val range = (0 until ranges.length).firstOrNull {
-                        position >= ranges.start(it) && position <= ranges.end(it)
-                    }
-                    val ahead = range?.let { ((ranges.end(it) - position) * 1000).toLong() } ?: 0L
+                    val ahead = bufferedAheadMs()
                     val error = audio.error?.let { ", mediaError=${it.code}" }.orEmpty()
                     onMediaEvent("Browser audio $event: position=${offset + (position * 1000).toLong()} ms, " +
                         "bufferedAhead=$ahead ms, readyState=${audio.readyState}$error")
@@ -40,6 +36,15 @@ class BrowserAudioEngine : AudioEngine {
 
     override val activeStreamFormat: String?
         get() = streamFormat.takeIf { source != null && localUrl == null }
+
+    private fun bufferedAheadMs(): Long {
+        val position = audio.currentTime
+        val ranges = audio.buffered
+        val range = (0 until ranges.length).firstOrNull {
+            position >= ranges.start(it) && position <= ranges.end(it)
+        }
+        return range?.let { ((ranges.end(it) - position) * 1000).toLong() } ?: 0L
+    }
 
     private suspend fun open(
         client: OpenSubsonicClient,
@@ -116,6 +121,7 @@ class BrowserAudioEngine : AudioEngine {
             audio.paused,
             audio.ended,
             buffering = audio.seeking || audio.readyState < 3,
+            bufferedAheadMs = bufferedAheadMs(),
         )
     }
 

@@ -8,6 +8,8 @@ import kotlinx.coroutines.await
 
 @JsName("sparrowOffline")
 private external object BrowserFiles {
+    fun available(): Boolean
+
     fun save(key: String, url: String, bearer: String): Promise<JsNumber>
 
     fun abort(key: String)
@@ -20,6 +22,8 @@ private external object BrowserFiles {
 }
 
 internal actual object MediaFiles {
+    actual fun available() = BrowserFiles.available()
+
     actual suspend fun fetch(key: String, client: OpenSubsonicClient, url: String): Long {
         try {
             return BrowserFiles.save(

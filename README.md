@@ -185,10 +185,15 @@ only to explicitly saved music. On iOS, playback uses a playable download or que
 even when connected. Streaming quality applies on a cache miss; iOS requests
 MP3 instead of Ogg Opus. Other players prefer the requested stream when a
 cached copy does not meet the selected quality.
+Queue precaching fills upcoming tracks first while streaming, and pauses when
+the audio buffer falls low. Interrupted transfers retry with backoff; native
+downloads time out after 30 seconds without progress instead of 30 seconds
+total. Sustained playback stalls retry the current stream at its saved position.
 **Settings → Debug log** records the most recent 400 events locally. After a
 stutter or timeout, use **Copy log** for a UTC timeline of playback, requests
 and cache transfers. Browser audio events include the play position, buffered
-time ahead and requests still in progress. The log survives a tab reload.
+time ahead and requests still in progress; supported native engines also report
+buffered time. The log survives a tab reload.
 It contains operation names rather than authenticated URLs or request bodies.
 
 **Settings → Connection** shows the active endpoint and the addresses advertised

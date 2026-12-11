@@ -6,6 +6,7 @@ globalThis.sparrowOffline = (() => {
   const path = key => new URL("./_audio/" + encodeURIComponent(key), document.baseURI).href;
   const catalogPath = key => new URL("./_catalog/" + encodeURIComponent(key), document.baseURI).href;
   return {
+    available() { return !!globalThis.caches; },
     uploadPlex(url, bearer) {
       return new Promise((resolve, reject) => {
         const input = document.createElement("input");
@@ -72,7 +73,13 @@ globalThis.sparrowOffline = (() => {
     async save(key, url, bearer) {
       const controller = new AbortController();
       pending.set(key, controller);
+      let timer;
+      const progress = () => {
+        clearTimeout(timer);
+        timer = setTimeout(() => controller.abort(), 30000);
+      };
       try {
+        progress();
         const response = await fetch(url, {
           headers: bearer ? {Authorization: `Bearer ${bearer}`} : {},
           signal: controller.signal, cache: "no-store", priority: "low"
@@ -80,14 +87,30 @@ globalThis.sparrowOffline = (() => {
         const type = response.headers.get("content-type") || "";
         if (!response.ok || !/^(audio\/|application\/(ogg|octet-stream))/.test(type))
           throw new Error("Download failed");
-        const blob = await response.blob();
+        progress();
+        const reader = response.body.getReader();
+        const chunks = [];
+        try {
+          while (true) {
+            const {done, value} = await reader.read();
+            if (done) break;
+            progress();
+            chunks.push(value);
+          }
+        } finally { reader.releaseLock(); }
+        clearTimeout(timer);
+        const blob = new Blob(chunks, {type});
         const length = Number(response.headers.get("content-length"));
         if (!blob.size || (length && length !== blob.size)) throw new Error("Incomplete download");
         const cache = await storage();
         controller.signal.throwIfAborted();
         await cache.put(path(key), new Response(blob, {headers: {"Content-Type": type}}));
         return blob.size;
-      } finally { pending.delete(key); }
+      } finally {
+        clearTimeout(timer);
+        controller.abort();
+        if (pending.get(key) === controller) pending.delete(key);
+      }
     },
     abort(key) { pending.get(key)?.abort(); },
     async source(key) {

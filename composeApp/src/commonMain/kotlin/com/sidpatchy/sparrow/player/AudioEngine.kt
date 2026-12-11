@@ -40,4 +40,6 @@ data class AudioState(
     val paused: Boolean = true,
     val ended: Boolean = false,
     val buffering: Boolean = false,
+    /** Contiguous playable time ahead of position, when the engine can measure it. */
+    val bufferedAheadMs: Long? = null,
 )

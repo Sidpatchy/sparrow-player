@@ -92,7 +92,7 @@ internal class PlayerDebugLog {
 
     private fun failure(e: Throwable): String = when {
         generateSequence(e) { it.cause }.take(6).any {
-            it is HttpRequestTimeoutException || it is TimeoutCancellationException
+            it is HttpRequestTimeoutException || it is TimeoutCancellationException || it is TransferTimeout
         } -> "timeout"
         e is CancellationException -> "cancelled"
         else -> "failed"

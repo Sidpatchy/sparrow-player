@@ -3,6 +3,7 @@ package com.sidpatchy.sparrow.player
 import androidx.compose.runtime.*
 import com.sidpatchy.sparrow.extensions.SparrowClient
 import com.sidpatchy.sparrow.opensubsonic.*
+import kotlin.time.Clock
 import kotlinx.coroutines.*
 import kotlinx.serialization.Serializable
 
@@ -152,6 +153,8 @@ internal data class SavedMedia(
 }
 
 internal expect object MediaFiles {
+    fun available(): Boolean
+
     suspend fun fetch(key: String, client: OpenSubsonicClient, url: String): Long
 
     suspend fun source(key: String): String?
@@ -178,6 +181,7 @@ internal class OfflineMusic(
     private var store: PlayerSessionStore? = null
     private var owner: SavedConnection? = null
     private var worker: Job? = null
+    private var retryDelayMs = 3_000L
     var preferences by mutableStateOf(DevicePreferences())
         private set
 
@@ -201,6 +205,7 @@ internal class OfflineMusic(
 
     suspend fun open(identity: SavedConnection) {
         owner = identity
+        retryDelayMs = 3_000L
         library = store?.media(identity) ?: SavedMedia()
         status = ""
     }
@@ -331,9 +336,11 @@ internal class OfflineMusic(
 
     var artworkGeneration by mutableIntStateOf(0)
         private set
+    private var artworkRefreshAt = 0L
 
     fun invalidateBrowsingArtwork() {
         artworkGeneration++
+        artworkRefreshAt = Clock.System.now().toEpochMilliseconds()
     }
 
     suspend fun browsingArtwork(client: OpenSubsonicClient, id: String, size: Int): ByteArray {
@@ -345,10 +352,19 @@ internal class OfflineMusic(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) { null } else null
-        val response = client.coverArtResponse(id, size, saved?.etag)
+        if (saved != null && saved.validatedAt > 0 && saved.validatedAt >= artworkRefreshAt &&
+            Clock.System.now().toEpochMilliseconds() - saved.validatedAt in 0 until 3_600_000L
+        ) return saved.bytes
+        val response = try {
+            client.coverArtResponse(id, size, saved?.etag)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            return saved?.bytes ?: throw failure
+        }
         val bytes = response.bytes ?: requireNotNull(saved).bytes
-        val etag = response.etag
-        if (response.bytes != null && etag != null && owner == identity &&
+        val etag = response.etag ?: saved?.etag
+        if (etag != null && owner == identity &&
             generation == artworkGeneration && preferences.artworkCacheMiB > 0) {
             try {
                 storage.saveBrowsingArtwork(identity, id, size, etag, bytes, preferences.artworkCacheMiB) {
@@ -390,6 +406,7 @@ internal class OfflineMusic(
         allowed: Boolean,
         offline: Boolean,
         deferTransfers: Boolean,
+        streaming: Boolean,
         isCurrentWindow: () -> Boolean,
     ) {
         val identity = owner ?: return
@@ -397,11 +414,22 @@ internal class OfflineMusic(
         try {
             if (!offline)
                 for (listen in library.listens) {
-                    client.scrobble(listen.track, listen.started)
-                    update { it.copy(listens = it.listens - listen) }
+                    try {
+                        val sent = withTimeoutOrNull(2500) { client.scrobble(listen.track, listen.started); true }
+                        if (sent != true) break
+                        update { it.copy(listens = it.listens - listen) }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        break
+                    }
                 }
             if (!offline && !allowed) {
                 status = "Download permission required"
+                return
+            }
+            if (!offline && !MediaFiles.available()) {
+                status = "Offline storage is unavailable on this connection"
                 return
             }
             val prefs = preferences
@@ -410,7 +438,12 @@ internal class OfflineMusic(
             for ((track, quality) in pinned)
                 wanted[track.id] = track to if (encoded) quality.playableOnDevice(track, supportsOggOpus) else quality
             var left = prefs.cacheMiB * 1024L * 1024
-            val nearby = if (prefs.cacheMiB == 0) emptyList() else window(queue, index)
+            val currentId = queue.getOrNull(index)?.id
+            val nearby = if (prefs.cacheMiB == 0) emptyList()
+                else if (streaming) {
+                    (queue.asSequence().drop(index + 1).take(prefs.ahead).toList() + window(queue, index))
+                        .filter { it.id != currentId }.distinctBy { it.id } + listOfNotNull(queue.getOrNull(index))
+                } else window(queue, index)
             for (track in nearby) {
                 if (track.id in wanted) continue
                 val quality = streamQuality.playableOnDevice(track, supportsOggOpus)
@@ -451,7 +484,10 @@ internal class OfflineMusic(
             val pinnedIds = pinned.mapTo(mutableSetOf()) { it.first.id }
             var cacheBytes =
                 library.copies.filterKeys { it !in pinnedIds }.values.sumOf { it.bytes }
-            val transferOrder = (nearby.asSequence().map { it.id } + wanted.keys.asSequence()).distinct()
+            // The current stream already consumes bandwidth. Fill the upcoming queue first.
+            val candidates = (nearby.asSequence().map { it.id } + wanted.keys.asSequence()).distinct()
+            val transferOrder = if (streaming) candidates.filter { it != currentId } +
+                listOfNotNull(currentId).asSequence() else candidates
             for (id in transferOrder) {
                 if (!isCurrentWindow()) return
                 val (track, quality) = wanted[id] ?: continue
@@ -459,6 +495,8 @@ internal class OfflineMusic(
                 if (old?.quality == quality) continue
                 if (prefs.unmeteredOnly && MediaFiles.metered()) {
                     status = "Waiting for an unmetered connection"
+                    delay(5_000)
+                    retry()
                     return
                 }
                 status =
@@ -472,6 +510,7 @@ internal class OfflineMusic(
                 val size = debugLog.track(transfer, { "saved $it bytes" }) {
                     MediaFiles.fetch(fileKey, client, url)
                 }
+                retryDelayMs = 3_000L
                 if (
                     id !in pinnedIds &&
                         cacheBytes - (old?.bytes ?: 0) + size > prefs.cacheMiB * 1024L * 1024
@@ -489,6 +528,8 @@ internal class OfflineMusic(
                     if (store?.artwork(identity, cover) == null) {
                         if (prefs.unmeteredOnly && MediaFiles.metered()) {
                             status = "Waiting for an unmetered connection"
+                            delay(5_000)
+                            retry()
                             return
                         }
                         store?.saveArtwork(identity, cover, client.coverArt(cover, 320))
@@ -503,7 +544,12 @@ internal class OfflineMusic(
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            status = "Transfer interrupted. Retry when connected or check available storage."
+            val wait = retryDelayMs
+            retryDelayMs = (wait * 2).coerceAtMost(60_000)
+            status = "Transfer interrupted. Retrying in ${wait / 1000} seconds."
+            debugLog.event("Cache transfer retry scheduled in ${wait / 1000} s")
+            delay(wait)
+            retry()
         }
     }
 
