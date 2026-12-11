@@ -50,6 +50,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.sidpatchy.sparrow.extensions.*
 import com.sidpatchy.sparrow.opensubsonic.*
 import com.sidpatchy.sparrow.sparrow_player.generated.resources.*
@@ -168,6 +170,8 @@ internal fun Art(
     id: String?,
     modifier: Modifier,
     person: Boolean = false,
+    contentScale: ContentScale = ContentScale.Crop,
+    description: String? = null,
 ) {
     val cache = LocalArtCache.current
     var measured by remember { mutableIntStateOf(0) }
@@ -180,7 +184,7 @@ internal fun Art(
         contentAlignment = Alignment.Center,
     ) {
         if (bitmap != null)
-            Image(bitmap, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
+            Image(bitmap, description, Modifier.matchParentSize(), contentScale = contentScale)
         else {
             Box(Modifier.matchParentSize().background(Color.White.copy(alpha = .10f)))
             Icon(
@@ -189,6 +193,49 @@ internal fun Art(
                 Modifier.size(42.dp),
                 tint = Muted.copy(alpha = .48f),
             )
+        }
+    }
+}
+
+@Composable
+private fun DetailArtwork(
+    c: PlayerController, client: OpenSubsonicClient, id: String?, title: String, person: Boolean = false,
+) {
+    var open by remember(id) { mutableStateOf(false) }
+    val label = if (person) "Artist portrait" else "Album cover"
+    val preview = if (id == null) Modifier else Modifier
+        .clickable(role = Role.Button) { open = true }
+        .semantics { contentDescription = "View ${label.lowercase()}" }
+    Art(
+        client, id,
+        Modifier.size(142.dp).clip(if (person) CircleShape else RoundedCornerShape(6.dp)).then(preview),
+        person = person,
+    )
+    if (!open || id == null) return
+    DisposableEffect(c) {
+        c.dialogOpen = true
+        onDispose { c.dialogOpen = false }
+    }
+    TextEntryModal {
+        Dialog(
+            onDismissRequest = { open = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            BoxWithConstraints(Modifier.padding(16.dp), contentAlignment = Alignment.Center) {
+                val size = minOf(maxWidth, (maxHeight - 84.dp).coerceAtLeast(0.dp), 680.dp)
+                val closeFocus = remember { FocusRequester() }
+                LaunchedEffect(Unit) { closeFocus.requestFocus() }
+                Surface(shape = RoundedCornerShape(14.dp), color = Color(0xFF171717)) {
+                    Column(Modifier.width(size), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            title, Modifier.padding(12.dp), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            color = TextPrimary, fontWeight = FontWeight.SemiBold,
+                        )
+                        Art(client, id, Modifier.size(size), person, ContentScale.Fit, label)
+                        TextButton({ open = false }, Modifier.focusRequester(closeFocus)) { Text("Close") }
+                    }
+                }
+            }
         }
     }
 }
@@ -1234,7 +1281,7 @@ private fun ArtistDetail(c: PlayerController, client: OpenSubsonicClient, artist
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(15.dp),
             ) {
-                Art(client, artist.coverArt, Modifier.size(142.dp).clip(CircleShape), person = true)
+                DetailArtwork(c, client, artist.coverArt, artist.displayName, person = true)
                 Column(
                     Modifier.weight(1f).heightIn(min = 142.dp),
                     verticalArrangement = Arrangement.SpaceBetween,
@@ -1353,19 +1400,7 @@ private fun AlbumDetail(c: PlayerController, client: OpenSubsonicClient, album: 
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(15.dp),
             ) {
-                Box(
-                    Modifier.size(142.dp).clip(RoundedCornerShape(6.dp)).then(
-                        if (c.canEditMetadata) Modifier.clickable(role = Role.Button) {
-                            c.metadataTarget = album.metadataTarget(MetadataPage.Artwork)
-                        }.semantics { contentDescription = "Change cover" } else Modifier
-                    ),
-                ) {
-                    Art(client, album.coverArt, Modifier.fillMaxSize())
-                    if (c.canEditMetadata)
-                        Text("Change cover", Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                            .background(Color.Black.copy(alpha = .68f)).padding(vertical = 6.dp),
-                            color = Color.White, fontSize = 12.sp, textAlign = TextAlign.Center)
-                }
+                DetailArtwork(c, client, album.coverArt, album.name)
                 Column(
                     Modifier.weight(1f).heightIn(min = 142.dp),
                     verticalArrangement = Arrangement.SpaceBetween,
@@ -1593,6 +1628,7 @@ private fun TrackRow(
     client: OpenSubsonicClient,
     t: Track,
     showAvailability: Boolean = false,
+    allowPlayNext: Boolean = true,
     onClick: () -> Unit,
 ) {
     val time = duration(t.duration * 1000L)
@@ -1650,7 +1686,7 @@ private fun TrackRow(
                 )
             }
         }
-        if (c.canEditMetadata) TrackMetadataButton(c, t)
+        if (allowPlayNext || c.canEditMetadata) TrackActionsButton(c, t, allowPlayNext = allowPlayNext)
     }
 }
 
@@ -1723,16 +1759,24 @@ private fun AlbumTrackRow(
                 }
             }
         }
-        if (c.canEditMetadata) TrackMetadataButton(c, track, album)
+        TrackActionsButton(c, track, album)
     }
 }
 
 @Composable
-private fun TrackMetadataButton(c: PlayerController, track: Track, album: Album? = null) {
+private fun TrackActionsButton(
+    c: PlayerController, track: Track, album: Album? = null, allowPlayNext: Boolean = true,
+) {
     var open by remember(track.id) { mutableStateOf(false) }
     Control(Res.drawable.ic_more_vert, "Track actions: ${track.title}", hitSize = 36.dp) { open = true }
     if (open) ContextSheet(track.title, { open = false }) {
-        TrackMetadataActions(c, track, album) { open = false }
+        if (allowPlayNext) {
+            MenuAction("Play next", Res.drawable.ic_playlist_add) {
+                open = false
+                c.playNext(track)
+            }
+        }
+        if (c.canEditMetadata) TrackMetadataActions(c, track, album) { open = false }
     }
 }
 
@@ -2377,29 +2421,45 @@ private fun QueuePanel(
                 1 -> (c.index + 1 until c.queue.size).toList()
                 else -> emptyList()
             }
-        val suggestions = related?.getOrNull().orEmpty()
+    val suggestions = related?.getOrNull().orEmpty()
+        val continuationLabel = when (c.continuationKind) {
+            QueueEndAction.Radio -> "Radio based on this queue"
+            QueueEndAction.Shuffle -> "Library shuffle"
+            else -> null
+        }
         if (tab == 2 && related == null) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(Modifier.size(24.dp))
             }
         } else if ((tab != 2 && indices.isEmpty()) || (tab == 2 && suggestions.isEmpty())) {
-            Box(Modifier.fillMaxSize().padding(15.dp), contentAlignment = Alignment.Center) {
-                Text(
-                    when (tab) {
-                        0 -> "Earlier tracks in the play queue will show up here."
-                        1 -> "Add more music to keep listening."
-                        else ->
-                            if (related?.isFailure == true) "Related tracks are unavailable."
-                            else "No related tracks found."
-                    },
-                    color = Muted,
-                    textAlign = TextAlign.Center,
-                    fontSize = 15.sp,
-                )
+            Box(Modifier.fillMaxWidth().weight(1f).padding(15.dp), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        when (tab) {
+                            0 -> "Earlier tracks in the play queue will show up here."
+                            1 -> when (c.loadingContinuation) {
+                                QueueEndAction.Radio -> "Starting radio…"
+                                QueueEndAction.Shuffle -> "Shuffling your library…"
+                                else -> c.queueEndMessage ?: if (c.queueFinished) "Queue finished"
+                                    else "This is the last track in the queue."
+                            }
+                            else -> if (related?.isFailure == true) "Related tracks are unavailable."
+                                else "No related tracks found."
+                        },
+                        color = Muted,
+                        textAlign = TextAlign.Center,
+                        fontSize = 15.sp,
+                    )
+                    if (tab == 1 && c.queueFinished && c.loadingContinuation == null &&
+                        c.queueRadioAvailable && c.repeatMode == 0
+                    ) {
+                        TextButton(onClick = { c.startRadioAfterQueue() }) { Text("Start radio") }
+                    }
+                }
             }
         } else
             LazyColumn(
-                Modifier.fillMaxSize(),
+                Modifier.fillMaxWidth().weight(1f),
                 state = remember(tab) { LazyListState() },
                 userScrollEnabled = scrollTracks,
                 contentPadding = PaddingValues(vertical = 8.dp),
@@ -2410,13 +2470,32 @@ private fun QueuePanel(
                             c.play(suggestions, suggestions.indexOf(song))
                         }
                     }
-                else
+                else {
+                    val start = c.continuationStart
+                    if (tab == 1 && start != null && c.index >= start && continuationLabel != null) {
+                        item { Section(continuationLabel) }
+                    }
                     items(indices, key = { it }) { i ->
-                        TrackRow(c, client, c.queue[i], showAvailability = true) {
+                        if (i == start && continuationLabel != null) Section(continuationLabel)
+                        TrackRow(c, client, c.queue[i], showAvailability = true, allowPlayNext = false) {
                             c.jumpToQueue(i)
                         }
                     }
+                }
             }
+        if (tab == 1 && (!c.radioActive || c.continuationStart != null)) {
+            HorizontalDivider(color = Color.White.copy(alpha = .13f))
+            Choice(
+                "After this queue",
+                c.queueEndAction.label,
+                QueueEndAction.entries.map { it.label },
+                detail = when {
+                    c.repeatMode != 0 -> "Repeat is on"
+                    c.queueEndAction == QueueEndAction.Radio && !c.queueRadioAvailable -> "Radio unavailable"
+                    else -> "This queue only"
+                },
+            ) { c.setQueueEndAction(QueueEndAction.entries[it]) }
+        }
     }
 }
 

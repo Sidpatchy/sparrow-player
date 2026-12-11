@@ -38,6 +38,13 @@ internal enum class RatingStyle(val label: String) {
 }
 
 @Serializable
+internal enum class QueueEndAction(val label: String) {
+    Radio("Continue with radio"),
+    Shuffle("Shuffle my library"),
+    Stop("Stop playback"),
+}
+
+@Serializable
 internal data class DevicePreferences(
     val tabLabels: Boolean = false,
     val coverMotion: Boolean = true,
@@ -58,6 +65,7 @@ internal data class DevicePreferences(
     val nowPlayingLayout: NowPlayingLayout = NowPlayingLayout.Artwork,
     val artworkCacheMiB: Int = 128,
     val ratingStyle: RatingStyle = RatingStyle.Stars,
+    val queueEndAction: QueueEndAction = QueueEndAction.Radio,
 )
 
 @Serializable

@@ -1,6 +1,7 @@
 package com.sidpatchy.sparrow.player
 
 import com.sidpatchy.sparrow.extensions.SonicListeningEvent
+import com.sidpatchy.sparrow.extensions.SonicPlayedTrack
 import com.sidpatchy.sparrow.opensubsonic.Track
 import kotlin.io.encoding.Base64
 import kotlin.random.Random
@@ -64,6 +65,12 @@ internal data class SavedPlayback(
     val playStarted: Long = 0,
     val sleepDeadline: Long = 0,
     val sleepBoundary: String = "",
+    val queueEndAction: QueueEndAction? = null,
+    val queueFinished: Boolean = false,
+    val queueListening: List<SonicPlayedTrack> = emptyList(),
+    val continuationStart: Int? = null,
+    val continuationKind: QueueEndAction? = null,
+    val playNextThrough: Int? = null,
 )
 
 @Serializable

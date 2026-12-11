@@ -63,7 +63,7 @@ private data class SettingsDestination(
 private fun settingsDestinations(c: PlayerController): List<SettingsDestination> = buildList {
     add(SettingsDestination("Account", "Profile and preferences", Res.drawable.ic_person))
     add(SettingsDestination("Source", "Server addresses and network", Res.drawable.ic_wifi))
-    add(SettingsDestination("Playback", "Audio quality and volume", Res.drawable.ic_volume_up))
+    add(SettingsDestination("Playback", "Queue behavior, audio quality and volume", Res.drawable.ic_volume_up))
     add(SettingsDestination("Downloads & Cache", "Storage and offline playback", Res.drawable.ic_download))
     add(SettingsDestination("Appearance", "Colors, layouts and navigation", Res.drawable.ic_palette))
     if (c.profile?.adminRole == true && !c.offline) {
@@ -298,6 +298,16 @@ internal fun Settings(c: PlayerController) {
             "Playback" -> {
                 val prefs = c.music.preferences
                 SettingsHeading("Sound & streaming", "Choose the quality you want at home and on the go.")
+                SettingsGroup("PLAY QUEUE") {
+                    Choice(
+                        "When a queue ends",
+                        prefs.queueEndAction.label,
+                        QueueEndAction.entries.map { it.label },
+                        detail = "Default for new queues. Change one queue in Up Next.",
+                    ) {
+                        c.music.configure(c.music.preferences.copy(queueEndAction = QueueEndAction.entries[it]))
+                    }
+                }
                 SettingsGroup("CURRENT CONNECTION") {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         ConnectionStatus(c)

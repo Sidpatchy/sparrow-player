@@ -3,6 +3,7 @@ package com.sidpatchy.sparrow.player
 import androidx.compose.runtime.snapshots.Snapshot
 import com.sidpatchy.sparrow.extensions.SonicRadioBatch
 import com.sidpatchy.sparrow.extensions.SonicListeningEvent
+import com.sidpatchy.sparrow.extensions.SonicPlayedTrack
 import com.sidpatchy.sparrow.opensubsonic.*
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.*
@@ -303,6 +304,138 @@ class CachedPlaybackTest {
                 scope.cancel()
                 http.close()
             }
+        }
+    }
+
+    @Test
+    fun finishedQueueStartsRadioWithHeardTracksAndKeepsTheOriginalQueue() = runBlocking<Unit> {
+        val request = CompletableDeferred<List<SonicPlayedTrack>>()
+        val http = playerServer(sonic = true) { call, method ->
+            if (method != "startSparrowRadio") return@playerServer null
+            val form = call.body.toByteArray().decodeToString().parseUrlEncodedParameters()
+            request.complete(Json.decodeFromString(requireNotNull(form["played"])))
+            respond("""
+                {"subsonic-response":{"status":"ok","sonicRadio":{"stationId":"station","revision":1,"entry":[
+                    {"id":"same-album","title":"Same album","albumId":"last"},
+                    {"id":"heard","title":"A repeat","albumId":"earlier"},
+                    {"id":"new","title":"New","albumId":"different","duration":600},
+                    {"id":"another","title":"Another recommendation","albumId":"other","duration":600}
+                ]}}}
+            """.trimIndent())
+        }
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val audio = RecordingAudio()
+        val c = PlayerController(scope, http, audio) {}
+        val heard = Track("heard", "Heard", albumId = "earlier", duration = 2)
+        val skipped = Track("skipped", "Skipped", albumId = "earlier", duration = 2)
+        val last = Track("last", "Last", albumId = "last", duration = 2)
+        suspend fun finish() {
+            audio.playback = audio.playback.copy(positionMs = 1500)
+            awaitSnapshot { c.position == 1500L }
+            audio.playback = audio.playback.copy(positionMs = 2000, ended = true)
+        }
+        try {
+            c.login("https://music.example", "listener", "test", true)
+            awaitSnapshot { !c.busy }
+            c.play(listOf(heard, skipped)).join()
+            c.append(listOf(last)).join()
+            finish()
+            awaitSnapshot { c.current?.id == skipped.id }
+            c.next().join()
+            assertEquals(last.id, c.current?.id)
+            assertFalse(request.isCompleted)
+            finish()
+            awaitSnapshot { c.current?.id == "new" && c.playing }
+            assertEquals(listOf(heard.id, last.id), request.await().map { it.id })
+            assertEquals(listOf(heard.id, skipped.id, last.id, "new", "another"), c.queue.map { it.id })
+            assertEquals(3, c.continuationStart)
+            assertTrue(c.radioActive)
+            c.playNext(skipped).join()
+            c.toggleShuffle()
+            c.next().join()
+            assertEquals(skipped.id, c.current?.id)
+        } finally {
+            scope.cancel()
+            http.close()
+        }
+    }
+
+    @Test
+    fun queueEndOverrideAppliesOnlyToThatQueueAndSleepWinsOverContinuation() = runBlocking<Unit> {
+        val requests = AtomicInteger()
+        val http = playerServer(sonic = true) { _, method ->
+            if (method != "getRandomSongs") return@playerServer null
+            requests.incrementAndGet()
+            respond("""{"subsonic-response":{"status":"ok","randomSongs":{"song":[
+                {"id":"same","title":"Same","duration":10},{"id":"shuffle","title":"Shuffle","duration":10}
+            ]}}}""")
+        }
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val audio = RecordingAudio()
+        val c = PlayerController(scope, http, audio) {}
+        val songs = listOf(Track("same", "Same", duration = 10))
+        suspend fun finish() {
+            audio.playback = audio.playback.copy(positionMs = 10_000, ended = true)
+        }
+        try {
+            c.login("https://music.example", "listener", "test", true)
+            awaitSnapshot { !c.busy }
+            c.music.configure(c.music.preferences.copy(queueEndAction = QueueEndAction.Shuffle))
+            c.play(songs).join()
+            c.setQueueEndAction(QueueEndAction.Stop).join()
+            finish()
+            awaitSnapshot { c.queueFinished && !c.playing }
+            assertEquals(0, requests.get())
+            assertEquals(songs, c.queue)
+
+            c.play(songs).join()
+            assertEquals(QueueEndAction.Shuffle, c.queueEndAction)
+            c.sleepTimer(boundary = "track")
+            finish()
+            awaitSnapshot { c.queueFinished && c.sleepBoundary.isEmpty() }
+            assertEquals(0, requests.get())
+
+            c.play(songs).join()
+            finish()
+            awaitSnapshot { c.current?.id == "shuffle" && c.playing }
+            assertEquals(1, requests.get())
+            assertEquals(QueueEndAction.Shuffle, c.continuationKind)
+        } finally {
+            scope.cancel()
+            http.close()
+        }
+    }
+
+    @Test
+    fun stoppingWhileQueueRadioLoadsKeepsLateRecommendationsOutOfTheQueue() = runBlocking<Unit> {
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val http = playerServer(sonic = true) { _, method ->
+            if (method != "startSparrowRadio") return@playerServer null
+            started.complete(Unit)
+            release.await()
+            respond("""{"subsonic-response":{"status":"ok","sonicRadio":{"stationId":"s","revision":1,
+                "entry":[{"id":"new","title":"New","duration":600}]}}}""")
+        }
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val audio = RecordingAudio()
+        val c = PlayerController(scope, http, audio) {}
+        val track = Track("last", "Last", duration = 10)
+        try {
+            c.login("https://music.example", "listener", "test", true)
+            awaitSnapshot { !c.busy }
+            c.play(listOf(track)).join()
+            audio.playback = audio.playback.copy(positionMs = 10_000, ended = true)
+            withTimeout(5000) { started.await() }
+            c.setQueueEndAction(QueueEndAction.Stop).join()
+            release.complete(Unit)
+            assertNull(c.loadingContinuation)
+            assertTrue(c.queueFinished)
+            assertFalse(c.playing)
+            assertEquals(listOf(track), c.queue)
+        } finally {
+            scope.cancel()
+            http.close()
         }
     }
 
@@ -994,14 +1127,16 @@ class CachedPlaybackTest {
     private fun playerServer(
         localRoute: String? = null,
         taste: Boolean = false,
+        sonic: Boolean = false,
         handle: suspend MockRequestHandleScope.(HttpRequestData, String) -> HttpResponseData?,
     ) = HttpClient(MockEngine { request ->
         val method = request.url.encodedPath.substringAfterLast('/').substringBefore('.')
         handle(request, method) ?: run {
             val body = when (method) {
                 "getOpenSubsonicExtensions" -> {
-                    val extensions = listOfNotNull("formPost", "sparrowDownloadTranscoding",
-                        "sparrowTasteProfile".takeIf { taste },
+                     val extensions = listOfNotNull("formPost", "sparrowDownloadTranscoding",
+                         "sparrowTasteProfile".takeIf { taste },
+                         "sparrowSonicDiscovery".takeIf { sonic },
                         localRoute?.let { "sparrowPlayerSettings" })
                     ""","openSubsonicExtensions":[${extensions.joinToString { """{"name":"$it","versions":[1]}""" }}]"""
                 }
