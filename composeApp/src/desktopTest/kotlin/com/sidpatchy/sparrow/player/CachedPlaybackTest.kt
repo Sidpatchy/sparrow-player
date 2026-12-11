@@ -54,6 +54,51 @@ class CachedPlaybackTest {
     }
 
     @Test
+    fun downloadedLyricsSurviveReopenAndStayScopedToTheAccountAndServer() = runBlocking {
+        val id = UUID.randomUUID().toString()
+        val owner = SavedConnection("https://lyrics.example", "listener", serverId = "fixture")
+        val store = memoryStore()
+        val track = Track(id, "Offline song", duration = 60)
+        store.editMedia(owner) { media ->
+            val quality = DownloadQuality("original")
+            media.copy(
+                sets = listOf(DownloadSet("track:$id", track.title, listOf(track), quality)),
+                copies = mapOf(id to LocalCopy(track, quality, 3)),
+            )
+        }
+        val requests = AtomicInteger()
+        val http = playerServer { request, method ->
+            if (method != "getLyricsBySongId") return@playerServer null
+            assertEquals(id, request.url.parameters["id"])
+            requests.incrementAndGet()
+            respond("""{"subsonic-response":{"status":"ok","lyricsList":{"sparrowSource":"LRCLIB",
+                "structuredLyrics":[{"lang":"und","synced":true,"offset":200,
+                "line":[{"start":1000,"value":"First"},{"start":5000,"value":"Second"}]}]}}}""")
+        }
+        try {
+            val client = OpenSubsonicClient(owner.server, http, Credentials.ApiKey("test"))
+            val music = OfflineMusic(this).also { it.attach(store); it.open(owner) }
+            music.reconcile(client, emptyList(), 0, DownloadQuality(), encoded = false,
+                allowed = true, offline = false, deferTransfers = false, streaming = false, songLyrics = true) { true }
+            assertEquals(1, requests.get())
+
+            val reopened = OfflineMusic(this).also { it.attach(store); it.open(owner) }
+            val lyrics = assertNotNull(reopened.cachedLyrics(id)).lyrics.structuredLyrics.single()
+            assertEquals(-1, activeLyricLine(lyrics.line, 799.0, lyrics.offset))
+            assertEquals(0, activeLyricLine(lyrics.line, 800.0, lyrics.offset))
+            assertEquals(1, activeLyricLine(lyrics.line, 5_400.0, lyrics.offset))
+            assertEquals(0, activeLyricLine(lyrics.line, 1_000.0, lyrics.offset))
+            reopened.open(owner.copy(username = "another"))
+            assertNull(reopened.cachedLyrics(id))
+            reopened.open(owner.copy(serverId = "replacement"))
+            assertNull(reopened.cachedLyrics(id))
+            assertEquals(1, requests.get())
+        } finally {
+            http.close()
+        }
+    }
+
+    @Test
     fun remotePlaybackUsesCachedBytesAndSystemSkipsRespectTheQueueAndPause() = runBlocking<Unit> {
         val bytes = byteArrayOf(1, 2, 3, 4)
         val firstDownload = AtomicInteger()

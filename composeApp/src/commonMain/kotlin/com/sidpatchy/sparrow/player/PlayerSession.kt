@@ -2,6 +2,7 @@ package com.sidpatchy.sparrow.player
 
 import com.sidpatchy.sparrow.extensions.SonicListeningEvent
 import com.sidpatchy.sparrow.extensions.SonicPlayedTrack
+import com.sidpatchy.sparrow.opensubsonic.LyricsList
 import com.sidpatchy.sparrow.opensubsonic.Track
 import kotlin.io.encoding.Base64
 import kotlin.random.Random
@@ -50,6 +51,8 @@ internal data class SavedNavigation(
 )
 
 @Serializable internal data class SavedQueue(val signature: Long, val tracks: List<Track>)
+
+@Serializable internal data class CachedLyrics(val lyrics: LyricsList, val savedAt: Long)
 
 @Serializable
 internal data class SavedPlayback(
@@ -220,6 +223,55 @@ internal class PlayerSessionStore(private val storage: PlayerStorage) {
     suspend fun removeArtwork(identity: SavedConnection, id: String) =
         storage.removeCatalog(key(identity, "artwork:$id"))
 
+    suspend fun lyrics(identity: SavedConnection, id: String): CachedLyrics? =
+        storage.readCatalog("${lyricsKey(identity)}:$id")?.let { json.decodeFromString<CachedLyrics>(it) }
+
+    private fun lyricsKey(identity: SavedConnection) = key(identity, "lyrics:${identity.serverId}")
+
+    private suspend fun editLyrics(
+        identity: SavedConnection,
+        edit: suspend (String, MutableMap<String, Int>) -> Unit,
+    ) = withContext(Dispatchers.Default + NonCancellable) {
+        catalogLock.withLock {
+            val key = lyricsKey(identity)
+            storage.lockCatalog(key)
+            try {
+                val index = storage.readCatalog(key)
+                    ?.let { json.decodeFromString<Map<String, Int>>(it).toMutableMap() } ?: linkedMapOf()
+                edit(key, index)
+                if (index.isEmpty()) storage.removeCatalog(key)
+                else storage.writeCatalog(key, json.encodeToString(index))
+            } finally {
+                storage.unlockCatalog(key)
+            }
+        }
+    }
+
+    suspend fun saveLyrics(
+        identity: SavedConnection,
+        id: String,
+        lyrics: LyricsList,
+        pinned: Set<String>,
+        current: () -> Boolean,
+    ) = editLyrics(identity) { key, index ->
+        if (!current()) return@editLyrics
+        val encoded = json.encodeToString(CachedLyrics(lyrics, Clock.System.now().toEpochMilliseconds()))
+        val bytes = encoded.encodeToByteArray().size
+        if (bytes > 1024 * 1024) return@editLyrics
+        storage.writeCatalog("$key:$id", encoded)
+        index.remove(id)
+        index[id] = bytes
+        var recentBytes = index.filterKeys { it !in pinned }.values.sumOf(Int::toLong)
+        val iterator = index.iterator()
+        while (recentBytes > 4L * 1024 * 1024 && iterator.hasNext()) {
+            val entry = iterator.next()
+            if (entry.key in pinned) continue
+            storage.removeCatalog("$key:${entry.key}")
+            recentBytes -= entry.value
+            iterator.remove()
+        }
+    }
+
     @Serializable
     private data class ArtworkEntry(val etag: String, val bytes: Int, val validatedAt: Long = 0)
 
@@ -353,6 +405,12 @@ internal class PlayerSessionStore(private val storage: PlayerStorage) {
 
     suspend fun forget(connection: SavedConnection) {
         storage.clearCredential(connection)
+        runCatching {
+            editLyrics(connection) { key, index ->
+                for (id in index.keys) storage.removeCatalog("$key:$id")
+                index.clear()
+            }
+        }
         for (part in listOf("consent", "outbox")) runCatching { storage.remove(diagnosticKey(connection, part)) }
         runCatching { storage.remove("connection") }
         for (part in listOf("navigation", "offlineNavigation", "queue", "playback")) runCatching {

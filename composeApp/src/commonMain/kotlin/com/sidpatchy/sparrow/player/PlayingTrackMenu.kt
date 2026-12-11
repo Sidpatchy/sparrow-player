@@ -24,6 +24,8 @@ internal fun PlayingTrackMenu(
     client: OpenSubsonicClient,
     track: Track,
     dismiss: () -> Unit,
+    lyricsVisible: Boolean,
+    toggleLyrics: () -> Unit,
     showQueue: () -> Unit,
 ) {
     var page by remember { mutableStateOf("track") }
@@ -114,6 +116,14 @@ internal fun PlayingTrackMenu(
         }
         when (page) {
             "track" -> {
+                if (lyricsVisible || c.offline || "songLyrics" in c.capabilities)
+                    MenuAction(
+                        if (lyricsVisible) "Hide lyrics" else "Show lyrics",
+                        Res.drawable.ic_library_music,
+                    ) {
+                        toggleLyrics()
+                        dismiss()
+                    }
                 if ("sparrowSonicDiscovery" in c.capabilities && !c.offline) {
                     MenuAction("Track radio", Res.drawable.ic_play_arrow, "Preview a station from this track", next = true) { page = "radio" }
                     if (c.radioActive)

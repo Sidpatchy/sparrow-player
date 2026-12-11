@@ -374,6 +374,7 @@ class PlayerController(
                     playbackQuality,
                     "sparrowDownloadTranscoding" in capabilities,
                     "sparrowManagedDownloads" in capabilities,
+                    "songLyrics" in capabilities,
                     music.preferences.ahead,
                     music.preferences.behind,
                     music.preferences.cacheMiB,
@@ -402,6 +403,7 @@ class PlayerController(
                                 deferTransfers,
                                 playing && localQuality == null,
                                 managed = "sparrowManagedDownloads" in capabilities,
+                                songLyrics = "songLyrics" in capabilities,
                             ) { index == cursor }
                         }
                     }

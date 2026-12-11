@@ -1957,6 +1957,7 @@ private fun NowPlaying(
     val preferred = if (supportsNowPlayingLayouts) c.music.preferences.nowPlayingLayout else NowPlayingLayout.Artwork
     var queueVisible by remember(preferred) { mutableStateOf(preferred != NowPlayingLayout.Artwork) }
     var menuOpen by remember { mutableStateOf(false) }
+    var lyricsVisible by remember { mutableStateOf(false) }
     val inlineWaveform = remember(track.sparrowWaveform) { decodeWaveform(track) }
     val fetched by
         key(track.id, client) {
@@ -1992,12 +1993,16 @@ private fun NowPlaying(
             largeWithQueue -> width >= 1000.dp && height >= 360.dp
             else -> width >= 700.dp && height >= 600.dp
         }
-        val stackedQueue = queueVisible && largeWithQueue && !queueFitsBeside
+        val showQueueAlongside = queueVisible && (largeWithQueue || !lyricsVisible)
+        val stackedQueue = showQueueAlongside && largeWithQueue && !queueFitsBeside
         val scroll = remember { ScrollState(0) }
-        val dismiss = if (LocalIosPlayer.current) swipeDownToCollapse(scroll, displacement, collapse) else Modifier
+        val dismiss = if (LocalIosPlayer.current && !lyricsVisible) swipeDownToCollapse(scroll, displacement, collapse) else Modifier
         val scope = rememberCoroutineScope()
         val toggleQueue: () -> Unit = {
-            if (stackedQueue) {
+            if (lyricsVisible && !largeWithQueue) {
+                lyricsVisible = false
+                queueVisible = true
+            } else if (stackedQueue) {
                 scope.launch { scroll.animateScrollTo(if (scroll.canScrollForward) scroll.maxValue else 0) }
             } else {
                 queueVisible = !queueVisible
@@ -2005,12 +2010,13 @@ private fun NowPlaying(
         }
         val panel: @Composable (Boolean, Boolean) -> Unit =
             { horizontal, compactCover ->
-                PlayerPanel(c, client, track, waveform, coverMotion, horizontal, compactCover, collapse, toggleQueue) {
+                PlayerPanel(c, client, track, waveform, coverMotion, horizontal, compactCover,
+                    lyricsVisible, collapse, toggleQueue) {
                     menuOpen = true
                 }
             }
         when {
-            queueVisible && queueFitsBeside -> {
+            showQueueAlongside && queueFitsBeside -> {
                 Row(Modifier.fillMaxSize()) {
                     Box(Modifier.weight(1f).fillMaxHeight().then(dismiss)) {
                         panel(largeWithQueue, !largeWithQueue)
@@ -2022,10 +2028,11 @@ private fun NowPlaying(
                     )
                 }
             }
-            queueVisible && !largeWithQueue -> {
+            showQueueAlongside && !largeWithQueue -> {
                 Column(Modifier.fillMaxSize()) {
                     Row(Modifier.fillMaxWidth().then(dismiss), verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.weight(1f)) { MiniPlayer(c, client, coverMotion, toggleQueue) }
+                        Control(Res.drawable.ic_more_horiz, "Track menu", onClick = { menuOpen = true })
                         Control(Res.drawable.ic_album, "Show large artwork", onClick = toggleQueue)
                         Control(Res.drawable.ic_keyboard_arrow_down, "Collapse now playing", onClick = collapse)
                     }
@@ -2036,11 +2043,12 @@ private fun NowPlaying(
                 // On phones keep swipe-up access to the queue. The artwork-only view
                 // starts with a full viewport; the combined view leaves the queue in sight.
                 val panelHeight = when {
+                    lyricsVisible -> height
                     stackedQueue -> (height - 140.dp).coerceAtLeast(if (landscape) 180.dp else 420.dp)
                     landscape -> height
                     else -> height.coerceAtLeast(440.dp)
                 }
-                Column(Modifier.fillMaxSize().then(dismiss).verticalScroll(scroll)) {
+                Column(Modifier.fillMaxSize().then(dismiss).verticalScroll(scroll, enabled = !lyricsVisible)) {
                     Box(Modifier.fillMaxWidth().height(panelHeight)) { panel(landscape, false) }
                     QueuePanel(
                         c, client, track, Modifier.fillMaxWidth().height(height),
@@ -2049,11 +2057,14 @@ private fun NowPlaying(
                 }
             }
         }
-        if (menuOpen)
-            PlayingTrackMenu(c, client, track, { menuOpen = false }) {
-                if (stackedQueue) scope.launch { scroll.animateScrollTo(scroll.maxValue) }
-                else queueVisible = true
-            }
+        if (menuOpen) PlayingTrackMenu(c, client, track, { menuOpen = false }, lyricsVisible, {
+            lyricsVisible = !lyricsVisible
+            if (lyricsVisible) scope.launch { scroll.scrollTo(0) }
+        }) {
+            if (!largeWithQueue) lyricsVisible = false
+            if (stackedQueue) scope.launch { scroll.animateScrollTo(scroll.maxValue) }
+            else queueVisible = true
+        }
     }
 }
 
@@ -2139,6 +2150,7 @@ private fun PlayerPanel(
     coverMotion: Modifier,
     landscape: Boolean,
     sideBySide: Boolean,
+    lyricsVisible: Boolean,
     collapse: () -> Unit,
     queue: () -> Unit,
     menu: () -> Unit,
@@ -2157,7 +2169,9 @@ private fun PlayerPanel(
                 else -> minOf(width - 32.dp, (height - 330.dp).coerceAtLeast(110.dp))
             }
         val posterContent: @Composable () -> Unit = {
-            Art(
+            if (lyricsVisible)
+                NowPlayingLyrics(c, client, track.id, Modifier.width(poster).fillMaxHeight())
+            else Art(
                 client,
                 track.coverArt,
                 coverMotion
@@ -2269,7 +2283,12 @@ private fun PlayerPanel(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.SpaceBetween,
             ) {
-                if (iosPortrait) {
+                if (lyricsVisible) {
+                    if (iosPortrait)
+                        Box(Modifier.size(28.dp, 4.dp).background(Muted.copy(alpha = .48f), CircleShape))
+                    NowPlayingLyrics(c, client, track.id,
+                        Modifier.weight(1f).widthIn(max = 560.dp).fillMaxWidth().padding(vertical = 6.dp))
+                } else if (iosPortrait) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Box(Modifier.size(28.dp, 4.dp).background(Muted.copy(alpha = .48f), CircleShape))
                         Spacer(Modifier.height(12.dp))

@@ -401,6 +401,31 @@ internal class OfflineMusic(
         owner?.let { store?.trimBrowsingArtwork(it, budgetMiB) }
     }
 
+    suspend fun cachedLyrics(id: String): CachedLyrics? {
+        val identity = owner ?: return null
+        val saved = store?.lyrics(identity, id)
+        return saved.takeIf { owner == identity }
+    }
+
+    suspend fun fetchLyrics(
+        client: OpenSubsonicClient,
+        id: String,
+        pinned: Set<String> = library.sets.flatMap { it.tracks }.mapTo(mutableSetOf()) { it.id },
+    ): LyricsList {
+        val identity = owner
+        val result = withTimeoutOrNull(20_000) { client.lyrics(id) } ?: error("Lyrics request timed out")
+        if (identity != null && owner == identity) {
+            try {
+                store?.saveLyrics(identity, id, result, pinned) { owner == identity }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // The lyrics can still be displayed if local storage is unavailable.
+            }
+        }
+        return result
+    }
+
     /** Snapshot the queue by occurrence, then deduplicate files by track ID. */
     private fun window(queue: List<Track>, index: Int): List<Track> = buildList {
         queue.getOrNull(index)?.let(::add)
@@ -422,6 +447,7 @@ internal class OfflineMusic(
         deferTransfers: Boolean,
         streaming: Boolean,
         managed: Boolean = false,
+        songLyrics: Boolean = false,
         isCurrentWindow: () -> Boolean,
     ) {
         val identity = owner ?: return
@@ -565,6 +591,27 @@ internal class OfflineMusic(
                     throw e
                 } catch (_: Exception) {
                     // Artwork is optional; the downloaded audio is already usable.
+                }
+            }
+            if (songLyrics && pinnedIds.isNotEmpty()) {
+                for (id in pinnedIds) {
+                    if (!isCurrentWindow()) return
+                    if (id !in library.copies) continue
+                    try {
+                        val cached = cachedLyrics(id)
+                        val age = Clock.System.now().toEpochMilliseconds() - (cached?.savedAt ?: 0)
+                        if (age < 6 * 60 * 60 * 1000L && cached != null) continue
+                        if (prefs.unmeteredOnly && MediaFiles.metered()) break
+                        status = "Caching lyrics for downloads"
+                        fetchLyrics(client, id, pinnedIds)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: SubsonicException) {
+                        if (e.code != 70) break
+                    } catch (_: Exception) {
+                        // An unavailable lyrics source should not interrupt audio downloads.
+                        break
+                    }
                 }
             }
             status = "Up to date"
