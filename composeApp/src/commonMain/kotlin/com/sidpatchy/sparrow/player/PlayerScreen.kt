@@ -1482,7 +1482,6 @@ private fun AlbumDetail(c: PlayerController, client: OpenSubsonicClient, album: 
                     track,
                     c.music.preferences.ratingStyle,
                     track.track.takeIf { it > 0 } ?: i + 1,
-                    album.displayArtist,
                     current = c.current?.id == track.id,
                     playing = c.playing,
                 ) {
@@ -1677,13 +1676,15 @@ private fun AlbumTrackRow(
     track: Track,
     ratingStyle: RatingStyle,
     number: Int,
-    albumArtist: String,
     current: Boolean,
     playing: Boolean,
     onClick: () -> Unit,
 ) {
     val time = duration(track.duration * 1000L)
-    val guestArtist = track.displayArtist.takeIf { track.artist.isNotBlank() && track.artist != albumArtist }
+    val sameArtist =
+        if (!track.artistId.isNullOrBlank() && !album.artistId.isNullOrBlank()) track.artistId == album.artistId
+        else track.artist == album.artist
+    val guestArtist = track.displayArtist.takeIf { track.artist.isNotBlank() && !sameArtist }
     val subtitle = if (guestArtist != null) "$time · $guestArtist" else time
     Row(
         Modifier.fillMaxWidth()
