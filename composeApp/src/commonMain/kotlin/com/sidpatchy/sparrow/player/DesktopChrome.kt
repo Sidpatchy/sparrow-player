@@ -100,6 +100,7 @@ internal class ContextSheetRequest(
     val header: @Composable (() -> Unit)?,
     val footer: @Composable (() -> Unit)?,
     val expanded: Boolean,
+    val centered: Boolean,
     val content: @Composable ColumnScope.() -> Unit,
 )
 
@@ -120,6 +121,7 @@ internal fun ContextSheet(
     header: @Composable (() -> Unit)? = null,
     footer: @Composable (() -> Unit)? = null,
     expanded: Boolean = false,
+    centered: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val host = LocalContextSheetState.current
@@ -127,7 +129,7 @@ internal fun ContextSheet(
     val latestContent = rememberUpdatedState(content)
     val latestHeader = rememberUpdatedState(header)
     val latestFooter = rememberUpdatedState(footer)
-    DisposableEffect(host, title, header != null, footer != null, expanded) {
+    DisposableEffect(host, title, header != null, footer != null, expanded, centered) {
         val request =
             ContextSheetRequest(
                 title,
@@ -135,6 +137,7 @@ internal fun ContextSheet(
                 header?.let { { latestHeader.value?.invoke() } },
                 footer?.let { { latestFooter.value?.invoke() } },
                 expanded,
+                centered,
             ) {
                 latestContent.value(this)
             }
@@ -158,7 +161,7 @@ internal fun ContextSheetOverlay(host: ContextSheetState) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             Box(
                 Modifier.matchParentSize()
-                    .background(Color.Black.copy(alpha = .18f))
+                    .background(Color.Black.copy(alpha = if (request.centered) .62f else .18f))
                     .clickable(
                         interactionSource = null,
                         indication = null,
@@ -166,14 +169,19 @@ internal fun ContextSheetOverlay(host: ContextSheetState) {
                     )
                     .clearAndSetSemantics {}
             )
-            val floating = request.expanded && maxWidth >= 720.dp && maxHeight >= 420.dp
+            val floating = request.centered || request.expanded && maxWidth >= 720.dp && maxHeight >= 420.dp
+            val panelWidth = when {
+                request.centered -> minOf((maxWidth - 24.dp).coerceAtLeast(0.dp), 720.dp)
+                floating -> minOf(maxWidth - 40.dp, 1040.dp)
+                else -> maxWidth
+            }
             val shape = if (floating) RoundedCornerShape(16.dp)
                 else RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp)
             // Very short landscape windows still need room for scrollable actions and Close.
-            val pinDetails = maxHeight >= 260.dp
+            val pinDetails = request.centered || maxHeight >= 260.dp
             Box(
                 Modifier.align(if (floating) Alignment.Center else Alignment.BottomCenter)
-                    .widthIn(max = if (floating) minOf(maxWidth - 40.dp, 1040.dp) else maxWidth)
+                    .widthIn(max = panelWidth)
                     .fillMaxWidth()
                     .heightIn(max = maxHeight * if (request.expanded) .96f else .9f)
                     .then(sheetBackdrop(shape))
@@ -207,9 +215,9 @@ internal fun ContextSheetOverlay(host: ContextSheetState) {
                 }
                 Column {
                     if (pinDetails) header()
-                    Column(
-                        Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())
-                    ) {
+                    val content = Modifier.weight(1f, fill = false)
+                    val scrollingContent = if (request.centered) content else content.verticalScroll(rememberScrollState())
+                    Column(scrollingContent) {
                         if (!pinDetails) header()
                         request.content(this)
                         if (!pinDetails) request.footer?.invoke()

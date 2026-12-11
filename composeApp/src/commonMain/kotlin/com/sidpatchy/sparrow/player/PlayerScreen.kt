@@ -50,8 +50,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.sidpatchy.sparrow.extensions.*
 import com.sidpatchy.sparrow.opensubsonic.*
 import com.sidpatchy.sparrow.sparrow_player.generated.resources.*
@@ -199,7 +197,7 @@ internal fun Art(
 
 @Composable
 private fun DetailArtwork(
-    c: PlayerController, client: OpenSubsonicClient, id: String?, title: String, person: Boolean = false,
+    client: OpenSubsonicClient, id: String?, title: String, person: Boolean = false,
 ) {
     var open by remember(id) { mutableStateOf(false) }
     val label = if (person) "Artist portrait" else "Album cover"
@@ -212,30 +210,12 @@ private fun DetailArtwork(
         person = person,
     )
     if (!open || id == null) return
-    DisposableEffect(c) {
-        c.dialogOpen = true
-        onDispose { c.dialogOpen = false }
-    }
-    TextEntryModal {
-        Dialog(
-            onDismissRequest = { open = false },
-            properties = DialogProperties(usePlatformDefaultWidth = false),
+    ContextSheet(title, dismiss = { open = false }, centered = true) {
+        BoxWithConstraints(
+            Modifier.fillMaxWidth().padding(12.dp),
+            contentAlignment = Alignment.Center,
         ) {
-            BoxWithConstraints(Modifier.padding(16.dp), contentAlignment = Alignment.Center) {
-                val size = minOf(maxWidth, (maxHeight - 84.dp).coerceAtLeast(0.dp), 680.dp)
-                val closeFocus = remember { FocusRequester() }
-                LaunchedEffect(Unit) { closeFocus.requestFocus() }
-                Surface(shape = RoundedCornerShape(14.dp), color = Color(0xFF171717)) {
-                    Column(Modifier.width(size), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(
-                            title, Modifier.padding(12.dp), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            color = TextPrimary, fontWeight = FontWeight.SemiBold,
-                        )
-                        Art(client, id, Modifier.size(size), person, ContentScale.Fit, label)
-                        TextButton({ open = false }, Modifier.focusRequester(closeFocus)) { Text("Close") }
-                    }
-                }
-            }
+            Art(client, id, Modifier.size(minOf(maxWidth, maxHeight)), person, ContentScale.Fit, label)
         }
     }
 }
@@ -1281,7 +1261,7 @@ private fun ArtistDetail(c: PlayerController, client: OpenSubsonicClient, artist
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(15.dp),
             ) {
-                DetailArtwork(c, client, artist.coverArt, artist.displayName, person = true)
+                DetailArtwork(client, artist.coverArt, artist.displayName, person = true)
                 Column(
                     Modifier.weight(1f).heightIn(min = 142.dp),
                     verticalArrangement = Arrangement.SpaceBetween,
@@ -1400,7 +1380,7 @@ private fun AlbumDetail(c: PlayerController, client: OpenSubsonicClient, album: 
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(15.dp),
             ) {
-                DetailArtwork(c, client, album.coverArt, album.name)
+                DetailArtwork(client, album.coverArt, album.name)
                 Column(
                     Modifier.weight(1f).heightIn(min = 142.dp),
                     verticalArrangement = Arrangement.SpaceBetween,
