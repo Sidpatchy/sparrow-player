@@ -1,5 +1,6 @@
 package com.sidpatchy.sparrow.player
 
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -15,6 +16,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -33,11 +35,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sidpatchy.sparrow.opensubsonic.Artist
 import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 
 internal val LocalArtistIndexScrubbing = staticCompositionLocalOf { false }
 private val letters = "#ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 private val maxSlotHeight = 12.dp
+private val fanEasing = CubicBezierEasing(.30f, 0f, .32f, 1.10f)
 
 internal fun artistSectionStarts(artists: List<Artist>, romanized: Boolean): IntArray {
     val starts = IntArray(letters.length) { -1 }
@@ -70,8 +77,11 @@ internal fun ArtistIndex(dockInset: Dp, starts: IntArray, onJump: (Int) -> Unit)
 
 @Composable
 private fun TouchArtistIndex(modifier: Modifier, starts: IntArray, onJump: (Int) -> Unit) {
-    var touch by remember { mutableStateOf<Offset?>(null) }
+    val scope = rememberCoroutineScope()
+    val motion = remember { ArtistIndexMotion() }
     val jump by rememberUpdatedState(onJump)
+    val reduceMotion = reducedMotion()
+    val useReducedMotion by rememberUpdatedState(reduceMotion)
     val inward = if (LocalLayoutDirection.current == LayoutDirection.Ltr) -1f else 1f
     val measurer = rememberTextMeasurer(cacheSize = letters.length)
     val style = LocalTextStyle.current.copy(fontSize = 10.sp, lineHeight = 11.sp, fontWeight = FontWeight.SemiBold)
@@ -86,9 +96,10 @@ private fun TouchArtistIndex(modifier: Modifier, starts: IntArray, onJump: (Int)
                 if (resting.slotHeight <= 0f || down.position.y !in resting.top..resting.bottom)
                     return@awaitEachGesture
                 down.consume()
+                motion.press(scope, down.position, useReducedMotion)
                 var lastSlot = -1
                 fun move(position: Offset) {
-                    touch = position
+                    motion.move(position)
                     val slot = resting.slotAt(position.y).toInt().coerceAtMost(letters.lastIndex)
                     if (slot == lastSlot) return
                     lastSlot = slot
@@ -104,7 +115,7 @@ private fun TouchArtistIndex(modifier: Modifier, starts: IntArray, onJump: (Int)
                         if (!change.pressed) break
                     }
                 } finally {
-                    touch = null
+                    motion.release()
                 }
             }
         },
@@ -136,11 +147,20 @@ private fun TouchArtistIndex(modifier: Modifier, starts: IntArray, onJump: (Int)
         Canvas(Modifier.matchParentSize()) {
             val resting = RestingRail(size.height, maxSlotHeight.toPx())
             if (resting.slotHeight <= 0f) return@Canvas
-            val contact = touch
+            val frame = motion.frame
+            val contact = frame?.position
             val slot = contact?.let { resting.slotAt(it.y) }
             val selected = slot?.toInt()?.coerceAtMost(letters.lastIndex)
+            val distances = FloatArray(letters.length) { i ->
+                if (slot == null) Float.POSITIVE_INFINITY else abs(i + .5f - slot)
+            }
             val weights = FloatArray(letters.length) { i ->
-                if (slot == null) 0f else focusWeight(abs(i + .5f - slot))
+                if (frame == null || reduceMotion) 0f else {
+                    // Nearby letters unfold after the leading letter, with the same distance-based falloff.
+                    val delay = (distances[i] * .15f).coerceAtMost(.40f)
+                    val progress = ((frame.progress - delay) / (1f - delay)).coerceIn(0f, 1f)
+                    focusWeight(distances[i]) * fanEasing.transform(progress)
+                }
             }
             val focusedHeight = 32.dp.toPx()
             // Give the focused letters space first, compressing the rest on short screens.
@@ -160,27 +180,86 @@ private fun TouchArtistIndex(modifier: Modifier, starts: IntArray, onJump: (Int)
             glyphs.forEachIndexed { i, glyph ->
                 val weight = weights[i]
                 val height = heights[i]
-                val focused = i == selected
-                val center = Offset(centerX + inward * (104.dp.toPx() + inwardDrag) * weight, top + height / 2f)
+                val center = Offset(centerX + inward * (88.dp.toPx() + inwardDrag) * weight, top + height / 2f)
                 top += height
                 val glyphScale = minOf(1f + 1.4f * weight, height / glyph.size.height)
-                if (weight > 0f) {
+                val staticHighlight = reduceMotion && i == selected
+                val badgeAlpha = if (staticHighlight) .95f else (weight * 1.4f).coerceAtMost(.98f)
+                if (badgeAlpha > 0f) {
                     val width = minOf(34.dp.toPx(), glyph.size.width * glyphScale + 14.dp.toPx())
+                    val emphasis = if (staticHighlight) 1f else (1f - distances[i]).coerceAtLeast(0f)
                     drawRoundRect(
-                        color = if (focused) Color(0xff484848) else Color(0xff171717),
+                        color = lerp(Color(0xff171717), Color(0xff484848), emphasis),
                         topLeft = center - Offset(width / 2f, height / 2f),
                         size = Size(width, height),
                         cornerRadius = CornerRadius(8.dp.toPx()),
-                        alpha = (weight * 1.4f).coerceAtMost(.98f),
+                        alpha = badgeAlpha,
                     )
                 }
-                val alpha = if (starts[i] >= 0) .60f + .40f * weight else .32f + .56f * weight
+                val brightness = if (staticHighlight) 1f else weight.coerceAtMost(1f)
+                val alpha = if (starts[i] >= 0) .60f + .40f * brightness else .32f + .56f * brightness
                 scale(glyphScale, glyphScale, center) {
                     drawText(glyph, color = TextPrimary.copy(alpha = alpha),
                         topLeft = center - Offset(glyph.size.width / 2f, glyph.size.height / 2f))
                 }
             }
         }
+    }
+}
+
+private class ArtistIndexMotion {
+    data class Frame(val position: Offset, val progress: Float)
+
+    var frame by mutableStateOf<Frame?>(null)
+        private set
+    private var target = Offset.Zero
+    private var held = false
+    private var animation: Job? = null
+
+    fun press(scope: CoroutineScope, position: Offset, reduceMotion: Boolean) {
+        target = position
+        held = true
+        animation?.cancel()
+        val previous = frame
+        animation = scope.launch {
+            val openMs = if (reduceMotion) 0L else 145L
+            val holdMs = if (reduceMotion) 145L else 55L
+            val closeMs = if (reduceMotion) 0L else 145L
+            val initialProgress = previous?.progress ?: 0f
+            var center = previous?.position ?: position
+            var now = withFrameMillis { it }
+            val start = now
+            var lastFrame = now
+            var closeAt: Long? = null
+            while (true) {
+                val elapsed = now - start
+                if (!held && closeAt == null) closeAt = maxOf(openMs, elapsed) + holdMs
+                val closing = closeAt
+                if (closing != null && elapsed >= closing + closeMs) {
+                    frame = null
+                    break
+                }
+                val progress = when {
+                    reduceMotion -> 1f
+                    closing != null && elapsed >= closing -> 1f - (elapsed - closing).toFloat() / closeMs
+                    else -> initialProgress + (1f - initialProgress) * (elapsed.toFloat() / openMs).coerceAtMost(1f)
+                }
+                // Follow the finger without teleporting the fan when a new tap interrupts the return.
+                val follow = if (reduceMotion) 1f else 1f - exp(-(now - lastFrame) / 22f)
+                center += (target - center) * follow
+                frame = Frame(center, progress)
+                lastFrame = now
+                now = withFrameMillis { it }
+            }
+        }
+    }
+
+    fun move(position: Offset) {
+        target = position
+    }
+
+    fun release() {
+        held = false
     }
 }
 
