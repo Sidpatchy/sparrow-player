@@ -15,6 +15,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -22,6 +23,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sidpatchy.sparrow.extensions.*
 import com.sidpatchy.sparrow.opensubsonic.Album
+import com.sidpatchy.sparrow.opensubsonic.ArtworkSourceLink
 import com.sidpatchy.sparrow.opensubsonic.OpenSubsonicClient
 import com.sidpatchy.sparrow.opensubsonic.Track
 import kotlinx.coroutines.CancellationException
@@ -90,6 +92,7 @@ internal fun MetadataEditorSheet(c: PlayerController, client: OpenSubsonicClient
     var selectedTrack by remember(target) { mutableStateOf(target.trackId) }
     var matchTrack by remember(target) { mutableStateOf<String?>(null) }
     var artwork by remember(target) { mutableStateOf<ArtworkDraft?>(null) }
+    var artworkLinks by remember(target) { mutableStateOf(emptyList<ArtworkSourceLink>()) }
     var settings by remember(target) { mutableStateOf(MetadataSettings()) }
     var tagPreview by remember(target) { mutableStateOf<Pair<String, TagPreview>?>(null) }
     var merge by remember(target) { mutableStateOf(false) }
@@ -385,10 +388,15 @@ internal fun MetadataEditorSheet(c: PlayerController, client: OpenSubsonicClient
                     }
                 }
                 MetadataPage.Artwork -> {
+                    val expandedSearch = "sparrowArtworkSources" in c.capabilities
+                    val searchLabel = "Looking for online artwork…"
                     MetadataArtwork(
                         client, data, cover, artworkName, scopeLabel, artwork, busy,
                         canUpload = modern || artistEditor,
                         canSearch = "sparrowOnlineArtwork" in c.capabilities,
+                        canUseBandcamp = expandedSearch && albumEditor,
+                        searching = operation == searchLabel,
+                        links = artworkLinks,
                         choose = {
                             run("Opening image picker…") {
                                 chooseMetadataImage()?.let { bytes ->
@@ -398,14 +406,35 @@ internal fun MetadataEditorSheet(c: PlayerController, client: OpenSubsonicClient
                                 }
                             }
                         },
-                        search = {
-                            run("Looking for online artwork…") {
-                                var scan = api.refreshMetadata(data.scope, data.id)
-                                while (scan.scanning) { delay(1000); scan = client.scanStatus() }
+                        search = { bandcamp ->
+                            run(searchLabel) {
+                                artworkLinks = emptyList()
+                                var scan = if (expandedSearch) api.findArtwork(data.scope, data.id, bandcamp)
+                                    else api.refreshMetadata(data.scope, data.id)
+                                val startedAt = scan.startedAt
+                                while (scan.scanning) {
+                                    delay(1200)
+                                    scan = if (expandedSearch) api.scanReport() else client.scanStatus()
+                                    if (scan.startedAt != startedAt && startedAt != 0L) break
+                                    if (expandedSearch) {
+                                        artworkLinks = scan.artworkLinks
+                                        accept(api.metadata(data.scope, data.id))
+                                    }
+                                }
                                 val loaded = api.metadata(data.scope, data.id)
                                 accept(loaded)
-                                status = scan.error ?: if (loaded.artworkOptions.isEmpty())
-                                    "No matching artwork found. You can still choose an image." else "Select an image to preview it."
+                                val sameSearch = scan.startedAt == startedAt || startedAt == 0L
+                                if (sameSearch) artworkLinks = scan.artworkLinks
+                                val issues = if (sameSearch && expandedSearch) scan.issues.map { it.reason }.distinct()
+                                    else emptyList()
+                                val guidance = when {
+                                    loaded.artworkOptions.isNotEmpty() -> "Select an image to preview it."
+                                    issues.isNotEmpty() -> "No choices found from the sources that responded."
+                                    bandcamp != null -> "This page didn’t provide matching artwork for this release."
+                                    else -> "No matching artwork found. You can still choose an image."
+                                }
+                                status = if (issues.isNotEmpty()) "$guidance ${issues.joinToString("; ")}."
+                                    else scan.error ?: guidance
                             }
                         },
                         select = { artwork = ArtworkDraft.Online(it) },
@@ -566,8 +595,12 @@ private fun TrackWorkspace(
 private fun MetadataArtwork(
     client: OpenSubsonicClient, data: CatalogMetadata, cover: String?, name: String,
     scope: String?, draft: ArtworkDraft?, busy: Boolean, canUpload: Boolean, canSearch: Boolean,
-    choose: () -> Unit, search: () -> Unit, select: (ArtworkOption) -> Unit, restore: () -> Unit, clear: () -> Unit,
+    canUseBandcamp: Boolean, searching: Boolean, links: List<ArtworkSourceLink>,
+    choose: () -> Unit, search: (String?) -> Unit, select: (ArtworkOption) -> Unit, restore: () -> Unit, clear: () -> Unit,
 ) {
+    var showBandcamp by remember(data.id) { mutableStateOf(false) }
+    var bandcampUrl by remember(data.id) { mutableStateOf("") }
+    val uriHandler = LocalUriHandler.current
     MetadataSection("Change $name", scope ?: "Choose an image and preview it before saving") {
         Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             val frame = Modifier.size(116.dp).clip(RoundedCornerShape(7.dp))
@@ -586,10 +619,16 @@ private fun MetadataArtwork(
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             if (canUpload) FlatButton("Choose image…", choose, enabled = !busy, primary = true)
-            if (canSearch) FlatButton("Search online", search, enabled = !busy)
+            if (canSearch) FlatButton("Search online", { search(null) }, enabled = !busy)
+            if (canUseBandcamp) FlatButton("Use Bandcamp link", { showBandcamp = !showBandcamp }, enabled = !busy)
             if (data.uploadedArtwork || data.overridePortrait || data.selectedArtwork != null)
                 FlatButton("Restore original $name", restore, enabled = !busy && draft != ArtworkDraft.Restore)
             if (draft != null) TextButton(clear, enabled = !busy) { Text("Cancel preview") }
+        }
+        if (showBandcamp && canUseBandcamp) {
+            SparrowTextField("artwork-bandcamp-url", bandcampUrl, { bandcampUrl = it }, "Bandcamp release URL",
+                kind = TextEntryKind.Url, enabled = !busy)
+            FlatButton("Check link", { search(bandcampUrl.trim()) }, enabled = !busy && bandcampUrl.isNotBlank())
         }
         if (canUpload) Text("JPEG, PNG or GIF · up to 12 MB · saved to Sparrow only", color = Muted, fontSize = 12.sp)
         if (!canUpload) Text("Update your Sparrow server to upload an album cover.", color = Muted, fontSize = 13.sp)
@@ -600,11 +639,16 @@ private fun MetadataArtwork(
                 val selected = (draft as? ArtworkDraft.Online)?.option?.id == option.id
                 Column(Modifier.width(118.dp).clip(RoundedCornerShape(7.dp))
                     .background(Color.White.copy(alpha = if (selected) .15f else .04f))
-                    .clickable(enabled = !busy, role = Role.Button) { select(option) }.padding(7.dp)) {
+                    .clickable(enabled = !busy || searching, role = Role.Button) { select(option) }.padding(7.dp)) {
                     Art(client, option.coverArt, Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(5.dp)))
                     Text(option.label, fontSize = 12.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
                 }
             }
+        }
+    }
+    if (links.isNotEmpty()) MetadataSection("Linked sources", "Open the source in your browser") {
+        for (link in links) {
+            TextButton({ uriHandler.openUri(link.url) }) { Text(link.label) }
         }
     }
 }

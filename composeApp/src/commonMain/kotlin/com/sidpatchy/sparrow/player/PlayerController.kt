@@ -3058,11 +3058,12 @@ class PlayerController(
 
     fun scan() = task { scanStatus = requireNotNull(client).startScan() }
 
-    internal fun fetchMissingMetadata() = task {
+    internal fun fetchMissingMetadata(artworkOnly: Boolean = false) = task {
         val conn = requireNotNull(client)
         metadataRefreshStarting = true
         try {
-            val started = SparrowClient(conn).refreshMetadata()
+            val api = SparrowClient(conn)
+            val started = if (artworkOnly) api.findArtwork() else api.refreshMetadata()
             scanStatus = started.copy(operation = "metadata")
             if (!started.scanning) reloadMetadata()
         } finally {

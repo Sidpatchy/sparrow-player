@@ -43,10 +43,13 @@ internal fun MetadataServerSettings(client: OpenSubsonicClient, controller: Play
                 Column(Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     FlatButton(
                         "Fetch missing metadata and artwork",
-                        controller::fetchMissingMetadata,
+                         { controller.fetchMissingMetadata() },
                         Modifier.fillMaxWidth(),
                         enabled = !busy && !controller.busy && status?.scanning != true,
                     )
+                    if ("sparrowArtworkSources" in controller.capabilities)
+                        FlatButton("Find missing artwork", { controller.fetchMissingMetadata(artworkOnly = true) },
+                            Modifier.fillMaxWidth(), enabled = !busy && !controller.busy && status?.scanning != true)
                     if (controller.metadataRefreshStarting) {
                         LinearProgressIndicator(Modifier.fillMaxWidth())
                         Text("Starting metadata refresh…", fontSize = 13.sp)
@@ -123,6 +126,10 @@ private fun MetadataRefreshReport(status: ScanStatus, now: Long) {
             color = Muted, fontSize = 13.sp)
     }
     status.metadataChecked?.let { Text("$it items checked in total", fontSize = 13.sp) }
+    status.artworkSummary?.let {
+        Text("${it.found} filled · ${it.needsChoice} need a choice · ${it.noImage} no image · " +
+            "${it.unavailable} provider unavailable", fontSize = 13.sp)
+    }
     if (status.startedAt > 0L) {
         val end = if (status.scanning) now else status.finishedAt
         Text("Elapsed: ${duration((end - status.startedAt).coerceAtLeast(0L))}", fontSize = 13.sp)
