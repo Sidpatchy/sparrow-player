@@ -13,6 +13,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Slider
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Alignment
@@ -27,9 +28,21 @@ import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.use
+import com.sidpatchy.sparrow.opensubsonic.Artist
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.http.encodedPath
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 
 @OptIn(ExperimentalComposeUiApi::class)
 class PlayerSwipeTest {
@@ -127,6 +140,60 @@ class PlayerSwipeTest {
                 previous = next
             }
             assertEquals(480, previous)
+        }
+    }
+
+    @Test
+    fun artistReleasesScrollBehindTheDockAndFinishAboveIt() = runBlocking {
+        val albums = (1..10).joinToString { """{"id":"$it","name":"Album $it","year":2000}""" }
+        val http = HttpClient(MockEngine { request ->
+            val body = when (request.url.encodedPath.substringAfterLast('/').substringBefore('.')) {
+                "getOpenSubsonicExtensions" -> ""","openSubsonicExtensions":[]"""
+                "getUser" -> ""","user":{"username":"listener"}"""
+                "getAlbumList2" -> ""","albumList2":{}"""
+                "getPlayQueue" -> ""","playQueue":{}"""
+                "getArtist" -> ""","artist":{"id":"artist","name":"Artist","album":[$albums]}"""
+                else -> ""
+            }
+            respond("""{"subsonic-response":{"status":"ok"$body}}""")
+        })
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val controller = PlayerController(scope, http, NativeAudioEngine()) {}
+        try {
+            controller.login("https://sparrow.example", "listener", "fixture", apiKey = true)
+            withTimeout(5_000) { while (controller.busy) yield() }
+            controller.openArtist(Artist("artist", "Artist"))
+            withTimeout(5_000) { while (controller.busy) yield() }
+            assertNull(controller.error)
+            assertEquals(10, controller.albums.size)
+            ImageComposeScene(320, 480) {
+                CompositionLocalProvider(
+                    LocalIosPlayer provides true,
+                    LocalIosDock provides { modifier, _ ->
+                        Box(modifier.height(iosTabHeight).background(Color.Black.copy(alpha = .2f)))
+                    },
+                ) { PlayerScreen(controller, "") }
+            }.use { scene ->
+                fun titleVisible(startRow: Int, endRow: Int) = scene.render().use { image ->
+                    val pixels = image.toComposeImageBitmap().toPixelMap()
+                    (startRow until endRow).any { y ->
+                        (90..155).any { x ->
+                            val color = pixels[x, y]
+                            color.red > .7f && color.green > .7f && color.blue > .7f
+                        }
+                    }
+                }
+                assertTrue(titleVisible(401, 470), "Releases should still be drawn under the translucent dock")
+                repeat(8) {
+                    scene.swipe(Offset(170f, 345f), Offset(170f, 88f))
+                    scene.render().close()
+                }
+                assertTrue(titleVisible(320, 375), "The last release should be visible above the dock")
+                assertTrue(!titleVisible(401, 470), "Bottom scroll padding should lift the last release clear of the dock")
+            }
+        } finally {
+            scope.cancel()
+            http.close()
         }
     }
 

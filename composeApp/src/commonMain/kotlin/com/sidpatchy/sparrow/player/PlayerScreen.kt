@@ -367,9 +367,13 @@ fun PlayerScreen(
                     LocalContextSheetState provides sheets,
                     LocalStatusTooltipState provides statusTooltips,
                 ) {
+                    val nativeDock = LocalIosDock.current
+                    val edgeToEdgeArtists = nativeDock != null && connection != null &&
+                        !controller.restoring && controller.artistBrowsing
                     PlayerViewport(
                         if (!expanded && detailCover != null) detailTheme else theme,
                         controller.music.preferences.backgroundSaturation,
+                        edgeToEdgeArtists,
                         Modifier.fillMaxSize().focusRequester(playerFocus).focusable().pointerInput(
                             controller
                         ) {
@@ -381,7 +385,8 @@ fun PlayerScreen(
                                 }
                             }
                         }
-                    ) {
+                    ) { homeIndicatorInset ->
+                        val aboveHomeIndicator = Modifier.padding(bottom = homeIndicatorInset)
                         if (controller.restoring) {
                             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                 Column(horizontalAlignment = Alignment.CenterHorizontally,
@@ -404,7 +409,6 @@ fun PlayerScreen(
                         } else if (connection == null) Login(controller, initialServer)
                         else {
                             SharedTransitionLayout(Modifier.fillMaxSize()) {
-                                val nativeDock = LocalIosDock.current
                                 val displacement = remember { mutableFloatStateOf(0f) }
                                 val browse = updateTransition(!expanded || current == null, label = "Browse")
                                 browse.AnimatedVisibility(
@@ -414,7 +418,7 @@ fun PlayerScreen(
                                     modifier = Modifier.fillMaxSize(),
                                 ) {
                                     val visibility = this
-                                    val dockHeight = iosTabHeight + iosDockSpacing +
+                                    val dockInset = homeIndicatorInset + iosTabHeight + iosDockSpacing +
                                         (if (current == null) 0.dp else iosMiniHeight + iosDockSpacing)
                                     Box(
                                         Modifier.fillMaxSize()
@@ -444,7 +448,7 @@ fun PlayerScreen(
                                                             Modifier.fillMaxWidth().height(2.dp)
                                                         )
                                                     Box(Modifier.weight(1f).fillMaxWidth()) {
-                                                        Content(controller, connection, if (nativeDock != null) dockHeight else 0.dp)
+                                                        Content(controller, connection, if (nativeDock != null) dockInset else 0.dp)
                                                     }
                                                 }
                                             }
@@ -471,8 +475,16 @@ fun PlayerScreen(
                                                 connection,
                                                 current.coverArt,
                                                 Modifier.align(Alignment.BottomStart)
+                                                    .then(aboveHomeIndicator)
                                                     .then(iosMiniCoverEndpoint(visibility, expanded)),
                                             )
+                                        }
+                                        // The gesture area still paints the grid, but doesn't start item taps.
+                                        if (homeIndicatorInset > 0.dp) {
+                                            Spacer(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                                                .height(homeIndicatorInset).pointerInput(Unit) {
+                                                    awaitPointerEventScope { while (true) awaitPointerEvent() }
+                                                })
                                         }
                                     }
                                 }
@@ -494,6 +506,7 @@ fun PlayerScreen(
                                     }
                                     Box(
                                         Modifier.fillMaxSize()
+                                            .then(aboveHomeIndicator)
                                             .then(if (ios && !reduceMotion) playerDismissMotion(displacement) else Modifier)
                                             .then(
                                                 if (!expanded || sheetOpen)
@@ -526,7 +539,8 @@ fun PlayerScreen(
                                 if (nativeDock != null && !sheetOpen && !controller.dialogOpen && controller.error == null) {
                                     val appearance = browse.dockAppearance(displacement.floatValue, moveCover, isTransitionActive, reduceMotion)
                                     if (appearance.opacity > 0f)
-                                        nativeDock(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = iosDockSpacing),
+                                        nativeDock(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                                            .padding(bottom = iosDockSpacing + homeIndicatorInset),
                                             appearance)
                                 }
                             }
@@ -543,13 +557,15 @@ fun PlayerScreen(
                                     },
                                 )
                             }
-                        controller.metadataTarget?.let { target ->
-                            controller.client?.let { client ->
-                                MetadataEditorSheet(controller, client, target)
+                        Box(aboveHomeIndicator) {
+                            controller.metadataTarget?.let { target ->
+                                controller.client?.let { client ->
+                                    MetadataEditorSheet(controller, client, target)
+                                }
                             }
+                            if (sheetOpen) TextEntryModal { ContextSheetOverlay(sheets) }
+                            if (!sheetOpen) StatusTooltipOverlay(statusTooltips)
                         }
-                        if (sheetOpen) TextEntryModal { ContextSheetOverlay(sheets) }
-                        if (!sheetOpen) StatusTooltipOverlay(statusTooltips)
                     }
                 }
             }
@@ -580,13 +596,23 @@ internal fun SharedTransitionScope.iosMiniCoverEndpoint(
 private fun PlayerViewport(
     theme: ArtworkTheme,
     saturation: Int,
+    edgeToEdgeArtists: Boolean,
     controls: Modifier,
-    content: @Composable BoxScope.() -> Unit,
+    content: @Composable BoxScope.(homeIndicatorInset: Dp) -> Unit,
 ) {
     Box(Modifier.fillMaxSize()) {
         ArtworkBackdrop(theme, saturation)
-        val insets = if (LocalIosPlayer.current) Modifier.safeDrawingPadding().imePadding() else Modifier
-        Box(insets.then(controls), content = content)
+        val safe = WindowInsets.safeDrawing
+        val insets = when {
+            edgeToEdgeArtists -> Modifier
+                .windowInsetsPadding(safe.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top))
+                .imePadding()
+            LocalIosPlayer.current -> Modifier.safeDrawingPadding().imePadding()
+            else -> Modifier
+        }
+        val homeIndicatorInset = if (edgeToEdgeArtists)
+            safe.exclude(WindowInsets.ime).asPaddingValues().calculateBottomPadding() else 0.dp
+        Box(insets.then(controls)) { content(homeIndicatorInset) }
     }
 }
 
@@ -751,10 +777,15 @@ private fun BottomNavigation(c: PlayerController) {
     }
 }
 
+private val PlayerController.artistBrowsing: Boolean
+    get() = selectedAlbum == null && (selectedArtist != null || page == "Artists" && selectedPlaylist == null)
+
 @Composable
 private fun Content(c: PlayerController, client: OpenSubsonicClient, dockInset: Dp) {
-    if (c.page == "Artists" && c.selectedArtist == null && c.selectedAlbum == null && c.selectedPlaylist == null) {
-        Artists(c, client, dockInset)
+    if (c.artistBrowsing) {
+        val artist = c.selectedArtist
+        if (artist == null) Artists(c, client, dockInset)
+        else ArtistDetail(c, client, artist, dockInset)
         return
     }
     Box(Modifier.fillMaxSize().padding(bottom = dockInset)) {
@@ -769,7 +800,6 @@ private fun Content(c: PlayerController, client: OpenSubsonicClient, dockInset: 
 private fun BrowseContent(c: PlayerController, client: OpenSubsonicClient) {
     when {
         c.selectedAlbum != null -> AlbumDetail(c, client, c.selectedAlbum!!)
-        c.selectedArtist != null -> ArtistDetail(c, client, c.selectedArtist!!)
         c.selectedPlaylist != null ->
             c.selectedPlaylist?.let { list ->
                 Column {
@@ -1182,7 +1212,7 @@ private fun AlbumTile(
 }
 
 @Composable
-private fun ArtistDetail(c: PlayerController, client: OpenSubsonicClient, artist: Artist) {
+private fun ArtistDetail(c: PlayerController, client: OpenSubsonicClient, artist: Artist, dockInset: Dp) {
     val albums =
         (if (c.offline) c.albums else c.albums.distinctBy { it.sparrowAlbumGroupId ?: it.id })
             .sortedWith(
@@ -1228,7 +1258,7 @@ private fun ArtistDetail(c: PlayerController, client: OpenSubsonicClient, artist
         if (large) GridCells.Adaptive(150.dp) else GridCells.Fixed(1),
         Modifier.fillMaxSize(),
         state = remember(large) { LazyGridState() },
-        contentPadding = PaddingValues(15.dp),
+        contentPadding = PaddingValues(start = 15.dp, top = 15.dp, end = 15.dp, bottom = dockInset + 15.dp),
         horizontalArrangement = Arrangement.spacedBy(15.dp),
         verticalArrangement = Arrangement.spacedBy(15.dp),
     ) {
