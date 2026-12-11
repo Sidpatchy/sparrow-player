@@ -145,6 +145,8 @@ internal fun MetadataEditorSheet(c: PlayerController, client: OpenSubsonicClient
         c.refreshMetadata(if (albumEditor) target.id else data?.albumId)
     }
     fun change(data: CatalogMetadata, field: String, text: String?, restore: Boolean) {
+        status = null
+        error = null
         val key = data.scope to data.id
         val previous = drafts[key] ?: MetadataEdit(data.scope, data.id)
         val original = data.fields.getValue(field)
@@ -215,7 +217,14 @@ internal fun MetadataEditorSheet(c: PlayerController, client: OpenSubsonicClient
 
     ContextSheet(
         title,
-        { if (!busy) { if (dirty) discard = true else c.metadataTarget = null } },
+        {
+            if (!busy) when {
+                discard -> discard = false
+                tagPreview != null -> tagPreview = null
+                dirty -> discard = true
+                else -> c.metadataTarget = null
+            }
+        },
         expanded = true,
         header = {
             Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp)) {
@@ -235,7 +244,7 @@ internal fun MetadataEditorSheet(c: PlayerController, client: OpenSubsonicClient
                         TextButton(
                             { page = tab; if (tab == MetadataPage.Match) matchTrack = null },
                             Modifier.weight(1f),
-                            enabled = !busy,
+                            enabled = !busy && !discard && tagPreview == null,
                             contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
                         ) { Text(name, color = if (page == tab) TextPrimary else Muted,
                             fontWeight = if (page == tab) FontWeight.Bold else FontWeight.Normal) }
@@ -251,7 +260,28 @@ internal fun MetadataEditorSheet(c: PlayerController, client: OpenSubsonicClient
                 }
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 13.sp) }
                 status?.let { Text(it, color = TextPrimary, fontSize = 13.sp) }
-                if (page == MetadataPage.Artwork && artwork != null && data != null) {
+                val filePreview = tagPreview
+                if (discard) {
+                    Text("Discard unsaved changes?", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FlatButton("Keep editing", { discard = false }, Modifier.weight(1f), primary = true)
+                        FlatButton("Discard changes", { c.metadataTarget = null }, Modifier.weight(1f))
+                    }
+                } else if (filePreview != null) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FlatButton("Back", { tagPreview = null }, Modifier.weight(1f), enabled = !busy)
+                        FlatButton("Write tags", {
+                            run("Writing saved tags…") {
+                                val (id, preview) = filePreview
+                                api.writeTags(id, preview.token)
+                                tagPreview = null
+                                accept(api.metadata("track", id))
+                                status = "Tags written to file"
+                                c.refreshMetadata(if (albumEditor) target.id else data?.albumId)
+                            }
+                        }, Modifier.weight(1f), enabled = !busy, primary = true)
+                    }
+                } else if (page == MetadataPage.Artwork && artwork != null && data != null) {
                     FlatButton(
                         if (artwork == ArtworkDraft.Restore) "Restore original $artworkName" else "Save $artworkName",
                         {
@@ -290,6 +320,15 @@ internal fun MetadataEditorSheet(c: PlayerController, client: OpenSubsonicClient
         }
         Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            val filePreview = tagPreview?.second
+            if (filePreview != null) {
+                MetadataSection("Write tags to music file?", "This replaces tags in the indexed file below.") {
+                    Text(filePreview.path, fontSize = 12.sp)
+                    for ((field, value) in filePreview.fields)
+                        Text("${labels[field] ?: field}: ${filePreview.before[field].orEmpty()} → $value", fontSize = 13.sp)
+                }
+                return@Column
+            }
             @Composable
             fun Fields(item: CatalogMetadata, keys: List<String>) {
                 MetadataFields(item, keys, drafts[item.scope to item.id], !busy,
@@ -398,39 +437,6 @@ internal fun MetadataEditorSheet(c: PlayerController, client: OpenSubsonicClient
         }
     }
 
-    if (discard) SparrowAlertDialog(
-        onDismissRequest = { discard = false },
-        title = { Text("Discard unsaved changes?") },
-        text = { Text("Your saved library details and artwork will stay as they are.") },
-        confirmButton = { TextButton({ discard = false; c.metadataTarget = null }) { Text("Discard changes") } },
-        dismissButton = { TextButton({ discard = false }) { Text("Keep editing") } },
-    )
-    tagPreview?.let { (id, preview) ->
-        SparrowAlertDialog(
-            onDismissRequest = { if (!busy) tagPreview = null },
-            title = { Text("Write tags to music file?") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                    Text(preview.path, fontSize = 12.sp)
-                    for ((field, value) in preview.fields)
-                        Text("${labels[field] ?: field}: ${preview.before[field].orEmpty()} → $value", fontSize = 13.sp)
-                    error?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 13.sp) }
-                }
-            },
-            confirmButton = {
-                TextButton({
-                    run("Writing saved tags…") {
-                        api.writeTags(id, preview.token)
-                        tagPreview = null
-                        accept(api.metadata("track", id))
-                        status = "Tags written to file"
-                        c.refreshMetadata(if (albumEditor) target.id else data?.albumId)
-                    }
-                }, enabled = !busy) { Text("Write tags") }
-            },
-            dismissButton = { TextButton({ tagPreview = null }, enabled = !busy) { Text("Cancel") } },
-        )
-    }
 }
 
 private fun Int?.orZero() = this ?: 0

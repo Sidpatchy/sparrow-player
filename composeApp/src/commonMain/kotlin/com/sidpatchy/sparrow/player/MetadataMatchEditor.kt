@@ -48,7 +48,23 @@ internal fun MetadataMatchEditor(
         preview = api.metadataMatch(item.scope, item.id, matchId)
     }
     val comparison = preview
-    if (comparison != null) {
+    if (remove) {
+        MetadataSection(if (item.matchId != null) "Remove online match?" else "Keep local metadata?") {
+            Text("Sparrow will use local metadata and stop automatically matching this $label. " +
+                (if (item.versions > 1) "Shared details apply to all ${item.versions} versions. " else "") +
+                "You can choose a new match later.", color = Muted, fontSize = 13.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlatButton("Cancel", { remove = false }, Modifier.weight(1f), enabled = !busy)
+                FlatButton("Keep local metadata", {
+                    run("Keeping local metadata…") {
+                        val value = api.setMetadataMatch(item.scope, item.id)
+                        remove = false
+                        saved(value)
+                    }
+                }, Modifier.weight(1f), enabled = !busy && !dirty, primary = true)
+            }
+        }
+    } else if (comparison != null) {
         TextButton({ preview = null }, enabled = !busy) { Text("Back to search") }
         MetadataSection("Compare match", "MusicBrainz · $label") {
             MatchDescription(comparison.candidate)
@@ -128,23 +144,6 @@ internal fun MetadataMatchEditor(
             }
         }
     }
-    if (remove) SparrowAlertDialog(
-        onDismissRequest = { if (!busy) remove = false },
-        title = { Text(if (item.matchId != null) "Remove online match?" else "Keep local metadata?") },
-        text = {
-            Text("Sparrow will use local metadata and stop automatically matching this $label. " +
-                (if (item.versions > 1) "Shared details apply to all ${item.versions} versions. " else "") +
-                "You can choose a new match later.")
-        },
-        confirmButton = { TextButton({
-            run("Keeping local metadata…") {
-                val value = api.setMetadataMatch(item.scope, item.id)
-                remove = false
-                saved(value)
-            }
-        }, enabled = !busy) { Text("Keep local metadata") } },
-        dismissButton = { TextButton({ remove = false }, enabled = !busy) { Text("Cancel") } },
-    )
 }
 
 @Composable
