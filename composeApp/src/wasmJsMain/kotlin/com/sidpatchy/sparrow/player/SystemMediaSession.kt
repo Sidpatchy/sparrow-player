@@ -4,6 +4,15 @@ package com.sidpatchy.sparrow.player
 
 import androidx.compose.runtime.*
 import kotlin.io.encoding.Base64
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
+import kotlinx.browser.window
+import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+
+private val artworkToken = Regex("[a-f0-9-]{36}")
 
 @JsFun(
     """(callback) => {
@@ -41,11 +50,41 @@ private external fun mediaState(state: String, duration: Double, position: Doubl
 @Composable
 internal fun SystemMediaSession(controller: PlayerController) {
     val track = controller.current
-    var art by remember(track?.id, track?.coverArt) { mutableStateOf("") }
-    LaunchedEffect(track?.id, track?.coverArt, controller.offline) {
-        art = ""
-        track?.let { current ->
-            systemArtwork(controller, current)?.let { bytes ->
+    val cover = track?.coverArt
+    val client = controller.client
+    val offline = controller.offline
+    val needsHttpArtwork = remember {
+        val agent = window.navigator.userAgent
+        "Firefox/" in agent && "Linux" in agent && "Android" !in agent
+    }
+    val canIssueArtwork = "sparrowMediaArtwork" in controller.capabilities
+    var art by remember(client, cover, offline, canIssueArtwork) { mutableStateOf("") }
+    LaunchedEffect(client, cover, offline, canIssueArtwork) {
+        if (cover == null) return@LaunchedEffect
+        if (needsHttpArtwork) {
+            if (offline || client == null || !canIssueArtwork) return@LaunchedEffect
+            // Firefox fetches this URL anonymously and saves its own local copy for MPRIS.
+            var tried = false
+            var issuedAt: TimeMark? = null
+            snapshotFlow { controller.playing }.collect { playing ->
+                if (tried && (!playing || issuedAt?.elapsedNow()?.let { it < 4.minutes } == true))
+                    return@collect
+                tried = true
+                try {
+                    val response = client.call("createSparrowMediaArtwork", listOf("id" to cover), write = true)
+                    val token = response["mediaArtwork"]?.jsonObject?.get("token")?.jsonPrimitive?.content
+                    if (token != null && artworkToken.matches(token)) {
+                        art = "${client.baseUrl}/rest/media-artwork/$token"
+                        issuedAt = TimeSource.Monotonic.markNow()
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // System artwork is optional; playback can continue if requesting it fails.
+                }
+            }
+        } else {
+            systemArtwork(controller, track)?.let { bytes ->
                 val type =
                     if (
                         bytes.size > 3 &&
