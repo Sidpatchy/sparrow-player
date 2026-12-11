@@ -15,13 +15,19 @@ import org.w3c.dom.events.KeyboardEvent
 
 internal actual fun reducedMotion() = window.matchMedia("(prefers-reduced-motion: reduce)").matches
 
-internal actual val supportsNowPlayingLayouts: Boolean by lazy {
+private val isIPadBrowser: Boolean by lazy {
     val navigator = window.navigator
-    val agent = navigator.userAgent
     // iPadOS can request desktop sites and identify as a touch-capable Mac.
-    val ipad = "iPad" in agent || (navigator.platform == "MacIntel" && navigator.maxTouchPoints > 1)
-    ipad || !Regex("Android|iPhone|iPod|Mobile", RegexOption.IGNORE_CASE).containsMatchIn(agent)
+    "iPad" in navigator.userAgent || (navigator.platform == "MacIntel" && navigator.maxTouchPoints > 1)
 }
+
+private val isMobileBrowser: Boolean by lazy {
+    isIPadBrowser || Regex("Android|iPhone|iPod|Mobile", RegexOption.IGNORE_CASE)
+        .containsMatchIn(window.navigator.userAgent)
+}
+
+internal actual val supportsNowPlayingLayouts: Boolean
+    get() = isIPadBrowser || !isMobileBrowser
 
 @JsFun("() => globalThis.isSecureContext === true")
 private external fun browserSecureContext(): Boolean
@@ -118,9 +124,12 @@ fun main() {
             window.addEventListener("popstate", listener)
             onDispose { window.removeEventListener("popstate", listener) }
         }
-        CompositionLocalProvider(LocalDebugLogCopy provides { text ->
-            runCatching { window.navigator.clipboard.writeText(text).await() }.isSuccess
-        }) {
+        CompositionLocalProvider(
+            LocalArtistIndexScrubbing provides isMobileBrowser,
+            LocalDebugLogCopy provides { text ->
+                runCatching { window.navigator.clipboard.writeText(text).await() }.isSuccess
+            },
+        ) {
             PlayerScreen(controller, window.location.origin, navigation::update)
         }
     }

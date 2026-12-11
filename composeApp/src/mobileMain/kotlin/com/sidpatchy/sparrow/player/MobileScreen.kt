@@ -14,7 +14,11 @@ internal fun MobileScreen(
     ios: Boolean = false,
     navigation: ((Int, () -> Unit) -> Unit)? = null,
 ) {
-    CompositionLocalProvider(LocalMobilePlayer provides true, LocalIosPlayer provides ios) {
+    CompositionLocalProvider(
+        LocalMobilePlayer provides true,
+        LocalIosPlayer provides ios,
+        LocalArtistIndexScrubbing provides true,
+    ) {
         val frame = if (ios) Modifier else Modifier.background(Color(0xff111111)).safeDrawingPadding().imePadding()
         Box(Modifier.fillMaxSize().then(frame)) {
             PlayerScreen(c, initialServer = "", onNavigationChanged = navigation)

@@ -1066,7 +1066,7 @@ private fun Artists(c: PlayerController, client: OpenSubsonicClient, dockInset: 
             else c.artists.sortedBy { it.displayName(romanized).lowercase() }
         }
     val grid = remember { LazyGridState() }
-    val scope = rememberCoroutineScope()
+    val sectionStarts = remember(artists, romanized) { artistSectionStarts(artists, romanized) }
     Column(Modifier.fillMaxSize()) {
         Toolbar(
             c,
@@ -1112,31 +1112,7 @@ private fun Artists(c: PlayerController, client: OpenSubsonicClient, dockInset: 
                     }
                 }
             }
-            Column(
-                Modifier.width(20.dp).fillMaxHeight().padding(top = 10.dp, bottom = dockInset + 10.dp),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                (listOf('#') + ('A'..'Z')).forEach { letter ->
-                    Text(
-                        letter.toString(),
-                        fontSize = 10.sp,
-                        lineHeight = 11.sp,
-                        color = Muted,
-                        modifier =
-                            Modifier.clickable {
-                                val idx = artists.indexOfFirst {
-                                    if (letter == '#')
-                                        it.displayName(romanized).firstOrNull()?.let { ch ->
-                                            ch.uppercaseChar() !in 'A'..'Z'
-                                        } ?: true
-                                    else it.displayName(romanized).startsWith(letter, true)
-                                }
-                                if (idx >= 0) scope.launch { grid.scrollToItem(idx) }
-                            },
-                    )
-                }
-            }
+            ArtistIndex(dockInset, sectionStarts) { grid.requestScrollToItem(it) }
         }
     }
 }
