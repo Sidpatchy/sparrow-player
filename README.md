@@ -191,10 +191,11 @@ and cache transfers. Browser audio events include the play position, buffered
 time ahead and requests still in progress. The log survives a tab reload.
 It contains operation names rather than authenticated URLs or request bodies.
 
-**Settings → Source** shows the active endpoint. Linux players prefer a reachable
-local URL and fall back to the remote URL; administrators can advertise both
-and listeners can override them per device. The server identity is checked before
-connecting to an alternate URL. Browser sessions stay on their original origin.
+**Settings → Connection** shows the active endpoint and the addresses advertised
+by the server. In native apps, set **This device → Remote URL** to replace the
+server defaults, including after restart. If you also set **Local URL**, the app
+tries it first. Saving checks the server identity and signs in at the selected
+endpoint before changing the connection. Browser sessions stay on their original origin.
 **Settings → Appearance** controls background saturation, bottom tab labels,
 cover motion, artist release layout and grouping, and, on Linux, the system
 title bar. Artist pages default to a compact, newest-original-release-first

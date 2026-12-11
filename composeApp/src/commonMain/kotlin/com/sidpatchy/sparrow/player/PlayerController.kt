@@ -782,13 +782,7 @@ class PlayerController(
                     if (offline) error = "Playing saved music. Sign in again to reconnect."
                     return@task
                 }
-                val credentials =
-                    when (saved.credentialKind) {
-                        "password" -> Credentials.Password(saved.username, secret)
-                        "legacyPassword" -> Credentials.LegacyPassword(saved.username, secret)
-                        "apiKey" -> Credentials.ApiKey(secret)
-                        else -> return@task
-                    }
+                val credentials = saved.credentials(secret) ?: return@task
                 val initial = endpointClient(saved.server, credentials)
                 connect(preferredRoute(initial, saved), saved.username, identityHint = saved)
             }
@@ -810,6 +804,14 @@ class PlayerController(
         connectionUnavailable = false
         error = null
     }
+
+    private fun SavedConnection.credentials(secret: String): Credentials? =
+        when (credentialKind) {
+            "password" -> Credentials.Password(username, secret)
+            "legacyPassword" -> Credentials.LegacyPassword(username, secret)
+            "apiKey" -> Credentials.ApiKey(secret)
+            else -> null
+        }
 
     private fun unreachable(e: Exception) =
         e is TransportUnavailable || e is HttpFailure && e.status in 502..504
@@ -835,12 +837,17 @@ class PlayerController(
     private suspend fun preferredRoute(
         connection: OpenSubsonicClient,
         identity: SavedConnection,
+        routes: List<String> = identity.routeCandidates(),
+        rejectMismatchedServer: Boolean = false,
     ): OpenSubsonicClient {
         if (!nativeClient || identity.serverId.isBlank()) return connection
         var authFailure: Exception? = null
-        for (url in
-            listOf(identity.localRoute(), identity.remoteRoute(), identity.server).distinct()) {
-            if (verifiedRoute(url, identity.serverId)) {
+        for (url in routes) {
+            val discovered = routeIdentity(url)
+            if (rejectMismatchedServer && discovered != null && discovered != identity.serverId) {
+                error("The endpoint belongs to a different server.")
+            }
+            if (discovered == identity.serverId) {
                 val candidate =
                     if (url == connection.baseUrl) connection
                     else endpointClient(url, connection.credentials)
@@ -867,23 +874,38 @@ class PlayerController(
 
     internal fun configureRoutes(local: String, remote: String) = task {
         val identity = requireNotNull(savedConnection)
+        val current = requireNotNull(client)
         val updated =
             identity.copy(
                 localOverride = validEndpoint(local),
                 remoteOverride = validEndpoint(remote),
             )
-        for (url in
-            listOf(updated.localOverride, updated.remoteOverride).filter { it.isNotBlank() }) {
+        val overrides = listOf(updated.localOverride, updated.remoteOverride).filter { it.isNotBlank() }.distinct()
+        for (url in overrides) {
             endpointClient(url, Credentials.ApiKey(""))
+        }
+        val connection = if (offline) {
+            val credentials = sessionStore?.credential(identity)?.let { identity.credentials(it) }
+            checkNotNull(credentials) { "Sign in again to change the connection." }
+            endpointClient(identity.server, credentials)
+        } else current
+        val next = try {
+            preferredRoute(connection, updated, overrides.ifEmpty { updated.routeCandidates() }, rejectMismatchedServer = true)
+        } catch (failure: TransportUnavailable) {
+            throw IllegalStateException("Couldn't reach and verify the selected endpoint. Your connection settings were not changed.", failure)
+        }
+        for (url in overrides.filter { it != next.baseUrl }) {
             val discovered = routeIdentity(url)
-            check(discovered == null || discovered == updated.serverId) {
-                "The endpoint belongs to a different server."
-            }
+            check(discovered == null || discovered == updated.serverId) { "The endpoint belongs to a different server." }
+        }
+        if (offline) {
+            connect(next, identity.username, identityHint = updated)
+            return@task
         }
         savedConnection = updated
         activeSession = updated
+        client = next
         sessionStore?.rememberConnection(updated)
-        refreshRoute()
     }
 
     internal fun setAdvertisedRoutes(local: String, remote: String) = task {
@@ -1071,7 +1093,8 @@ class PlayerController(
                 localEndpoint = source?.local.orEmpty(),
                 remoteEndpoint = source?.remote.orEmpty(),
             )
-        val connection = preferredRoute(initial, routeIdentity)
+        // Restore and offline route changes already verified and authenticated this client.
+        val connection = if (identityHint?.serverId.isNullOrBlank()) preferredRoute(initial, routeIdentity) else initial
         val (user, recent, saved) = coroutineScope {
             val profile = async { connection.user(name) }
             val albums = async { connection.albums() }
@@ -2438,7 +2461,7 @@ class PlayerController(
                 if (!busy && identity != null && offline) {
                     val routes =
                         if (nativeClient)
-                            listOf(identity.localRoute(), identity.remoteRoute(), identity.server)
+                            identity.routeCandidates()
                         else listOfNotNull(browserOrigin)
                     if (routes.distinct().any { verifiedRoute(it, identity.serverId) }) reconnect()
                 } else if (!busy && identity != null) {

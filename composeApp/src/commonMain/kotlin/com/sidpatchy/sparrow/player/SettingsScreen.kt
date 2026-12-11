@@ -639,7 +639,7 @@ private fun QualityChoice(
 private fun SourcePage(c: PlayerController) {
     val identity = c.savedConnection
     SettingsGroup("CONNECTION") {
-        SettingsRow("Active endpoint", c.client?.baseUrl.orEmpty(), Res.drawable.ic_library_music)
+        SettingsRow("Active endpoint", if (c.offline) "None (offline)" else c.client?.baseUrl.orEmpty(), Res.drawable.ic_library_music)
         Text(
             if (c.offline) "Offline"
             else if (c.localConnection) "Local network" else "Remote network",
@@ -651,12 +651,12 @@ private fun SourcePage(c: PlayerController) {
         SettingsGroup("SERVER ENDPOINTS") {
             SettingsRow(
                 "Local",
-                identity.localRoute().ifBlank { "Not configured" },
+                identity.localEndpoint.ifBlank { "Not configured" },
                 Res.drawable.ic_home,
             )
             SettingsRow(
                 "Remote",
-                identity.remoteRoute().ifBlank { identity.server },
+                identity.remoteEndpoint.ifBlank { "Not configured" },
                 Res.drawable.ic_library_music,
             )
         }
@@ -665,8 +665,8 @@ private fun SourcePage(c: PlayerController) {
                 EndpointFields(
                     identity.localOverride,
                     identity.remoteOverride,
-                    "Leave blank to use the server's advertised address. Sparrow verifies that both endpoints belong to the same server.",
-                    !c.busy && !c.offline,
+                    "Set Remote URL to use that address instead of the server defaults. If you also set Local URL, Sparrow tries it first.",
+                    !c.busy,
                     c::configureRoutes,
                 )
             }

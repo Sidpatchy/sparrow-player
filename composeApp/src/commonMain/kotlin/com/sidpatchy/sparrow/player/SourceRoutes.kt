@@ -6,6 +6,12 @@ internal fun SavedConnection.localRoute(): String = localOverride.ifBlank { loca
 
 internal fun SavedConnection.remoteRoute(): String = remoteOverride.ifBlank { remoteEndpoint }
 
+internal fun SavedConnection.routeCandidates(): List<String> {
+    val routes = if (remoteOverride.isNotBlank()) listOf(localOverride, remoteOverride)
+        else listOf(localRoute(), remoteRoute(), server)
+    return routes.filter { it.isNotBlank() }.distinct()
+}
+
 internal fun validEndpoint(value: String): String {
     if (value.isBlank()) return ""
     require(value.trim().startsWith("http://") || value.trim().startsWith("https://")) {

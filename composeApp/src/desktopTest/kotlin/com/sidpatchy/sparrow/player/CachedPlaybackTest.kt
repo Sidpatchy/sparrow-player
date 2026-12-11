@@ -523,8 +523,79 @@ class CachedPlaybackTest {
         }
     }
 
+    @Test
+    fun remoteOverrideChangesActiveClientAndSurvivesRestartWithoutUsingLoginAddress() = runBlocking {
+        val old = "https://proxy.example"
+        val direct = "http://100.92.115.112:4040"
+        val store = memoryStore()
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        var directReachable = true
+        val oldRequests = AtomicInteger()
+        val http = playerServer(localRoute = old) { request, method ->
+            val host = request.url.host
+            if (host == "proxy.example") oldRequests.incrementAndGet()
+            when (host) {
+                "different.example" -> {
+                    assertEquals("getSparrowServerIdentity", method)
+                    assertNull(request.url.parameters["apiKey"])
+                    respond("""{"subsonic-response":{"status":"ok","serverIdentity":{"id":"other"}}}""")
+                }
+                "100.92.115.112" -> {
+                    if (!directReachable) throw HttpRequestTimeoutException(request)
+                    null
+                }
+                else -> null
+            }
+        }
+        fun controller() = PlayerController(scope, http, RecordingAudio()) {}.apply { attachPersistence(store) }
+        try {
+            val first = controller()
+            first.login(old, "listener", "test", true)
+            awaitSnapshot { !first.busy }
+            assertEquals(old, first.client?.baseUrl)
+            first.configureRoutes("", "https://different.example")
+            awaitSnapshot { !first.busy }
+            assertEquals("The endpoint belongs to a different server.", first.error)
+            assertEquals("", store.connection()?.remoteOverride)
+            directReachable = false
+            first.configureRoutes("", direct)
+            awaitSnapshot { !first.busy }
+            assertNotNull(first.error)
+            assertEquals(old, first.client?.baseUrl)
+            assertEquals("", store.connection()?.remoteOverride)
+
+            directReachable = true
+            val beforeSwitch = oldRequests.get()
+            first.configureRoutes("", direct)
+            awaitSnapshot { !first.busy }
+            assertNull(first.error)
+            assertEquals(direct, first.client?.baseUrl)
+            assertEquals(direct, store.connection()?.remoteOverride)
+            val restored = controller()
+            restored.restoreLastSession()
+            awaitSnapshot { !restored.busy }
+            assertNull(restored.error)
+            assertEquals(direct, restored.client?.baseUrl)
+            directReachable = false
+            val unavailable = controller()
+            unavailable.restoreLastSession()
+            awaitSnapshot { !unavailable.busy }
+            assertNull(unavailable.client)
+            assertNotNull(unavailable.error)
+            assertEquals(direct, store.connection()?.remoteOverride)
+            assertEquals(beforeSwitch, oldRequests.get())
+        } finally {
+            scope.cancel()
+            http.close()
+        }
+    }
+
     private fun memoryStore() = PlayerSessionStore(object : PlayerStorage {
         val values = mutableMapOf<String, String>()
+        override suspend fun readCredential(connection: SavedConnection) = values["secret:${connection.server}:${connection.username}"]
+        override suspend fun saveCredential(connection: SavedConnection, secret: String) {
+            values["secret:${connection.server}:${connection.username}"] = secret
+        }
         override fun read(key: String) = values[key]
         override fun write(key: String, value: String) { values[key] = value }
         override fun remove(key: String) { values.remove(key) }
