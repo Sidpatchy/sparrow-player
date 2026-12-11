@@ -12,7 +12,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sidpatchy.sparrow.opensubsonic.Track
@@ -20,22 +22,34 @@ import com.sidpatchy.sparrow.sparrow_player.generated.resources.*
 import kotlinx.coroutines.launch
 
 @Composable
-internal fun PreferenceToggle(title: String, checked: Boolean, change: (Boolean) -> Unit) {
+internal fun PreferenceToggle(
+    title: String,
+    checked: Boolean,
+    subtitle: String? = null,
+    enabled: Boolean = true,
+    change: (Boolean) -> Unit,
+) {
     Row(
         Modifier.fillMaxWidth()
-            .toggleable(checked, role = Role.Switch, onValueChange = change)
-            .padding(horizontal = 15.dp),
+            .toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = change)
+            .heightIn(min = 58.dp)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Text(title, Modifier.weight(1f))
-        Switch(checked, onCheckedChange = null)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(title, fontSize = 16.sp, fontWeight = FontWeight.Medium,
+                color = if (enabled) TextPrimary else Muted)
+            subtitle?.let { Text(it, fontSize = 13.sp, color = Muted) }
+        }
+        Switch(checked, onCheckedChange = null, enabled = enabled)
     }
 }
 
 @Composable
 internal fun Choice(title: String, value: String, options: List<String>, detail: String? = null, choose: (Int) -> Unit) {
     var open by remember { mutableStateOf(false) }
-    SettingsRow(title, value, Res.drawable.ic_settings, { open = true }, detail = detail)
+    SettingsRow(title, value, Res.drawable.ic_tune, { open = true }, detail = detail, value = true)
     if (open)
         ContextSheet(title, { open = false }) {
             Column(Modifier.selectableGroup()) {
@@ -57,7 +71,23 @@ internal fun Choice(title: String, value: String, options: List<String>, detail:
 
 private fun size(bytes: Long): String {
     val mib = bytes / (1024.0 * 1024)
+    if (mib >= 1024) return "${kotlin.math.round(mib / 102.4) / 10} GiB"
     return if (mib < 1) "${bytes / 1024} KiB" else "${mib.toInt()} MiB"
+}
+
+@Composable
+private fun StorageMeter(label: String, value: String, fraction: Float) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(label, Modifier.weight(1f), fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            Text(value, color = Muted, fontSize = 13.sp)
+        }
+        LinearProgressIndicator(
+            progress = { fraction.coerceIn(0f, 1f) },
+            modifier = Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(4.dp)),
+            trackColor = Color.White.copy(alpha = .10f),
+        )
+    }
 }
 
 @Composable
@@ -67,6 +97,85 @@ internal fun DownloadSettings(c: PlayerController) {
     val encoded = "sparrowDownloadTranscoding" in c.capabilities
     val quality = prefs.quality
     var replace by remember { mutableStateOf(false) }
+    val keptIds = music.library.sets.flatMap { set -> set.tracks.map { it.id } }.toSet()
+    val (kept, cached) = music.library.copies.values.partition { it.track.id in keptIds }
+    val keptBytes = kept.sumOf { it.bytes }
+    val cacheBytes = cached.sumOf { it.bytes }
+    val budgetBytes = prefs.cacheMiB * 1024L * 1024
+    val status = when {
+        c.offline -> "Offline"
+        prefs.pauseTransfers -> "Transfers paused"
+        !MediaFiles.available() -> "Offline storage requires HTTPS on this browser"
+        else -> music.status.ifBlank { "Ready" }
+    }
+    SettingsHeading("Music on this device", "Manage saved albums, prepare your queue and control cellular data.")
+    SettingsGroup("AUDIO STORAGE") {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Text(size(keptBytes + cacheBytes), fontSize = 30.sp, fontWeight = FontWeight.Bold)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                Column(Modifier.weight(1f)) {
+                    Text(size(keptBytes), fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Saved music · ${kept.size} tracks", fontSize = 12.sp, color = Muted)
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(size(cacheBytes), fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Queue cache · ${cached.size} tracks", fontSize = 12.sp, color = Muted)
+                }
+            }
+            if (budgetBytes > 0) StorageMeter("Queue cache budget", "${size(cacheBytes)} / ${size(budgetBytes)}",
+                cacheBytes.toFloat() / budgetBytes)
+            else Text("Queue caching is disabled.", color = Muted, fontSize = 13.sp)
+            if (keptIds.isNotEmpty()) StorageMeter("Saved tracks ready", "${kept.size} / ${keptIds.size}",
+                kept.size.toFloat() / keptIds.size)
+        }
+    }
+    SettingsGroup("TRANSFERS & NETWORK") {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(status, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+            if (status.startsWith("Caching ") || status.startsWith("Downloading "))
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+            FlatButton(if (c.offline) "Reconnect" else "Retry transfers",
+                { if (c.offline) c.reconnect() else music.retry() },
+                Modifier.fillMaxWidth(), enabled = !prefs.pauseTransfers || c.offline)
+        }
+        SettingsDivider()
+        PreferenceToggle("Pause transfers", prefs.pauseTransfers,
+            subtitle = "Temporarily stop downloading and queue caching.") {
+            music.configure(music.preferences.copy(pauseTransfers = it))
+        }
+        SettingsDivider()
+        PreferenceToggle("Allow transfers on cellular", !prefs.unmeteredOnly,
+            subtitle = "Allow downloads on detected metered networks, including mobile data.") {
+            music.configure(music.preferences.copy(unmeteredOnly = !it))
+        }
+        SettingsDescription("While streaming, upcoming tracks are cached first. Transfers wait when the playback buffer runs low.")
+    }
+    SettingsGroup("QUEUE CACHE") {
+        val ids = music.library.copies.keys
+        val ahead = c.queue.drop(c.index + 1).takeWhile { it.id in ids }.size
+        val behind = c.queue.take(c.index).asReversed().takeWhile { it.id in ids }.size
+        val aheadTarget = minOf(prefs.ahead, (c.queue.size - c.index - 1).coerceAtLeast(0))
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (aheadTarget > 0) StorageMeter("Upcoming tracks ready", "${minOf(ahead, aheadTarget)} / $aheadTarget",
+                ahead.toFloat() / aheadTarget)
+            Text("$behind behind · $ahead ahead ready offline", color = Muted, fontSize = 13.sp)
+        }
+        SettingsDivider()
+        val counts = listOf(0, 5, 10, 30, 50, 100)
+        Choice("Tracks ahead", "${prefs.ahead}", counts.map { "$it" }) {
+            music.configure(music.preferences.copy(ahead = counts[it]))
+        }
+        SettingsDivider()
+        Choice("Tracks behind", "${prefs.behind}", counts.map { "$it" }) {
+            music.configure(music.preferences.copy(behind = counts[it]))
+        }
+        SettingsDivider()
+        val limits = listOf(0, 128, 256, 512, 1024, 2048, 4096, 8192)
+        Choice("Cache budget", "${prefs.cacheMiB} MiB", limits.map { "$it MiB" }) {
+            music.configure(music.preferences.copy(cacheMiB = limits[it]))
+        }
+        SettingsDescription("Queue cache uses the local or remote quality from Playback. Saved downloads have a separate budget.")
+    }
     SettingsGroup("DOWNLOAD QUALITY") {
         if (encoded) {
             val formats = music.downloadFormats
@@ -74,6 +183,7 @@ internal fun DownloadSettings(c: PlayerController) {
                 music.configure(prefs.copy(quality = quality.copy(format = formats[it])))
             }
             if (quality.format != "original") {
+                SettingsDivider()
                 val rates = listOf(64, 96, 128, 160, 192, 256, 320)
                 Choice("Bitrate", "${quality.kbps} kbps", rates.map { "$it kbps" }) {
                     music.configure(prefs.copy(quality = quality.copy(kbps = rates[it])))
@@ -99,24 +209,6 @@ internal fun DownloadSettings(c: PlayerController) {
                 replace = false
             }
         }
-    SettingsGroup("QUEUE PRECACHE") {
-        Text("Uses the local or remote streaming quality from Playback settings.", Modifier.padding(15.dp), color = Muted)
-        val counts = listOf(0, 5, 10, 30, 50, 100)
-        Choice("Tracks ahead", "${prefs.ahead}", counts.map { "$it" }) {
-            music.configure(prefs.copy(ahead = counts[it]))
-        }
-        Choice("Tracks behind", "${prefs.behind}", counts.map { "$it" }) {
-            music.configure(prefs.copy(behind = counts[it]))
-        }
-        val limits = listOf(0, 128, 256, 512, 1024, 2048, 4096, 8192)
-        Choice("Cache budget", "${prefs.cacheMiB} MiB", limits.map { "$it MiB" }) {
-            music.configure(prefs.copy(cacheMiB = limits[it]))
-        }
-        val ids = music.library.copies.keys
-        val ahead = c.queue.drop(c.index + 1).takeWhile { it.id in ids }.size
-        val behind = c.queue.take(c.index).asReversed().takeWhile { it.id in ids }.size
-        Text("Ready offline: $behind behind · $ahead ahead", Modifier.padding(15.dp), color = Muted)
-    }
     SettingsGroup("BROWSING ARTWORK") {
         val scope = rememberCoroutineScope()
         var usage by remember { mutableLongStateOf(0) }
@@ -132,34 +224,20 @@ internal fun DownloadSettings(c: PlayerController) {
                 usage = runCatching { music.browsingArtworkUsage() }.getOrDefault(0)
             }
         }
-        Text("${size(usage)} stored on this device. Downloads are kept separately.",
-            Modifier.padding(15.dp), color = Muted)
-        FlatButton("Clear browsing artwork", {
-            scope.launch {
-                status = if (runCatching { music.trimBrowsingArtwork(0) }.isSuccess) "" else
-                    "Could not clear artwork cache"
-                usage = runCatching { music.browsingArtworkUsage() }.getOrDefault(0)
-            }
-        })
-        if (status.isNotEmpty()) Text(status, Modifier.padding(15.dp))
-    }
-    SettingsGroup("TRANSFERS") {
-        PreferenceToggle("Pause transfers", prefs.pauseTransfers) {
-            music.configure(prefs.copy(pauseTransfers = it))
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            val budget = prefs.artworkCacheMiB * 1024L * 1024
+            if (budget > 0) StorageMeter("Artwork stored", "${size(usage)} / ${size(budget)}", usage.toFloat() / budget)
+            else Text("${size(usage)} stored", fontSize = 13.sp, color = Muted)
+            Text("Downloaded album art is kept separately.", color = Muted, fontSize = 13.sp)
+            FlatButton("Clear browsing artwork", {
+                scope.launch {
+                    status = if (runCatching { music.trimBrowsingArtwork(0) }.isSuccess) "" else
+                        "Could not clear artwork cache"
+                    usage = runCatching { music.browsingArtworkUsage() }.getOrDefault(0)
+                }
+            }, Modifier.fillMaxWidth())
+            if (status.isNotEmpty()) Text(status, fontSize = 13.sp, color = MaterialTheme.colorScheme.error)
         }
-        PreferenceToggle("Avoid detected metered connections", prefs.unmeteredOnly) {
-            music.configure(prefs.copy(unmeteredOnly = it))
-        }
-        val keptIds = music.library.sets.flatMap { set -> set.tracks.map { it.id } }.toSet()
-        val (kept, cached) = music.library.copies.values.partition { it.track.id in keptIds }
-        Text(
-            "${size(kept.sumOf { it.bytes })} downloaded · ${size(cached.sumOf { it.bytes })} queue cache\n${if (c.offline) "Offline" else music.status}",
-            Modifier.padding(15.dp),
-        )
-        FlatButton(
-            if (c.offline) "Reconnect" else "Retry transfers",
-            { if (c.offline) c.reconnect() else music.retry() },
-        )
     }
 }
 

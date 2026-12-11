@@ -609,7 +609,7 @@ private fun Header(c: PlayerController) {
         ) {
             val title =
                 if (c.page == "Home") "Music"
-                else c.selectedAlbum?.name ?: c.selectedPlaylist?.name ?: c.selectedArtist?.displayName ?: c.page
+                else c.selectedAlbum?.name ?: c.selectedPlaylist?.name ?: c.selectedArtist?.displayName ?: settingsTitle(c.page)
             if (c.selectedArtist == null)
                 Text(
                     title,
@@ -734,7 +734,10 @@ private fun Content(c: PlayerController, client: OpenSubsonicClient, dockInset: 
         return
     }
     Box(Modifier.fillMaxSize().padding(bottom = dockInset)) {
-        BrowseContent(c, client)
+        if (c.activeTab == "Settings" && (c.page in playerSettingsPages ||
+                c.page in serverSettingsPages || c.page == "Import from Plex" || c.page in chartPages)) {
+            SettingsLayout(c) { BrowseContent(c, client) }
+        } else BrowseContent(c, client)
     }
 }
 
@@ -767,18 +770,8 @@ private fun BrowseContent(c: PlayerController, client: OpenSubsonicClient) {
         c.page in chartPages -> ListeningChartPage(c, client)
         c.page == "Import from Plex" -> PlexImportScreen(c, client)
         c.page == "Downloads" -> DownloadsPage(c)
-        c.page in
-            setOf(
-                "Settings",
-                "Account",
-                "Source",
-                "Playback",
-                "About",
-                "Debug log",
-                "Appearance",
-                "Downloads & Cache",
-            ) -> Settings(c)
-        c.page == "Server" -> Management(c)
+        c.page in playerSettingsPages -> Settings(c)
+        c.page in serverSettingsPages -> Management(c)
         c.page in listOf("Artist Genres", "Album Genres") ->
             LazyColumn(state = rememberSessionList(c, c.scrollKey("main"))) {
                 items(c.genres) { genre ->

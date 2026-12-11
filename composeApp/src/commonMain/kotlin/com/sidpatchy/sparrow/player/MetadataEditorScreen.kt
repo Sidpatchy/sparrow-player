@@ -379,6 +379,9 @@ internal fun MetadataServerSettings(client: OpenSubsonicClient, controller: Play
         }
     }
     SettingsGroup("METADATA") {
+        if (settings == null && error.isBlank()) {
+            SettingsDescription("Loading metadata settings…")
+        }
         settings?.let { value ->
             if ("sparrowOnlineArtwork" in controller.capabilities) {
                 val status = controller.scanStatus

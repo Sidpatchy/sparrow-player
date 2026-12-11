@@ -134,7 +134,7 @@ internal class PlayerDebugLog {
             "Tracks", "Favourites", "Search", "Downloads", "Settings", "Account", "Source",
             "Playback", "Appearance", "Downloads & Cache", "About", "Debug log", "Server",
             "Compilations", "Soundtracks", "Album Genres", "Artist Genres", "Import from Plex" -> page
-            in chartPages -> page
+            in chartPages, in playerSettingsPages, in serverSettingsPages -> page
             else -> if (page.startsWith("Genre: ")) "Genre" else "Detail"
         }
         event("Navigate: $screen")

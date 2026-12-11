@@ -602,8 +602,8 @@ class PlayerController(
         val conn = requireNotNull(client)
         music.invalidateBrowsingArtwork()
         artists = conn.artists()
-        if (page != "Server") selectedArtist?.let { showArtist(it) }
-        val album = selectedAlbum?.id?.takeIf { page != "Server" }?.let { conn.album(it) }
+        if (page !in serverSettingsPages) selectedArtist?.let { showArtist(it) }
+        val album = selectedAlbum?.id?.takeIf { page !in serverSettingsPages }?.let { conn.album(it) }
         if (album != null) showAlbum(album, exactEdition = true, push = false)
         val currentAlbum =
             current?.albumId?.let { id ->
@@ -1448,6 +1448,17 @@ class PlayerController(
         }
     }
 
+    internal fun selectSettingsSection(target: String) = task {
+        if (page == target) return@task
+        showPage("Settings")
+        activeTab = "Settings"
+        history.clear()
+        if (target != "Settings") {
+            pushScreen()
+            showPage(target)
+        }
+    }
+
     private suspend fun showPage(target: String) {
         debugLog.navigation(target)
         val conn = requireNotNull(client)
@@ -1462,16 +1473,9 @@ class PlayerController(
                 media.downloadedTracks.count { it.ratingValue >= 4 })
             page =
                 if (
+                    target in playerSettingsPages ||
                     target in
                         setOf(
-                            "Settings",
-                            "Appearance",
-                            "Downloads & Cache",
-                            "Playback",
-                            "Account",
-                            "Source",
-                            "About",
-                            "Debug log",
                             "Library",
                             "Albums",
                             "Artists",
@@ -1514,7 +1518,11 @@ class PlayerController(
                 "Search" ->
                     searchResult =
                         if (searchQuery.isBlank()) SearchResult() else conn.search(searchQuery)
-                "Server" -> refreshManagement()
+                "Server" -> {
+                    check(profile?.adminRole == true) { "Administrator access required." }
+                    refreshManagement()
+                }
+                in serverSettingsPages -> check(profile?.adminRole == true) { "Administrator access required." }
                 else ->
                     if (target.startsWith("Genre: "))
                         tracks = conn.genreTracks(target.removePrefix("Genre: "))
@@ -2568,7 +2576,7 @@ class PlayerController(
         scope.launch {
             while (isActive) {
                 delay(1000)
-                if (page == "Server" && scanStatus?.scanning == true && !busy) {
+                if (page in serverSettingsPages && scanStatus?.scanning == true && !busy) {
                     try {
                         client?.let {
                             val previous = scanStatus
@@ -2583,7 +2591,7 @@ class PlayerController(
                         error = safeError(failure)
                     }
                 }
-                if (page == "Server" && sonicStatus?.active == true && !busy) {
+                if (page in serverSettingsPages && sonicStatus?.active == true && !busy) {
                     try {
                         client?.let { sonicStatus = SonicClient(it).analysisStatus() }
                     } catch (cancelled: CancellationException) {

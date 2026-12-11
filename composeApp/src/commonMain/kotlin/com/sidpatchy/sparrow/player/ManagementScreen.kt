@@ -18,6 +18,12 @@ import kotlinx.coroutines.delay
 
 @Composable
 internal fun Management(controller: PlayerController) {
+    if (controller.profile?.adminRole != true || controller.offline) {
+        SettingsPage(controller) {
+            SettingsHeading("Server administration", "Connect as an administrator to manage this server.")
+        }
+        return
+    }
     var rootText by
         remember(controller.librarySettings) {
             mutableStateOf(controller.librarySettings?.roots?.joinToString("\n").orEmpty())
@@ -45,17 +51,22 @@ internal fun Management(controller: PlayerController) {
     }
     SettingsPage(controller) {
         Row(
+            Modifier.fillMaxWidth().padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            SettingsIcon(Res.drawable.ic_settings)
+            SettingsIcon(Res.drawable.ic_dns)
             Column(Modifier.weight(1f)) {
-                Text("Your server", fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
+                Text(if (controller.page == "Server") "Your server" else settingsTitle(controller.page),
+                    fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
                 Text(controller.client?.baseUrl.orEmpty(), color = Muted, fontSize = 13.sp)
             }
             TextButton(controller::refreshServer, enabled = !controller.busy) { Text("Refresh") }
         }
-        SettingsGroup("LIBRARY") {
+        if (controller.page == "Server") {
+            ServerSettingsOverview(controller)
+        }
+        if (controller.page == "Server library") SettingsGroup("LIBRARY") {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 val status = controller.scanStatus
                 Row(
@@ -190,7 +201,7 @@ internal fun Management(controller: PlayerController) {
                 }
             }
         }
-        controller.sonicStatus?.let { status ->
+        if (controller.page == "Server Sonic") controller.sonicStatus?.let { status ->
             SettingsGroup("SPARROW SONIC") {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     PreferenceToggle("Enable Sparrow Sonic", status.enabled) {
@@ -200,6 +211,10 @@ internal fun Management(controller: PlayerController) {
                         controller.pauseSonic(it)
                     }
                     Text("${status.completed} / ${status.total} recordings analyzed", fontWeight = FontWeight.Medium)
+                    if (status.total > 0) LinearProgressIndicator(
+                        progress = { (status.completed.toFloat() / status.total).coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                     Text("${status.baseline} baseline · ${status.pending} pending · ${status.running} running · ${status.failed} failed",
                         color = Muted, fontSize = 13.sp)
                     if (status.unhashedTracks > 0)
@@ -220,9 +235,9 @@ internal fun Management(controller: PlayerController) {
                 }
             }
         }
-        if ("sparrowMetadata" in controller.capabilities)
+        if (controller.page == "Server metadata" && "sparrowMetadata" in controller.capabilities)
             controller.client?.let { MetadataServerSettings(it, controller, now) }
-        if ("sparrowProviderSettings" in controller.capabilities)
+        if (controller.page == "Server services" && "sparrowProviderSettings" in controller.capabilities)
             SettingsGroup("SERVICES") {
                 SettingsRow("Provider settings", "MusicBrainz, AcoustID, artwork and share URLs",
                     Res.drawable.ic_settings, { providerSettings = true })
@@ -233,16 +248,7 @@ internal fun Management(controller: PlayerController) {
                     SettingsRow("OpenID Connect", "Configure Authentik or another OpenID Connect provider",
                         Res.drawable.ic_person, { oidcSettings = true })
             }
-        if ("sparrowPlexImport" in controller.capabilities)
-            SettingsGroup("MIGRATION") {
-                SettingsRow(
-                    "Import from Plex",
-                    "Inspect, map, preview and preserve a Plex database",
-                    Res.drawable.ic_library_music,
-                    { controller.navigate("Import from Plex") },
-                )
-            }
-        if ("sparrowPlayerSettings" in controller.capabilities)
+        if (controller.page == "Server player settings" && "sparrowPlayerSettings" in controller.capabilities)
             SettingsGroup("PLAYER SETTINGS") {
                 controller.sourceSettings?.let { source ->
                     EndpointFields(
@@ -260,7 +266,7 @@ internal fun Management(controller: PlayerController) {
                     { controller.editServerPreferences(null) },
                 )
             }
-        SettingsGroup("USERS · ${controller.users.size}") {
+        if (controller.page == "Server users") SettingsGroup("USERS · ${controller.users.size}") {
             controller.users.forEach { user ->
                 var menuOpen by remember(user.username) { mutableStateOf(false) }
                 Row(
@@ -474,6 +480,48 @@ internal fun Management(controller: PlayerController) {
             },
             dismissButton = { TextButton({ deactivate = null }) { Text("Cancel") } },
         )
+    }
+}
+
+@Composable
+private fun ServerSettingsOverview(c: PlayerController) {
+    SettingsGroup("MUSIC LIBRARY") {
+        val scan = c.scanStatus
+        SettingsRow("Library & scanning",
+            scan?.let { "${it.count} tracks · " + (it.phase ?: if (it.scanning) "Scanning" else "Ready") }
+                ?: "Music folders and scan settings",
+            Res.drawable.ic_library_music, { c.navigate("Server library") })
+        c.sonicStatus?.let {
+            SettingsDivider()
+            SettingsRow("Sparrow Sonic", "${it.completed} / ${it.total} analyzed · " +
+                if (!it.enabled) "Disabled" else if (it.paused) "Paused" else if (it.active) "Analyzing" else "Ready",
+                Res.drawable.ic_tune, { c.navigate("Server Sonic") })
+        }
+        if ("sparrowMetadata" in c.capabilities) {
+            SettingsDivider()
+            SettingsRow("Metadata", "Missing metadata, artwork and tag write-back",
+                Res.drawable.ic_album, { c.navigate("Server metadata") })
+        }
+    }
+    SettingsGroup("ACCESS & CONFIGURATION") {
+        SettingsRow("Users & permissions", "${c.users.size} accounts", Res.drawable.ic_person,
+            { c.navigate("Server users") })
+        if ("sparrowPlayerSettings" in c.capabilities) {
+            SettingsDivider()
+            SettingsRow("Server defaults", "Advertised endpoints and player preferences",
+                Res.drawable.ic_wifi, { c.navigate("Server player settings") })
+        }
+        if ("sparrowProviderSettings" in c.capabilities) {
+            SettingsDivider()
+            SettingsRow("Services", "Metadata providers, podcasts and sign-in",
+                Res.drawable.ic_settings, { c.navigate("Server services") })
+        }
+    }
+    if ("sparrowPlexImport" in c.capabilities) {
+        SettingsGroup("MIGRATION") {
+            SettingsRow("Import from Plex", "Inspect, map, preview and preserve a Plex database",
+                Res.drawable.ic_library_music, { c.navigate("Import from Plex") })
+        }
     }
 }
 

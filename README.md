@@ -189,7 +189,7 @@ Queue precaching fills upcoming tracks first while streaming, and pauses when
 the audio buffer falls low. Interrupted transfers retry with backoff; native
 downloads time out after 30 seconds without progress instead of 30 seconds
 total. Sustained playback stalls retry the current stream at its saved position.
-**Settings → Debug log** records the most recent 400 events locally. After a
+**Settings → Support → Debug log** records the most recent 400 events locally. After a
 stutter or timeout, use **Copy log** for a UTC timeline of playback, requests
 and cache transfers. Browser audio events include the play position, buffered
 time ahead and requests still in progress; supported native engines also report
@@ -214,7 +214,11 @@ screens and below them on smaller screens.
 **Settings → Account** enables preference sync by default. Appearance and streaming
 preferences follow the listener account; download formats, cache budgets, endpoint
 overrides and window settings remain device-specific. Administrators can set
-defaults and edit listener preferences in Settings → Server.
+defaults in **Settings → Server → Server defaults**, and edit individual listener
+preferences in **Users & permissions**. Server scanning, Sonic, metadata and
+services each have their own administration page. On wide screens Settings
+keeps a section sidebar beside the selected page; on phones the sections open
+one at a time.
 Casting controls indicate their unavailable state. Artist pages use dedicated
 portraits when available, otherwise a neutral artist icon. Now Playing's codec
 dot opens the playback path; green means original encoding, blue means

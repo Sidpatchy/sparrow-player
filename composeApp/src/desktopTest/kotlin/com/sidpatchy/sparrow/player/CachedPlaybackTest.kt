@@ -679,6 +679,74 @@ class CachedPlaybackTest {
     }
 
     @Test
+    fun settingsSectionsKeepBackNavigationAndRestoreServerSubpages() = runBlocking<Unit> {
+        var admin = true
+        val adminRequests = AtomicInteger()
+        val http = playerServer { _, method ->
+            when (method) {
+                "getUser" -> respond("""{"subsonic-response":{"status":"ok","user":{"username":"listener","adminRole":$admin}}}""")
+                "getUsers" -> {
+                    adminRequests.incrementAndGet()
+                    respond("""{"subsonic-response":{"status":"ok","users":{"user":[{"username":"listener","adminRole":true}]}}}""")
+                }
+                else -> null
+            }
+        }
+        val store = memoryStore()
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val c = PlayerController(scope, http, RecordingAudio()) {}
+        try {
+            c.attachPersistence(store)
+            c.login("https://${UUID.randomUUID()}.example", "listener", "test", true)
+            awaitSnapshot { !c.busy }
+            c.navigate("Settings")
+            awaitSnapshot { !c.busy && c.page == "Settings" }
+            c.navigate("Support")
+            awaitSnapshot { !c.busy && c.page == "Support" }
+            c.navigate("Debug log")
+            awaitSnapshot { !c.busy && c.page == "Debug log" }
+            c.back()
+            assertEquals("Support", c.page)
+            c.selectSettingsSection("Server")
+            awaitSnapshot { !c.busy && c.page == "Server" }
+            c.navigate("Server users")
+            awaitSnapshot { !c.busy && c.page == "Server users" }
+            assertEquals(1, c.users.size)
+            val identity = assertNotNull(store.connection())
+            awaitSnapshot { store.navigation(identity)?.screen?.page == "Server users" }
+            val restored = PlayerController(scope, http, RecordingAudio()) {}
+            restored.attachPersistence(store)
+            restored.restoreLastSession()
+            awaitSnapshot { !restored.busy && restored.page == "Server users" }
+            assertEquals(1, restored.users.size)
+            restored.back()
+            assertEquals("Server", restored.page)
+            restored.back()
+            assertEquals("Settings", restored.page)
+            restored.selectSettingsSection("Appearance")
+            awaitSnapshot { !restored.busy && restored.page == "Appearance" }
+            restored.selectSettingsSection("Source")
+            awaitSnapshot { !restored.busy && restored.page == "Source" }
+            restored.back()
+            assertEquals("Settings", restored.page)
+            assertFalse(restored.canGoBack)
+            admin = false
+            val before = adminRequests.get()
+            val listener = PlayerController(scope, http, RecordingAudio()) {}
+            listener.attachPersistence(memoryStore())
+            listener.login("https://${UUID.randomUUID()}.example", "listener", "test", true)
+            awaitSnapshot { !listener.busy }
+            listener.navigate("Server")
+            awaitSnapshot { !listener.busy }
+            assertEquals("Administrator access required.", listener.error)
+            assertEquals(before, adminRequests.get())
+        } finally {
+            scope.cancel()
+            http.close()
+        }
+    }
+
+    @Test
     fun remoteOverrideChangesActiveClientAndSurvivesRestartWithoutUsingLoginAddress() = runBlocking {
         val old = "https://proxy.example"
         val direct = "http://100.92.115.112:4040"

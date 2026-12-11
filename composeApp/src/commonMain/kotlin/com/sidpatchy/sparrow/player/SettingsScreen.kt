@@ -2,7 +2,8 @@ package com.sidpatchy.sparrow.player
 
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -14,6 +15,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -30,6 +32,97 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.DrawableResource
 
+internal val playerSettingsPages = setOf(
+    "Settings", "Account", "Listener profile", "Source", "Playback", "Appearance",
+    "Downloads & Cache", "Support", "About", "Debug log",
+)
+internal val serverSettingsPages = setOf(
+    "Server", "Server library", "Server Sonic", "Server metadata", "Server services",
+    "Server player settings", "Server users",
+)
+
+internal fun settingsTitle(page: String): String = when (page) {
+    "Source" -> "Connection"
+    "Server library" -> "Library & scanning"
+    "Server Sonic" -> "Sparrow Sonic"
+    "Server metadata" -> "Metadata"
+    "Server services" -> "Services"
+    "Server player settings" -> "Server defaults"
+    "Server users" -> "Users & permissions"
+    else -> page
+}
+
+private data class SettingsDestination(
+    val page: String,
+    val description: String,
+    val icon: DrawableResource,
+)
+
+@Composable
+private fun settingsDestinations(c: PlayerController): List<SettingsDestination> = buildList {
+    add(SettingsDestination("Account", "Profile and preferences", Res.drawable.ic_person))
+    add(SettingsDestination("Source", "Server addresses and network", Res.drawable.ic_wifi))
+    add(SettingsDestination("Playback", "Audio quality and volume", Res.drawable.ic_volume_up))
+    add(SettingsDestination("Downloads & Cache", "Storage and offline playback", Res.drawable.ic_download))
+    add(SettingsDestination("Appearance", "Colors, layouts and navigation", Res.drawable.ic_palette))
+    if (c.profile?.adminRole == true && !c.offline) {
+        add(SettingsDestination("Server", "Library, users and services", Res.drawable.ic_dns))
+    }
+    add(SettingsDestination("Support", "Diagnostics and about", Res.drawable.ic_help))
+}
+
+private val LocalWideSettings = staticCompositionLocalOf { false }
+
+@Composable
+internal fun SettingsLayout(c: PlayerController, content: @Composable () -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val wide = maxWidth >= 900.dp
+        CompositionLocalProvider(LocalWideSettings provides wide) {
+            if (!wide) content()
+            else Row(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+                val section = when (c.page) {
+                    "Listener profile" -> "Account"
+                    "About", "Debug log" -> "Support"
+                    in serverSettingsPages, "Import from Plex" -> "Server"
+                    in chartPages -> "Account"
+                    else -> c.page
+                }
+                Column(
+                    Modifier.width(236.dp).fillMaxHeight()
+                        .verticalScroll(rememberScrollState())
+                        .selectableGroup()
+                        .padding(top = 12.dp, end = 12.dp, bottom = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text("PREFERENCES", color = Muted, fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold, letterSpacing = 1.sp,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
+                    for (item in listOf(SettingsDestination("Settings", "", Res.drawable.ic_home)) +
+                        settingsDestinations(c)) {
+                        val selected = section == item.page
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                                .background(if (selected) LocalPalette.current.accent.copy(alpha = .16f) else Color.Transparent)
+                                .selectable(selected, role = Role.Tab, enabled = !c.busy) {
+                                    c.selectSettingsSection(item.page)
+                                }.heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            val tint = if (selected) LocalPalette.current.accent else TextPrimary
+                            SettingsIcon(item.icon, tint)
+                            Text(if (item.page == "Settings") "Overview" else settingsTitle(item.page),
+                                color = tint, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                }
+                VerticalDivider(color = Color.White.copy(alpha = .09f))
+                Box(Modifier.weight(1f).fillMaxHeight()) { content() }
+            }
+        }
+    }
+}
+
 @Composable
 internal fun SettingsPage(c: PlayerController, content: @Composable ColumnScope.() -> Unit) {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -38,8 +131,8 @@ internal fun SettingsPage(c: PlayerController, content: @Composable ColumnScope.
                 .fillMaxWidth()
                 .fillMaxHeight()
                 .verticalScroll(rememberSessionScroll(c, c.scrollKey("main")))
-                .padding(horizontal = 15.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
+                .padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(22.dp),
             content = content,
         )
     }
@@ -47,19 +140,21 @@ internal fun SettingsPage(c: PlayerController, content: @Composable ColumnScope.
 
 @Composable
 internal fun SettingsGroup(title: String, content: @Composable ColumnScope.() -> Unit) {
-    Column {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
-            title,
-            Modifier.fillMaxWidth().padding(horizontal = 15.dp, vertical = 5.dp),
-            color = TextPrimary,
-            fontSize = 16.sp,
-            fontWeight = FontWeight.Bold,
+            title.uppercase(),
+            Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+            color = Muted,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = .9.sp,
         )
         Column(
             Modifier.fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(Color.White.copy(alpha = .06f))
-                .padding(vertical = 4.dp),
+                .clip(RoundedCornerShape(16.dp))
+                .background(Color.Black.copy(alpha = .22f))
+                .border(1.dp, Color.White.copy(alpha = .08f), RoundedCornerShape(16.dp))
+                .padding(vertical = 5.dp),
             content = content,
         )
     }
@@ -67,7 +162,7 @@ internal fun SettingsGroup(title: String, content: @Composable ColumnScope.() ->
 
 @Composable
 internal fun SettingsDivider() {
-    HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = Color.White.copy(alpha = .09f))
+    HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = Color.White.copy(alpha = .08f))
 }
 
 @Composable
@@ -83,6 +178,7 @@ internal fun SettingsRow(
     onClick: (() -> Unit)? = null,
     destructive: Boolean = false,
     detail: String? = null,
+    value: Boolean = false,
 ) {
     val tint = if (destructive) MaterialTheme.colorScheme.error else TextPrimary
     Row(
@@ -91,18 +187,46 @@ internal fun SettingsRow(
                 if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick)
                 else Modifier
             )
-            .heightIn(min = 59.dp)
-            .padding(horizontal = 15.dp, vertical = 7.dp),
+            .heightIn(min = 62.dp)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(13.dp),
     ) {
-        SettingsIcon(icon, tint)
+        Box(Modifier.size(36.dp).clip(RoundedCornerShape(10.dp))
+            .background(tint.copy(alpha = .08f)), contentAlignment = Alignment.Center) {
+            SettingsIcon(icon, if (destructive) tint else LocalPalette.current.accent)
+        }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(title, fontSize = 17.sp, color = tint)
-            Text(subtitle, fontSize = 14.sp, color = Muted)
+            Text(title, fontSize = 16.sp, color = tint, fontWeight = FontWeight.Medium)
+            if (subtitle.isNotEmpty()) Text(subtitle, fontSize = 13.sp,
+                color = if (value) LocalPalette.current.accent else Muted)
             if (detail != null) Text(detail, fontSize = 13.sp, color = Muted)
         }
-        if (onClick != null) Symbol(Res.drawable.ic_chevron_right, null, tint = Muted)
+        if (onClick != null) Symbol(Res.drawable.ic_chevron_right, null, Modifier.size(19.dp), tint = Muted)
+    }
+}
+
+@Composable
+internal fun SettingsDescription(text: String) {
+    Text(text, Modifier.padding(horizontal = 16.dp, vertical = 10.dp), color = Muted, fontSize = 13.sp)
+}
+
+@Composable
+internal fun SettingsHeading(title: String, subtitle: String) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(title, fontSize = 25.sp, fontWeight = FontWeight.Bold)
+        Text(subtitle, color = Muted, fontSize = 14.sp, lineHeight = 20.sp)
+    }
+}
+
+@Composable
+private fun ConnectionStatus(c: PlayerController) {
+    val status = if (c.offline) "Offline" else if (c.localConnection) "Local route" else "Remote route"
+    val tint = if (c.offline) Color(0xFFFFBA70) else Color(0xFF9BE2B0)
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Box(Modifier.size(8.dp).clip(RoundedCornerShape(4.dp)).background(tint))
+        Text(status, color = tint, fontSize = 13.sp, fontWeight = FontWeight.Medium)
     }
 }
 
@@ -116,73 +240,82 @@ internal fun Settings(c: PlayerController) {
             "Appearance" -> AppearanceSettings(c)
             "Downloads & Cache" -> DownloadSettings(c)
             "Account" -> {
-                SettingsRow(
-                    c.profile?.username.orEmpty(),
-                    listOfNotNull(
-                            if (c.profile?.adminRole == true) "Administrator" else "Listener",
-                            c.profile?.email?.takeIf { it.isNotBlank() },
-                        )
-                        .joinToString(" · "),
-                    Res.drawable.ic_person,
-                )
+                AccountSummary(c)
                 SettingsGroup("PREFERENCES") {
                     PreferenceToggle(
                         "Sync settings with server",
                         c.music.preferences.syncPreferences,
+                        subtitle = "Keep appearance and streaming choices consistent across devices.",
                     ) {
                         c.music.configure(c.music.preferences.copy(syncPreferences = it))
                     }
-                    Text(
+                    SettingsDescription(
                         if ("sparrowPlayerSettings" !in c.capabilities)
                             "Server does not support preference sync."
                         else if (!c.music.preferences.syncPreferences)
                             "Settings stay on this device."
                         else if (c.offline) "Changes will sync when you reconnect."
-                        else c.preferenceSyncStatus,
-                        Modifier.padding(15.dp),
-                        color = Muted,
-                        fontSize = 13.sp,
+                        else c.preferenceSyncStatus.ifBlank { "Your preferences are synced." },
                     )
                 }
                 if ("sparrowTasteProfile" in c.capabilities) {
-                    SettingsGroup("LISTENER PROFILE") {
-                        Text(
-                            "Your player sends listening observations to this Sparrow server. Radio learns from your account’s listening without a third-party recommendation service.",
-                            Modifier.padding(15.dp),
-                            color = Muted,
-                            fontSize = 14.sp,
+                    SettingsGroup("PERSONAL RADIO") {
+                        SettingsRow(
+                            "Listener profile",
+                            "See and reset what your server has learned",
+                            Res.drawable.ic_person,
+                            { c.navigate("Listener profile") },
                         )
-                        val client = c.client
-                        if (client == null || c.offline) {
-                            Text("Reconnect to view your listener profile.", Modifier.padding(15.dp), color = Muted)
-                        } else {
-                            key(client, c.profile?.username) { ListenerProfileSettings(c, client) }
+                    }
+                }
+                if ("sparrowListeningCharts" in c.capabilities && !c.offline) {
+                    SettingsGroup("LISTENING HISTORY") {
+                        for ((title, subtitle) in listOf(
+                            "Listening activity" to "Your listening over time",
+                            "Top Artists" to "Most-played artists",
+                            "Top Albums" to "Most-played releases",
+                            "Top Tracks" to "Most-played songs",
+                            "Top releases by year" to "Favorites by year or decade",
+                        )) {
+                            SettingsRow(title, subtitle, Res.drawable.ic_library_music, { c.navigate(title) })
                         }
                     }
+                }
+                SignOutRow { disconnect = true }
+            }
+            "Listener profile" -> {
+                SettingsHeading("Your listener profile", "See how your listening shapes personal radio.")
+                SettingsGroup("PROFILE") {
+                    SettingsDescription("Your player sends listening observations to this Sparrow server. Radio learns from your account’s listening without a third-party recommendation service.")
+                    val client = c.client
+                    if (client == null || c.offline) SettingsDescription("Reconnect to view your listener profile.")
+                    else key(client, c.profile?.username) { ListenerProfileSettings(c, client) }
                 }
             }
             "Source" -> SourcePage(c)
             "Playback" -> {
                 val prefs = c.music.preferences
+                SettingsHeading("Sound & streaming", "Choose the quality you want at home and on the go.")
+                SettingsGroup("CURRENT CONNECTION") {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ConnectionStatus(c)
+                        Text(if (c.offline) "Playing available offline copies"
+                            else (if (c.localConnection) prefs.localPlaybackQuality else prefs.remotePlaybackQuality).label,
+                            fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Streaming preference · server bitrate limits may apply", color = Muted, fontSize = 13.sp)
+                    }
+                }
                 SettingsGroup("STREAMING QUALITY") {
-                    Text(
-                        "Use the best quality on your home network and choose how much bandwidth to use away from home.",
-                        Modifier.padding(15.dp),
-                        color = Muted,
-                        fontSize = 14.sp,
-                    )
                     QualityChoice("Local network", prefs.localPlaybackQuality) {
                         c.music.configure(c.music.preferences.copy(localPlaybackQuality = it))
                     }
+                    SettingsDivider()
                     QualityChoice("Remote", prefs.remotePlaybackQuality) {
                         c.music.configure(c.music.preferences.copy(remotePlaybackQuality = it))
                     }
-                    Text(
-                        if (c.offline) "Offline · Playing available copies"
-                        else if (c.localConnection) "Connected locally" else "Connected remotely",
-                        Modifier.padding(15.dp),
-                        color = Muted,
-                    )
+                    SettingsDescription("Queue caching uses the streaming quality." +
+                        if (LocalIosPlayer.current) " iPhone and iPad use MP3 instead of Ogg Opus." else "")
+                    SettingsDivider()
                     SettingsRow(
                         "Download quality",
                         prefs.quality.label,
@@ -190,7 +323,7 @@ internal fun Settings(c: PlayerController) {
                         { c.navigate("Downloads & Cache") },
                     )
                 }
-                if (!LocalIosPlayer.current) Row(
+                if (!LocalIosPlayer.current) SettingsGroup("VOLUME") { Row(
                     Modifier.fillMaxWidth().padding(14.dp, 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(13.dp),
@@ -201,83 +334,31 @@ internal fun Settings(c: PlayerController) {
                         VolumeSlider(c, Modifier.fillMaxWidth())
                     }
                     Text("${c.volume}%", color = Muted, fontSize = 13.sp)
+                } }
+            }
+            "Support" -> {
+                SettingsHeading("Help & diagnostics", "Get information about the player or inspect recent activity.")
+                SettingsGroup("TROUBLESHOOTING") {
+                    SettingsRow("Debug log", "Playback, requests and cache transfers", Res.drawable.ic_tune,
+                        { c.navigate("Debug log") })
+                    SettingsDivider()
+                    SettingsRow("Connection", "Check the active server and endpoint", Res.drawable.ic_wifi,
+                        { c.navigate("Source") })
+                }
+                SettingsGroup("APPLICATION") {
+                    SettingsRow("About", "Sparrow Player · Version information", Res.drawable.ic_help,
+                        { c.navigate("About") })
                 }
             }
-            "About" ->
-                SettingsRow(
-                    "Sparrow Player",
-                    "0.1.0 · OpenSubsonic and Sparrow",
-                    Res.drawable.ic_library_music,
-                )
-            else ->
-                Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
-                    SettingsGroup("YOUR ACCOUNT") {
-                        SettingsRow(
-                            "Account",
-                            c.profile?.username.orEmpty(),
-                            Res.drawable.ic_person,
-                            { c.navigate("Account") },
-                        )
-                        SettingsRow(
-                            "Connection",
-                            c.client?.baseUrl.orEmpty(),
-                            Res.drawable.ic_library_music,
-                            { c.navigate("Source") },
-                        )
-                    }
-                    SettingsGroup("PLAYER") {
-                        SettingsRow(
-                            "Playback",
-                            "Audio and volume",
-                            Res.drawable.ic_volume_up,
-                            { c.navigate("Playback") },
-                        )
-                        SettingsRow(
-                            "Appearance",
-                            "Colors, navigation and player motion",
-                            Res.drawable.ic_settings,
-                            { c.navigate("Appearance") },
-                        )
-                        SettingsRow(
-                            "Downloads & Cache",
-                            "Offline quality, queue and storage",
-                            Res.drawable.ic_download,
-                            { c.navigate("Downloads & Cache") },
-                        )
-                    }
-                    if (c.profile?.adminRole == true)
-                        SettingsGroup("ADMINISTRATION") {
-                            SettingsRow(
-                                "Server administration",
-                                "Manage library, scanning and users",
-                                Res.drawable.ic_settings,
-                                { c.navigate("Server") },
-                            )
-                        }
-                    SettingsGroup("ABOUT") {
-                        SettingsRow(
-                            "About",
-                            "Sparrow Player",
-                            Res.drawable.ic_library_music,
-                            { c.navigate("About") },
-                        )
-                        SettingsDivider()
-                        SettingsRow(
-                            "Debug log",
-                            "Playback, navigation and request timings on this device",
-                            Res.drawable.ic_settings,
-                            { c.navigate("Debug log") },
-                        )
-                        SettingsDivider()
-                        SettingsRow(
-                            "Disconnect",
-                            "Sign out of this server",
-                            Res.drawable.ic_power_settings_new,
-                            { disconnect = true },
-                            destructive = true,
-                        )
-                    }
+            "About" -> {
+                SettingsHeading("Sparrow Player", "Your music, wherever you listen.")
+                SettingsGroup("APPLICATION") {
+                    SettingsRow("Version", "0.1.0", Res.drawable.ic_library_music)
+                    SettingsDivider()
+                    SettingsRow("Server protocol", "OpenSubsonic and Sparrow", Res.drawable.ic_dns)
                 }
+            }
+            else -> SettingsHome(c) { disconnect = true }
         }
     }
     if (disconnect) {
@@ -287,10 +368,10 @@ internal fun Settings(c: PlayerController) {
         }
         SparrowAlertDialog(
             onDismissRequest = { disconnect = false },
-            title = { Text("Disconnect from server?") },
+            title = { Text("Sign out?") },
             text = {
                 Text(
-                    "Playback will stop and your session will end. Your library and listening history will remain on the server."
+                    "Playback will stop and downloads and cached music for this account will be removed from this device. Your server library and listening history will be kept."
                 )
             },
             confirmButton = {
@@ -298,12 +379,78 @@ internal fun Settings(c: PlayerController) {
                     disconnect = false
                     scope.launch { runCatching { c.disconnect() } }
                 }) {
-                    Text("Disconnect", color = MaterialTheme.colorScheme.error)
+                    Text("Sign out", color = MaterialTheme.colorScheme.error)
                 }
             },
             dismissButton = { TextButton({ disconnect = false }) { Text("Cancel") } },
         )
     }
+}
+
+@Composable
+private fun AccountSummary(c: PlayerController) {
+    val profile = c.profile
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
+            .background(Color.Black.copy(alpha = .24f)).padding(18.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(15.dp),
+    ) {
+        Box(Modifier.size(52.dp).clip(RoundedCornerShape(26.dp))
+            .background(LocalPalette.current.accent.copy(alpha = .16f)), contentAlignment = Alignment.Center) {
+            Symbol(Res.drawable.ic_person, null, Modifier.size(28.dp), tint = LocalPalette.current.accent)
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Text(profile?.username.orEmpty().ifBlank { "Your account" }, fontSize = 21.sp,
+                fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(if (profile?.adminRole == true) "Administrator" else "Listener", color = Muted, fontSize = 13.sp)
+            profile?.email?.takeIf { it.isNotBlank() }?.let { Text(it, color = Muted, fontSize = 13.sp) }
+            ConnectionStatus(c)
+        }
+    }
+}
+
+@Composable
+private fun SignOutRow(signOut: () -> Unit) {
+    SettingsGroup("SESSION") {
+        SettingsRow("Sign out", "Disconnect this device", Res.drawable.ic_power_settings_new,
+            signOut, destructive = true)
+    }
+}
+
+@Composable
+private fun SettingsHome(c: PlayerController, signOut: () -> Unit) {
+    AccountSummary(c)
+    val wide = LocalWideSettings.current
+    val destinations = settingsDestinations(c)
+    if (wide) {
+        SettingsHeading("Settings overview", "Manage this device and your Sparrow server using the sections on the left.")
+        SettingsGroup("AT A GLANCE") {
+            SettingsRow("Active connection", c.client?.baseUrl.orEmpty().takeUnless { c.offline } ?: "Offline",
+                Res.drawable.ic_wifi, { c.selectSettingsSection("Source") })
+            SettingsDivider()
+            SettingsRow("Streaming preferences", c.music.preferences.remotePlaybackQuality.label + " remote",
+                Res.drawable.ic_volume_up, { c.selectSettingsSection("Playback") })
+            SettingsDivider()
+            SettingsRow("Transfer status", c.music.status.ifBlank { "Ready" }, Res.drawable.ic_download,
+                { c.selectSettingsSection("Downloads & Cache") })
+        }
+    } else {
+        val sections = listOf(
+            "YOUR ACCOUNT" to setOf("Account", "Source"),
+            "PLAYER" to setOf("Playback", "Downloads & Cache", "Appearance"),
+            "SERVER & SUPPORT" to setOf("Server", "Support"),
+        )
+        for ((title, pages) in sections) {
+            SettingsGroup(title) {
+                destinations.filter { it.page in pages }.forEachIndexed { index, item ->
+                    if (index > 0) SettingsDivider()
+                    SettingsRow(settingsTitle(item.page), item.description, item.icon, { c.navigate(item.page) })
+                }
+            }
+        }
+    }
+    SignOutRow(signOut)
 }
 
 @Composable
@@ -314,9 +461,20 @@ private fun DebugLogSettings(log: PlayerDebugLog) {
     val scope = rememberCoroutineScope()
     var notice by remember { mutableStateOf("Copy the last 400 events with UTC timestamps") }
     var manualCopy by remember { mutableStateOf<String?>(null) }
-    SettingsGroup("DEBUG LOG") {
-        SettingsRow("Copy log", notice,
-            Res.drawable.ic_settings, {
+    SettingsHeading("Debug log", "Recent activity is recorded locally using UTC timestamps, without account credentials or media names.")
+    SettingsGroup("DIAGNOSTICS") {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                Column(Modifier.weight(1f)) {
+                    Text("${timeline.lines.size}", fontSize = 26.sp, fontWeight = FontWeight.Bold)
+                    Text("Events retained", color = Muted, fontSize = 12.sp)
+                }
+                Column(Modifier.weight(1f)) {
+                    Text("${timeline.pending.size}", fontSize = 26.sp, fontWeight = FontWeight.Bold)
+                    Text("Operations in progress", color = Muted, fontSize = 12.sp)
+                }
+            }
+            FlatButton("Copy log", {
                 val text = log.timeline.value.text()
                 scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
                     val copied = if (webCopy != null) webCopy(text) else runCatching {
@@ -325,15 +483,20 @@ private fun DebugLogSettings(log: PlayerDebugLog) {
                     manualCopy = if (copied) null else text
                     notice = if (copied) "Copied to clipboard" else "Clipboard unavailable. Select the log below to copy."
                 }
-            })
+            }, Modifier.fillMaxWidth(), primary = true)
+            Text(notice, color = Muted, fontSize = 13.sp)
+        }
     }
-    if (timeline.pending.isNotEmpty()) Text(
-        "In progress: " + timeline.pending.entries.joinToString { (id, name) -> "#$id $name" },
-        color = Muted,
-    )
-    SelectionContainer {
-        Text(manualCopy ?: timeline.lines.takeLast(60).asReversed().joinToString("\n"),
-            color = TextPrimary, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+    if (timeline.pending.isNotEmpty()) SettingsGroup("IN PROGRESS") {
+        SettingsDescription(timeline.pending.entries.joinToString("\n") { (id, name) -> "#$id $name" })
+    }
+    SettingsGroup(if (manualCopy == null) "LATEST EVENTS" else "FULL LOG") {
+        SelectionContainer {
+            Text(manualCopy ?: timeline.lines.takeLast(60).asReversed().joinToString("\n\n"),
+                modifier = Modifier.fillMaxWidth().padding(14.dp),
+                color = TextPrimary, fontFamily = FontFamily.Monospace, fontSize = 12.sp,
+                lineHeight = 17.sp)
+        }
     }
 }
 
@@ -487,6 +650,7 @@ private val PreviewTheme =
 private fun AppearanceSettings(c: PlayerController) {
     val prefs = c.music.preferences
     val saturation = prefs.backgroundSaturation.coerceIn(0, 100)
+    SettingsHeading("Make it yours", "Customize the look, motion and layout of your player.")
     AppearanceSection("Colors") {
         Column(Modifier.fillMaxWidth().padding(16.dp)) {
             Box(
@@ -638,46 +802,48 @@ private fun QualityChoice(
 @Composable
 private fun SourcePage(c: PlayerController) {
     val identity = c.savedConnection
-    SettingsGroup("CONNECTION") {
-        SettingsRow("Active endpoint", if (c.offline) "None (offline)" else c.client?.baseUrl.orEmpty(), Res.drawable.ic_library_music)
-        Text(
-            if (c.offline) "Offline"
-            else if (c.localConnection) "Local network" else "Remote network",
-            Modifier.padding(horizontal = 15.dp, vertical = 8.dp),
-            color = Muted,
-        )
+    SettingsHeading("Your connection", "Check which address the player is using and change the route for this device.")
+    SettingsGroup("ACTIVE ENDPOINT") {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            ConnectionStatus(c)
+            SelectionContainer {
+                Text(if (c.offline) "Not connected" else c.client?.baseUrl.orEmpty(),
+                    fontSize = 17.sp, fontWeight = FontWeight.Medium)
+            }
+            if (c.offline) FlatButton("Reconnect", c::reconnect, Modifier.fillMaxWidth(), primary = true)
+        }
     }
     if (identity?.serverId?.isNotBlank() == true) {
+        if (c.nativeClient)
+            SettingsGroup("THIS DEVICE") {
+                EndpointFields(
+                    identity.localOverride,
+                    identity.remoteOverride,
+                    "Choose the addresses used by this device. Remote URL overrides the server’s default; if you also set a local URL, it is tried first.",
+                    !c.busy,
+                    c::configureRoutes,
+                )
+            }
         SettingsGroup("SERVER ENDPOINTS") {
             SettingsRow(
                 "Local",
                 identity.localEndpoint.ifBlank { "Not configured" },
                 Res.drawable.ic_home,
             )
+            SettingsDivider()
             SettingsRow(
                 "Remote",
                 identity.remoteEndpoint.ifBlank { "Not configured" },
                 Res.drawable.ic_library_music,
             )
         }
-        if (c.nativeClient)
-            SettingsGroup("THIS DEVICE") {
-                EndpointFields(
-                    identity.localOverride,
-                    identity.remoteOverride,
-                    "Set Remote URL to use that address instead of the server defaults. If you also set Local URL, Sparrow tries it first.",
-                    !c.busy,
-                    c::configureRoutes,
-                )
-            }
-        else
+        if (!c.nativeClient)
             Text(
                 "This browser uses the endpoint it was opened from. A web session cannot be transferred to a different origin; HTTPS also blocks insecure local endpoints.",
                 Modifier.padding(15.dp),
                 color = Muted,
             )
     }
-    if (c.offline) FlatButton("Reconnect", c::reconnect)
 }
 
 @Composable
@@ -718,6 +884,8 @@ internal fun EndpointFields(
         FlatButton(
             "Save endpoints",
             { save(localText, remoteText) },
+            Modifier.fillMaxWidth(),
+            primary = true,
             enabled = enabled && (localText != local || remoteText != remote),
         )
     }
@@ -725,20 +893,7 @@ internal fun EndpointFields(
 
 @Composable
 private fun AppearanceSection(title: String, content: @Composable ColumnScope.() -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(
-            title,
-            Modifier.padding(horizontal = 4.dp),
-            fontSize = 16.sp,
-            fontWeight = FontWeight.SemiBold,
-        )
-        Column(
-            Modifier.fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(Color.White.copy(alpha = .055f)),
-            content = content,
-        )
-    }
+    SettingsGroup(title, content)
 }
 
 @Composable
@@ -748,17 +903,5 @@ private fun AppearanceToggle(
     checked: Boolean,
     change: (Boolean) -> Unit,
 ) {
-    Row(
-        Modifier.fillMaxWidth()
-            .toggleable(checked, role = Role.Switch, onValueChange = change)
-            .padding(16.dp),
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(title, fontSize = 16.sp)
-            Text(subtitle, fontSize = 14.sp, color = Muted)
-        }
-        Switch(checked, onCheckedChange = null)
-    }
+    PreferenceToggle(title, checked, subtitle = subtitle, change = change)
 }
