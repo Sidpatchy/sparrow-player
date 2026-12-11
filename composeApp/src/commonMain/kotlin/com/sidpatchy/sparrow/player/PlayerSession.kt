@@ -136,6 +136,23 @@ internal class PlayerSessionStore(private val storage: PlayerStorage) {
 
     fun saveDebugLog(text: String) = storage.write("debugLog", text)
 
+    private fun diagnosticKey(identity: SavedConnection, part: String) =
+        key(identity, "diagnostics:${identity.serverId}:$part")
+
+    fun diagnosticConsent(identity: SavedConnection): DiagnosticConsent = runCatching {
+        storage.readShared(diagnosticKey(identity, "consent"))?.let { json.decodeFromString<DiagnosticConsent>(it) }
+    }.getOrNull() ?: DiagnosticConsent()
+
+    fun saveDiagnosticConsent(identity: SavedConnection, value: DiagnosticConsent): Boolean = runCatching {
+        storage.writeShared(diagnosticKey(identity, "consent"), json.encodeToString(value))
+    }.isSuccess
+
+    fun diagnosticOutbox(identity: SavedConnection): DiagnosticOutbox =
+        read(diagnosticKey(identity, "outbox")) ?: DiagnosticOutbox()
+
+    fun saveDiagnosticOutbox(identity: SavedConnection, value: DiagnosticOutbox): Boolean =
+        write(diagnosticKey(identity, "outbox"), value)
+
     // Browser pagehide cannot await an IndexedDB transaction or network acknowledgement.
     fun closingListen(owner: SavedConnection): SonicListeningEvent? =
         read(key(owner, "closingListen:${owner.serverId}"))
@@ -334,6 +351,7 @@ internal class PlayerSessionStore(private val storage: PlayerStorage) {
 
     suspend fun forget(connection: SavedConnection) {
         storage.clearCredential(connection)
+        for (part in listOf("consent", "outbox")) runCatching { storage.remove(diagnosticKey(connection, part)) }
         runCatching { storage.remove("connection") }
         for (part in listOf("navigation", "offlineNavigation", "queue", "playback")) runCatching {
             storage.remove(key(connection, part))

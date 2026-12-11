@@ -22,7 +22,10 @@ import okio.Path.Companion.toPath
 class SparrowApplication : Application() {
     internal val audio by lazy { AndroidAudio(this) }
     internal val controller by lazy {
-        PlayerController(MainScope(), androidHttpClient(), audio) { url ->
+        val info = packageManager.getPackageInfo(packageName, 0)
+        val build = if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
+        PlayerController(MainScope(), androidHttpClient(), audio,
+            diagnosticsPlatform = "android", diagnosticsBuild = "${info.versionName ?: "0.1.0"}+$build") { url ->
                 startActivity(
                     Intent(Intent.ACTION_VIEW, Uri.parse(url))
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

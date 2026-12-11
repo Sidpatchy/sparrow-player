@@ -61,8 +61,10 @@ private class BackGesture : NSObject() {
 fun playerViewController(tabBarMaterial: () -> UIVisualEffect): UIViewController {
     val scope = MainScope()
     val audio = IosAudio()
+    val version = NSBundle.mainBundle.objectForInfoDictionaryKey("CFBundleShortVersionString") as? String ?: "0.1.0"
+    val build = NSBundle.mainBundle.objectForInfoDictionaryKey("CFBundleVersion") as? String ?: "unknown"
     val c =
-        PlayerController(scope, iosHttpClient(), audio) { url ->
+        PlayerController(scope, iosHttpClient(), audio, diagnosticsPlatform = "ios", diagnosticsBuild = "$version+$build") { url ->
                 NSURL.URLWithString(url)?.let {
                     UIApplication.sharedApplication.openURL(it, emptyMap<Any?, Any>(), null)
                 }

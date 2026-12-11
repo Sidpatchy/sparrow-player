@@ -61,10 +61,14 @@ internal fun Management(controller: PlayerController) {
                     fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
                 Text(controller.client?.baseUrl.orEmpty(), color = Muted, fontSize = 13.sp)
             }
-            TextButton(controller::refreshServer, enabled = !controller.busy) { Text("Refresh") }
+            if (controller.page != "Server diagnostics")
+                TextButton(controller::refreshServer, enabled = !controller.busy) { Text("Refresh") }
         }
         if (controller.page == "Server") {
             ServerSettingsOverview(controller)
+        }
+        if (controller.page == "Server diagnostics" && "sparrowDiagnostics" in controller.capabilities) {
+            controller.client?.let { DiagnosticInbox(it) }
         }
         if (controller.page == "Server library") SettingsGroup("LIBRARY") {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -515,6 +519,12 @@ private fun ServerSettingsOverview(c: PlayerController) {
             SettingsDivider()
             SettingsRow("Services", "Metadata providers, podcasts and sign-in",
                 Res.drawable.ic_settings, { c.navigate("Server services") })
+        }
+    }
+    if ("sparrowDiagnostics" in c.capabilities) {
+        SettingsGroup("SUPPORT") {
+            SettingsRow("Diagnostic reports", "Opt-in player incident reports", Res.drawable.ic_tune,
+                { c.navigate("Server diagnostics") })
         }
     }
     if ("sparrowPlexImport" in c.capabilities) {

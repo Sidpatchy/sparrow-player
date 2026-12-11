@@ -16,6 +16,8 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
@@ -23,6 +25,8 @@ import kotlinx.coroutines.job
 
 /** Device-local diagnostics. Callers supply operation names, never URLs or exception messages. */
 internal class PlayerDebugLog {
+    data class DiagnosticEvent(val capture: String, val line: String, val reason: String?)
+
     data class Timeline(
         val lines: List<String> = emptyList(),
         val pending: Map<Int, String> = emptyMap(),
@@ -35,6 +39,10 @@ internal class PlayerDebugLog {
     }
 
     val timeline = MutableStateFlow(Timeline())
+    val diagnosticEvents = MutableSharedFlow<DiagnosticEvent>(
+        extraBufferCapacity = 256, onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    private val diagnosticCapture = MutableStateFlow<String?>(null)
     private var store: PlayerSessionStore? = null
     private var writer: Job? = null
 
@@ -64,30 +72,66 @@ internal class PlayerDebugLog {
         persist()
     }
 
-    fun event(message: String) = timeline.update { it.append(message) }
-
-    fun media(message: String) = timeline.update { state ->
-        val pending = state.pending.entries.joinToString(limit = 8) { (id, name) -> "#$id $name" }
-        state.append("$message; pending: ${pending.ifEmpty { "none" }}")
+    fun captureDiagnostics(token: String?) {
+        diagnosticCapture.value = token
     }
 
-    private data class Operation(val id: Int, val name: String, val start: TimeMark)
+    private fun publish(state: Timeline, capture: String?, reason: String? = null) {
+        if (capture != null && diagnosticCapture.value == capture)
+            diagnosticEvents.tryEmit(DiagnosticEvent(capture, state.lines.last(), reason))
+    }
+
+    fun event(message: String) {
+        val capture = diagnosticCapture.value
+        publish(timeline.updateAndGet { it.append(message) }, capture)
+    }
+
+    fun media(message: String) {
+        val reason = when {
+            message.startsWith("Browser audio stalled:") -> "buffering"
+            message.startsWith("Browser audio error:") -> "playback"
+            else -> null
+        }
+        incident(reason, message)
+    }
+
+    fun incident(reason: String?, message: String) {
+        val capture = diagnosticCapture.value
+        val state = timeline.updateAndGet { current ->
+            val pending = current.pending.entries.joinToString(limit = 8) { (id, name) -> "#$id $name" }
+            current.append("$message; pending: ${pending.ifEmpty { "none" }}")
+        }
+        publish(state, capture, reason)
+    }
+
+    private data class Operation(val id: Int, val name: String, val start: TimeMark, val capture: String?)
 
     private fun begin(name: String): Operation {
         val start = TimeSource.Monotonic.markNow()
-        val id = timeline.updateAndGet { state ->
+        val capture = diagnosticCapture.value
+        val state = timeline.updateAndGet { state ->
             val next = state.sequence + 1
             state.append("#$next $name started").copy(sequence = next,
                 pending = state.pending + (next to name))
-        }.sequence
-        return Operation(id, name, start)
+        }
+        publish(state, capture)
+        return Operation(state.sequence, name, start, capture)
     }
 
     private fun finish(op: Operation, outcome: String) {
         val elapsed = op.start.elapsedNow().inWholeMilliseconds
-        timeline.update {
+        val state = timeline.updateAndGet {
             it.append("#${op.id} ${op.name} $outcome (${elapsed} ms)").copy(pending = it.pending - op.id)
         }
+        val failed = outcome == "timeout" || outcome == "failed" || outcome.startsWith("HTTP 5")
+        val reason = when {
+            !failed -> null
+            op.name in setOf("HTTP getSparrowServerIdentity", "HTTP stream", "HTTP download", "HTTP downloadSparrowAudio") -> null
+            op.name.startsWith("HTTP ") -> "request"
+            op.name == "Queue cache download" || op.name == "Pinned download" -> "cache"
+            else -> null
+        }
+        publish(state, op.capture, reason)
     }
 
     private fun failure(e: Throwable): String = when {
@@ -113,6 +157,8 @@ internal class PlayerDebugLog {
         http.requestPipeline.intercept(HttpRequestPipeline.Before) {
             val method = endpoint.find(context.url.encodedPath)?.groupValues?.get(1)
             if (method == null) return@intercept
+            if (method in setOf("reportSparrowDiagnostic", "getSparrowDiagnosticReports", "getSparrowDiagnosticReport"))
+                return@intercept
             val op = begin("HTTP $method")
             try {
                 val response = (proceed() as HttpClientCall).response

@@ -195,6 +195,14 @@ and cache transfers. Browser audio events include the play position, buffered
 time ahead and requests still in progress; supported native engines also report
 buffered time. The log survives a tab reload.
 It contains operation names rather than authenticated URLs or request bodies.
+**Settings → Support → Automatic diagnostics** is off by default. Opt in to
+send incident reports to this signed-in Sparrow host after sustained buffering,
+request failures, cache transfer failures or player errors. Reports contain
+only recent events captured after consent, app/platform information, a random
+device ID and route type. Up to eight pending reports survive restart and retry
+when the connection and audio buffer permit. Turning reporting off or signing
+out discards the pending reports; the host retains sent reports for up to
+14 days. A manual report can also be sent from the same page.
 
 **Settings → Connection** shows the active endpoint and the addresses advertised
 by the server. In native apps, set **This device → Remote URL** to replace the

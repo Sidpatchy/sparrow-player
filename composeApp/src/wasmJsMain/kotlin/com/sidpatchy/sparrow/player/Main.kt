@@ -81,6 +81,9 @@ fun main() {
                     audio,
                     window.location.origin,
                     browserSessionsAllowed = browserSecureContext(),
+                    diagnosticsPlatform = "web",
+                    diagnosticsBuild = "0.1.0+" + (document.querySelector("script[src*='sparrow-player.js']")
+                        ?.getAttribute("src")?.substringAfter("build=", "")?.takeIf { it.isNotBlank() } ?: "development"),
                 ) { url ->
                     window.open(url, "_blank")
                 }

@@ -23,6 +23,8 @@ class PlayerController(
     private val audio: AudioEngine,
     private val browserOrigin: String? = null,
     internal val browserSessionsAllowed: Boolean = true,
+    diagnosticsPlatform: String = "desktop",
+    diagnosticsBuild: String = "0.1.0",
     private val openBrowser: (String) -> Unit,
 ) {
     var client by mutableStateOf<OpenSubsonicClient?>(null)
@@ -253,6 +255,8 @@ class PlayerController(
 
     private var sessionStore: PlayerSessionStore? = null
     internal val debugLog = PlayerDebugLog().also { it.observe(http) }
+    internal val diagnostics = PlayerDiagnostics(scope, debugLog, diagnosticsPlatform,
+        diagnosticsBuild.filter { it.isLetterOrDigit() && it.code < 128 || it in "._+ -" }.take(80).ifBlank { "0.1.0" })
     internal val music = OfflineMusic(scope, audio.supportsOggOpus, debugLog)
     internal var offline by mutableStateOf(false)
         private set
@@ -296,6 +300,25 @@ class PlayerController(
         music.attach(store)
         sessionStore = store
         savedConnection = store.connection()
+        diagnostics.attach(
+            store,
+            identity = {
+                (activeSession ?: savedConnection.takeIf { restoring })?.takeIf { it.serverId.isNotBlank() }
+                    ?.let { SavedConnection(it.server, it.username, serverId = it.serverId) }
+            },
+            connection = {
+                client?.takeIf { activeSession != null && !restoring && !offline && !busy &&
+                    (!playing || !deferTransfers) && "sparrowDiagnostics" in capabilities }
+            },
+            route = {
+                when {
+                    offline -> "offline"
+                    client == null -> "unknown"
+                    localConnection -> "local"
+                    else -> "remote"
+                }
+            },
+        )
         music.onPreferencesChanged = { old, value ->
             val identity = activeSession
             if (identity != null && value.syncPreferences) {
@@ -572,6 +595,8 @@ class PlayerController(
     private var awaitingAudioProgress = false
     private var lastBuffering = false
     private var stalledSince: TimeMark? = null
+    private var bufferingSince: TimeMark? = null
+    private var bufferingReported = false
     private var stalledBufferedAhead = 0L
     private var recoveryAttempts = 0
     private var recoveredPlaybackMs = 0L
@@ -660,6 +685,12 @@ class PlayerController(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
+                debugLog.incident(
+                    if (unreachable(failure) || failure is HttpRequestTimeoutException) "request"
+                    else if (failure is SubsonicException || failure is HttpFailure || failure is IllegalArgumentException) null
+                    else "exception",
+                    "Player operation failed: ${diagnosticExceptionName(failure)}",
+                )
                 if (
                     !offline &&
                         client != null &&
@@ -685,6 +716,7 @@ class PlayerController(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
+            debugLog.incident("playback", "Player playback failed: ${diagnosticExceptionName(failure)}")
             error = safeError(failure)
             finishListening("stop")
             playing = false
@@ -2195,6 +2227,8 @@ class PlayerController(
 
     private fun resetStallRecovery() {
         stalledSince = null
+        bufferingSince = null
+        bufferingReported = false
         stalledBufferedAhead = 0L
         recoveryAttempts = 0
         recoveredPlaybackMs = 0
@@ -2204,6 +2238,16 @@ class PlayerController(
         if (!playing || localQuality != null || offline) {
             resetStallRecovery()
             return
+        }
+        if (state.buffering) {
+            val since = bufferingSince ?: TimeSource.Monotonic.markNow().also { bufferingSince = it }
+            if (!bufferingReported && since.elapsedNow().inWholeMilliseconds >= 5_000) {
+                bufferingReported = true
+                debugLog.incident("buffering", "Audio buffering sustained: position=$position ms, bufferedAhead=${state.bufferedAheadMs?.let { "$it ms" } ?: "unknown"}")
+            }
+        } else {
+            bufferingSince = null
+            bufferingReported = false
         }
         if (elapsed in 1..2500) {
             stalledSince = null
@@ -2225,7 +2269,7 @@ class PlayerController(
         steadyPlaybackMs = 0
         updatePlaybackClock()
         if (recoveryAttempts >= 3) {
-            debugLog.media("Audio recovery exhausted: position=$position ms")
+            debugLog.incident("playback", "Audio recovery exhausted: position=$position ms")
             finishListening("stop")
             error = "Playback stalled. Tap Play to reconnect."
             audio.stop()
@@ -2254,7 +2298,7 @@ class PlayerController(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            debugLog.event("Audio retry failed")
+            debugLog.incident("playback", "Audio retry failed")
             finishListening("stop")
             audio.stop()
             loaded = false
@@ -2733,6 +2777,7 @@ class PlayerController(
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (failure: Exception) {
+                    debugLog.incident("playback", "Player playback failed: ${diagnosticExceptionName(failure)}")
                     error = safeError(failure)
                     if (failure is IllegalStateException) {
                         finishListening("stop")
@@ -2986,6 +3031,7 @@ class PlayerController(
         } finally {
             audio.close()
             http.close()
+            diagnostics.close()
             debugLog.close()
         }
     }

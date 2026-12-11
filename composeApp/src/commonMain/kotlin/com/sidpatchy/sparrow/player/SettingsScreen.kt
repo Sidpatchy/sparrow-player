@@ -34,11 +34,11 @@ import org.jetbrains.compose.resources.DrawableResource
 
 internal val playerSettingsPages = setOf(
     "Settings", "Account", "Listener profile", "Source", "Playback", "Appearance",
-    "Downloads & Cache", "Support", "About", "Debug log",
+    "Downloads & Cache", "Support", "About", "Debug log", "Automatic diagnostics",
 )
 internal val serverSettingsPages = setOf(
     "Server", "Server library", "Server Sonic", "Server metadata", "Server services",
-    "Server player settings", "Server users",
+    "Server player settings", "Server users", "Server diagnostics",
 )
 
 internal fun settingsTitle(page: String): String = when (page) {
@@ -49,6 +49,7 @@ internal fun settingsTitle(page: String): String = when (page) {
     "Server services" -> "Services"
     "Server player settings" -> "Server defaults"
     "Server users" -> "Users & permissions"
+    "Server diagnostics" -> "Diagnostic reports"
     else -> page
 }
 
@@ -82,7 +83,7 @@ internal fun SettingsLayout(c: PlayerController, content: @Composable () -> Unit
             else Row(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
                 val section = when (c.page) {
                     "Listener profile" -> "Account"
-                    "About", "Debug log" -> "Support"
+                    "About", "Debug log", "Automatic diagnostics" -> "Support"
                     in serverSettingsPages, "Import from Plex" -> "Server"
                     in chartPages -> "Account"
                     else -> c.page
@@ -236,7 +237,8 @@ internal fun Settings(c: PlayerController) {
     var disconnect by remember { mutableStateOf(false) }
     SettingsPage(c) {
         when (c.page) {
-            "Debug log" -> DebugLogSettings(c.debugLog)
+            "Debug log" -> DebugLogSettings(c)
+            "Automatic diagnostics" -> AutomaticDiagnosticsSettings(c)
             "Appearance" -> AppearanceSettings(c)
             "Downloads & Cache" -> DownloadSettings(c)
             "Account" -> {
@@ -341,6 +343,10 @@ internal fun Settings(c: PlayerController) {
                 SettingsGroup("TROUBLESHOOTING") {
                     SettingsRow("Debug log", "Playback, requests and cache transfers", Res.drawable.ic_tune,
                         { c.navigate("Debug log") })
+                    SettingsDivider()
+                    SettingsRow("Automatic diagnostics",
+                        if (c.diagnostics.enabled) "Enabled · ${c.diagnostics.pending} waiting" else "Off · Share incident reports with your server",
+                        Res.drawable.ic_dns, { c.navigate("Automatic diagnostics") })
                     SettingsDivider()
                     SettingsRow("Connection", "Check the active server and endpoint", Res.drawable.ic_wifi,
                         { c.navigate("Source") })
@@ -454,7 +460,8 @@ private fun SettingsHome(c: PlayerController, signOut: () -> Unit) {
 }
 
 @Composable
-private fun DebugLogSettings(log: PlayerDebugLog) {
+private fun DebugLogSettings(c: PlayerController) {
+    val log = c.debugLog
     val timeline by log.timeline.collectAsState()
     val webCopy = LocalDebugLogCopy.current
     val clipboard = LocalClipboardManager.current
@@ -486,6 +493,9 @@ private fun DebugLogSettings(log: PlayerDebugLog) {
             }, Modifier.fillMaxWidth(), primary = true)
             Text(notice, color = Muted, fontSize = 13.sp)
         }
+        SettingsDivider()
+        SettingsRow("Automatic diagnostics", if (c.diagnostics.enabled) "Enabled" else "Off",
+            Res.drawable.ic_dns, { c.navigate("Automatic diagnostics") })
     }
     if (timeline.pending.isNotEmpty()) SettingsGroup("IN PROGRESS") {
         SettingsDescription(timeline.pending.entries.joinToString("\n") { (id, name) -> "#$id $name" })
@@ -501,6 +511,42 @@ private fun DebugLogSettings(log: PlayerDebugLog) {
 }
 
 internal val LocalDebugLogCopy = staticCompositionLocalOf<(suspend (String) -> Boolean)?> { null }
+
+@Composable
+private fun AutomaticDiagnosticsSettings(c: PlayerController) {
+    val diagnostics = c.diagnostics
+    val supported = "sparrowDiagnostics" in c.capabilities
+    SettingsHeading("Automatic diagnostics", "Help your server administrator investigate playback and connection problems.")
+    SettingsGroup("YOUR CHOICE") {
+        PreferenceToggle("Send incident reports", diagnostics.enabled,
+            subtitle = "Automatically report playback stalls, failed requests, cache failures and player errors.",
+            enabled = supported || diagnostics.enabled) {
+            diagnostics.setEnabled(it)
+        }
+        SettingsDescription(
+            "Off by default. Reports go only to this Sparrow server and are visible to its administrators. " +
+                "They contain recent operation names and timings, playback buffer status, app build, platform and a random device identifier. " +
+                "They are linked to your signed-in account; they do not contain credentials, URLs, search terms or music names."
+        )
+        SettingsDescription("Reports are kept on the server for up to 14 days. Turning this off deletes pending reports on this device; previously sent reports remain until the server removes them.")
+        if (!supported && !diagnostics.enabled)
+            SettingsDescription(if (c.offline) "Reconnect to enable automatic reporting." else "This server does not support automatic diagnostics.")
+    }
+    if (diagnostics.enabled) {
+        SettingsGroup("DELIVERY") {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("${diagnostics.pending} reports waiting", fontWeight = FontWeight.SemiBold, fontSize = 20.sp)
+                Text(if (diagnostics.lastSentAt > 0) "Last sent: ${kotlin.time.Instant.fromEpochMilliseconds(diagnostics.lastSentAt)} UTC"
+                    else "No reports sent yet.", color = Muted, fontSize = 13.sp)
+                if (diagnostics.message.isNotBlank()) Text(diagnostics.message, color = Muted, fontSize = 13.sp)
+                SettingsDescription("Reports wait for a connection and a safe playback buffer, then retry automatically.")
+                FlatButton("Send diagnostic report", diagnostics::manualReport, Modifier.fillMaxWidth(), primary = true)
+            }
+        }
+    } else if (diagnostics.message.isNotBlank()) {
+        SettingsDescription(diagnostics.message)
+    }
+}
 
 private enum class ProfileRequest { Load, Reset }
 

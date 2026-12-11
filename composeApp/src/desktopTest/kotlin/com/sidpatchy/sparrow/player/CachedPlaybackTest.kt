@@ -593,6 +593,7 @@ class CachedPlaybackTest {
             assertEquals(21_000L, audio.loadedPosition)
             assertEquals(0, c.index)
             assertNull(c.error)
+            assertContains(c.debugLog.timeline.value.text(), "Audio buffering sustained")
         } finally {
             scope.cancel()
             c.music.close(clear = true)
