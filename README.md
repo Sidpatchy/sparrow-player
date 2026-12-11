@@ -189,6 +189,11 @@ Queue precaching fills upcoming tracks first while streaming, and pauses when
 the audio buffer falls low. Interrupted transfers retry with backoff; native
 downloads time out after 30 seconds without progress instead of 30 seconds
 total. Sustained playback stalls retry the current stream at its saved position.
+Servers advertising `sparrowManagedDownloads` receive queue cache requests on
+their dedicated background endpoint. Queue caches and pinned downloads share
+the host's adaptive bandwidth budget; the player honors server retry delays
+even when the queue or transfer settings change. Older servers retain the
+existing streaming-based cache fallback.
 **Settings → Support → Debug log** records the most recent 400 events locally. After a
 stutter or timeout, use **Copy log** for a UTC timeline of playback, requests
 and cache transfers. Browser audio events include the play position, buffered

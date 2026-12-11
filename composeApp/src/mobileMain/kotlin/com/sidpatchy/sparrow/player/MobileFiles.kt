@@ -63,6 +63,8 @@ internal actual object MediaFiles {
                         }
                         .execute { response ->
                             progress()
+                            if (response.status.value == 429)
+                                throw TransferDeferred(retryAfterMs(response.headers[HttpHeaders.RetryAfter]))
                             val type = response.contentType()
                             check(
                                 response.status.isSuccess() &&

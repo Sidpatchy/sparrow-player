@@ -84,6 +84,10 @@ globalThis.sparrowOffline = (() => {
           headers: bearer ? {Authorization: `Bearer ${bearer}`} : {},
           signal: controller.signal, cache: "no-store", priority: "low"
         });
+        if (response.status === 429) {
+          const seconds = Number.parseInt(response.headers.get("Retry-After"), 10);
+          return -Math.max(1, Math.min(60, Number.isFinite(seconds) ? seconds : 5));
+        }
         const type = response.headers.get("content-type") || "";
         if (!response.ok || !/^(audio\/|application\/(ogg|octet-stream))/.test(type))
           throw new Error("Download failed");

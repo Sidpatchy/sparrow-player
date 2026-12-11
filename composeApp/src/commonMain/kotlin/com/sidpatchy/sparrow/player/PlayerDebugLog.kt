@@ -126,7 +126,8 @@ internal class PlayerDebugLog {
         val failed = outcome == "timeout" || outcome == "failed" || outcome.startsWith("HTTP 5")
         val reason = when {
             !failed -> null
-            op.name in setOf("HTTP getSparrowServerIdentity", "HTTP stream", "HTTP download", "HTTP downloadSparrowAudio") -> null
+            op.name in setOf("HTTP getSparrowServerIdentity", "HTTP stream", "HTTP download",
+                "HTTP downloadSparrowAudio", "HTTP cacheSparrowAudio") -> null
             op.name.startsWith("HTTP ") -> "request"
             op.name == "Queue cache download" || op.name == "Pinned download" -> "cache"
             else -> null
@@ -135,6 +136,7 @@ internal class PlayerDebugLog {
     }
 
     private fun failure(e: Throwable): String = when {
+        e is TransferDeferred -> "deferred"
         generateSequence(e) { it.cause }.take(6).any {
             it is HttpRequestTimeoutException || it is TimeoutCancellationException || it is TransferTimeout
         } -> "timeout"

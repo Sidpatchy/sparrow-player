@@ -44,6 +44,8 @@ internal actual object MediaFiles {
                         }
                         .execute { response ->
                             progress()
+                            if (response.status.value == 429)
+                                throw TransferDeferred(retryAfterMs(response.headers[HttpHeaders.RetryAfter]))
                             check(
                                 response.status.isSuccess() &&
                                     response.contentType()?.contentType in setOf("audio", "application") &&

@@ -26,7 +26,7 @@ internal actual object MediaFiles {
 
     actual suspend fun fetch(key: String, client: OpenSubsonicClient, url: String): Long {
         try {
-            return BrowserFiles.save(
+            val size = BrowserFiles.save(
                     key,
                     url,
                     (client.credentials as? Credentials.Bearer)?.token.orEmpty(),
@@ -34,6 +34,8 @@ internal actual object MediaFiles {
                 .await()
                 .toDouble()
                 .toLong()
+            if (size < 0) throw TransferDeferred(-size * 1_000)
+            return size
         } finally {
             BrowserFiles.abort(key)
         }

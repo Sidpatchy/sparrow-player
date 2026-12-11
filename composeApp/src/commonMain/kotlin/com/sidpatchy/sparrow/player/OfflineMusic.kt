@@ -4,6 +4,10 @@ import androidx.compose.runtime.*
 import com.sidpatchy.sparrow.extensions.SparrowClient
 import com.sidpatchy.sparrow.opensubsonic.*
 import kotlin.time.Clock
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
+import kotlin.random.Random
 import kotlinx.coroutines.*
 import kotlinx.serialization.Serializable
 
@@ -182,6 +186,7 @@ internal class OfflineMusic(
     private var owner: SavedConnection? = null
     private var worker: Job? = null
     private var retryDelayMs = 3_000L
+    private var deferredUntil: TimeMark? = null
     var preferences by mutableStateOf(DevicePreferences())
         private set
 
@@ -206,6 +211,7 @@ internal class OfflineMusic(
     suspend fun open(identity: SavedConnection) {
         owner = identity
         retryDelayMs = 3_000L
+        deferredUntil = null
         library = store?.media(identity) ?: SavedMedia()
         status = ""
     }
@@ -407,6 +413,7 @@ internal class OfflineMusic(
         offline: Boolean,
         deferTransfers: Boolean,
         streaming: Boolean,
+        managed: Boolean = false,
         isCurrentWindow: () -> Boolean,
     ) {
         val identity = owner ?: return
@@ -481,6 +488,16 @@ internal class OfflineMusic(
                 status = "Waiting for smooth playback"
                 return
             }
+            // Queue changes and pause/resume can cancel a reconciliation, but must not
+            // circumvent the host's retry deadline.
+            deferredUntil?.let { deadline ->
+                val remaining = (-deadline.elapsedNow()).inWholeMilliseconds
+                if (remaining > 0) {
+                    status = "Server is prioritizing other requests. Retrying in ${(remaining + 999) / 1000} seconds."
+                    delay(remaining)
+                }
+                deferredUntil = null
+            }
             val pinnedIds = pinned.mapTo(mutableSetOf()) { it.first.id }
             var cacheBytes =
                 library.copies.filterKeys { it !in pinnedIds }.values.sumOf { it.bytes }
@@ -502,7 +519,9 @@ internal class OfflineMusic(
                 status =
                     if (id in pinnedIds) "Downloading ${track.title}" else "Caching ${track.title}"
                 val url =
-                    if (id !in pinnedIds) client.streamUrl(id, quality.streamFormat, maxBitRate = quality.streamBitrate)
+                    if (id !in pinnedIds && managed)
+                        SparrowClient(client).cacheUrl(id, quality.streamFormat, quality.streamBitrate)
+                    else if (id !in pinnedIds) client.streamUrl(id, quality.streamFormat, maxBitRate = quality.streamBitrate)
                     else if (quality.format == "original") client.downloadUrl(id)
                     else SparrowClient(client).downloadUrl(id, quality.format, quality.kbps)
                 val fileKey = key(identity, id, quality)
@@ -543,12 +562,17 @@ internal class OfflineMusic(
             status = "Up to date"
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
-            val wait = retryDelayMs
+        } catch (failure: Exception) {
+            val deferred = failure as? TransferDeferred
+            val wait = maxOf(retryDelayMs, deferred?.retryAfterMs ?: 0)
             retryDelayMs = (wait * 2).coerceAtMost(60_000)
-            status = "Transfer interrupted. Retrying in ${wait / 1000} seconds."
-            debugLog.event("Cache transfer retry scheduled in ${wait / 1000} s")
-            delay(wait)
+            val delayMs = wait + if (deferred != null) Random.nextLong(1_000) else 0
+            if (deferred != null) deferredUntil = TimeSource.Monotonic.markNow() + delayMs.milliseconds
+            status = if (deferred != null) "Server is prioritizing other requests. Retrying in ${wait / 1000} seconds."
+            else "Transfer interrupted. Retrying in ${wait / 1000} seconds."
+            debugLog.event(if (deferred != null) "Cache transfer deferred by server; retry in ${wait / 1000} s"
+                else "Cache transfer retry scheduled in ${wait / 1000} s")
+            delay(delayMs)
             retry()
         }
     }

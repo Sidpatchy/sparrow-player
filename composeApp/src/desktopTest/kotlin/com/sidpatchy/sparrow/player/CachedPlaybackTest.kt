@@ -574,6 +574,64 @@ class CachedPlaybackTest {
     }
 
     @Test
+    fun managedQueueCacheHonorsServerDeferralsWithoutUsingPlaybackEndpoint() = runBlocking<Unit> {
+        val cacheRequests = AtomicInteger()
+        val playbackRequests = AtomicInteger()
+        val http = playerServer { request, method ->
+            when (method) {
+                "getOpenSubsonicExtensions" -> respond("""{"subsonic-response":{"status":"ok",
+                    "openSubsonicExtensions":[{"name":"formPost","versions":[1]},
+                    {"name":"sparrowDownloadTranscoding","versions":[1]},
+                    {"name":"sparrowManagedDownloads","versions":[1]}]}}""")
+                "stream" -> {
+                    playbackRequests.incrementAndGet()
+                    respond(byteArrayOf(1, 2, 3), headers = headersOf(HttpHeaders.ContentType, "audio/mpeg"))
+                }
+                "cacheSparrowAudio" -> {
+                    assertEquals("song", request.url.parameters["id"])
+                    if (cacheRequests.incrementAndGet() == 1)
+                        respond("busy", HttpStatusCode.TooManyRequests, headersOf(HttpHeaders.RetryAfter, "4"))
+                    else respond(byteArrayOf(1, 2, 3), headers = headersOf(HttpHeaders.ContentType, "audio/mpeg"))
+                }
+                else -> null
+            }
+        }
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val c = PlayerController(scope, http, RecordingAudio()) {}
+        try {
+            c.attachPersistence(memoryStore())
+            c.music.configure(c.music.preferences.copy(pauseTransfers = true, unmeteredOnly = false))
+            c.login("https://${UUID.randomUUID()}.example", "listener", "test", true)
+            awaitSnapshot { !c.busy }
+            c.play(listOf(Track("song", "Song", duration = 180))).join()
+            c.togglePlayback().join()
+            c.music.configure(c.music.preferences.copy(pauseTransfers = false))
+            awaitSnapshot { cacheRequests.get() == 1 && c.music.status.startsWith("Server is prioritizing") }
+            assertTrue(c.music.library.copies.isEmpty())
+            assertContains(c.music.status, "4 seconds")
+            c.music.configure(c.music.preferences.copy(pauseTransfers = true))
+            awaitSnapshot { c.music.status == "Transfers paused" }
+            c.music.configure(c.music.preferences.copy(pauseTransfers = false))
+            delay(1000)
+            assertEquals(1, cacheRequests.get())
+            withTimeout(7000) {
+                while (c.music.library.copies.isEmpty()) {
+                    Snapshot.sendApplyNotifications()
+                    delay(20)
+                }
+            }
+            assertEquals(2, cacheRequests.get())
+            assertEquals(0, playbackRequests.get())
+            assertContains(c.debugLog.timeline.value.text(), "Queue cache download deferred")
+            assertFalse(c.playing)
+        } finally {
+            scope.cancel()
+            c.music.close(clear = true)
+            http.close()
+        }
+    }
+
+    @Test
     fun stalledStreamRestartsAtTheCurrentCursorWithoutSkipping() = runBlocking<Unit> {
         val http = playerServer { _, _ -> null }
         val scope = CoroutineScope(coroutineContext + SupervisorJob())

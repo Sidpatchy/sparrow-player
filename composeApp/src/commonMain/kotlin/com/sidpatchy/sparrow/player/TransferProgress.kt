@@ -6,6 +6,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
 internal class TransferTimeout : IllegalStateException("Download made no progress")
+internal class TransferDeferred(val retryAfterMs: Long) : IllegalStateException("Server deferred background transfer")
+
+internal fun retryAfterMs(value: String?): Long =
+    (value?.toLongOrNull()?.coerceIn(1, 60) ?: 5) * 1_000
 
 /**
  * A complete song may take minutes on cellular. Require headers or new bytes within
