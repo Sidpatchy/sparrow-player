@@ -105,12 +105,17 @@ internal fun artworkTheme(bitmap: ImageBitmap): ArtworkTheme {
         global[bucket].add(color, weight)
         regional[corner][bucket].add(color, weight)
     }
+    // When colored details outweigh the neutral pixels, use those inks throughout
+    // the field rather than rewarding a nearly black background as a different hue.
+    val chromaticWeight = (0 until hueBins).sumOf { global[it].weight.toDouble() }
+    val neutralWeight = (hueBins until buckets).sumOf { global[it].weight.toDouble() }
+    val candidates = if (chromaticWeight > neutralWeight) 0 until hueBins else global.indices
     // Adjacent hue bins often describe the same paper or sky. Give a second ink a chance
     // to anchor its part of the field even when the paper occupies most of every quadrant.
     val chosen = mutableListOf<Int>()
     val corners = regional.map { region ->
         val index =
-            global.indices.maxBy { i ->
+            candidates.maxBy { i ->
                 var repeats = 0f
                 for (previous in chosen) {
                     if (i >= hueBins || previous >= hueBins) {
@@ -124,11 +129,18 @@ internal fun artworkTheme(bitmap: ImageBitmap): ArtworkTheme {
             }
         chosen.add(index)
         val hsl = (if (region[index].weight > 0) region[index] else global[index]).color().hsl()
-        val lightness = .14f + .23f * hsl.lightness
-        Color.hsl(hsl.hue, if (hsl.saturation < .06f) 0f else hsl.saturation, lightness)
+        val saturation = if (index >= hueBins || hsl.saturation < .06f) 0f else hsl.saturation
+        val lightness = when {
+            saturation == 0f -> .16f + .22f * hsl.lightness
+            saturation > .8f -> .30f
+            else -> .33f
+        }
+        Color.hsl(hsl.hue, saturation, lightness)
     }
-    val accentColor = global.maxBy { it.weight }.color().hsl()
-    var accent = Color.hsl(accentColor.hue, accentColor.saturation.coerceAtMost(.9f), .57f)
+    val accentIndex = candidates.maxBy { global[it].weight }
+    val accentColor = global[accentIndex].color().hsl()
+    val accentSaturation = if (accentIndex >= hueBins) 0f else accentColor.saturation.coerceAtMost(.9f)
+    var accent = Color.hsl(accentColor.hue, accentSaturation, .57f)
     while (accent.luminance() < .45f) accent = lerp(accent, Color.White, .12f)
     return ArtworkTheme(corners, accent, lerp(accent, Color.Black, .77f))
 }
@@ -185,7 +197,8 @@ internal fun ultrablur(
             val ink = left.blend(right, ease(u + bend))
             val radius = hypot((u - .5f) * aspect.coerceAtMost(1f), (v - .46f) / aspect.coerceAtLeast(1f))
             val light = ink.light * (1.04f - .38f * ease(radius * 1.65f))
-            val chroma = ink.chroma * saturationScale
+            // Restore muted inks such as aged gold without overdriving already vivid colors.
+            val chroma = maxOf(ink.chroma, minOf(ink.chroma * 2f, .14f)) * saturationScale
             paint.color = Color(
                 light, chroma * cos(ink.hue), chroma * sin(ink.hue), colorSpace = ColorSpaces.Oklab
             ).convert(ColorSpaces.Srgb)

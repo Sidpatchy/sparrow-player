@@ -93,6 +93,32 @@ class ArtworkThemeTest {
     }
 
     @Test
+    fun darkArtworkWithGoldDetailsKeepsWarmReadableBackdrop() {
+        val cover = ImageBitmap(128, 128)
+        val canvas = Canvas(cover)
+        val paint = Paint().apply { color = Color.Black }
+        canvas.drawRect(0f, 0f, 128f, 128f, paint)
+        paint.color = Color(0xFF9E7143)
+        canvas.drawRect(4f, 4f, 124f, 8f, paint)
+        canvas.drawRect(4f, 8f, 8f, 124f, paint)
+        paint.color = Color(0xFFBE9855)
+        canvas.drawRect(16f, 52f, 112f, 60f, paint)
+        paint.color = Color(0xFF9C6A43)
+        canvas.drawRect(4f, 120f, 124f, 124f, paint)
+
+        val theme = artworkTheme(cover)
+        assertTrue(theme.accent.red > theme.accent.blue + .15f)
+        val field = ultrablur(theme.corners, .46f).toPixelMap()
+        for (x in listOf(4, 32, 59)) {
+            for (y in listOf(8, 32, 55)) {
+                val color = field[x, y]
+                assertTrue(color.red > .22f, "Backdrop at $x,$y is too dark: $color")
+                assertTrue(color.red > color.blue + .15f, "Backdrop at $x,$y lost its gold tint: $color")
+            }
+        }
+    }
+
+    @Test
     fun backgroundSaturationRangesFromGrayscaleToVivid() {
         val corners = List(4) { Color(0xFF895C41) }
         fun chroma(saturation: Int): Float {
