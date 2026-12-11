@@ -127,6 +127,13 @@ internal fun Transition<Boolean>.dockAppearance(dragPixels: Float, movingCover: 
     return DockAppearance(if (targetState) maxOf(drag, opacity) else drag, settled, !movingCover || settled)
 }
 internal val LocalIosDock = staticCompositionLocalOf<(@Composable (Modifier, DockAppearance) -> Unit)?> { null }
+// This clearance belongs inside each browse scroll surface, where it cannot clip the viewport.
+internal val LocalBrowseDockInset = compositionLocalOf { 0.dp }
+
+@Composable
+internal fun browseContentPadding(padding: Dp = 0.dp): PaddingValues =
+    PaddingValues(start = padding, top = padding, end = padding, bottom = padding + LocalBrowseDockInset.current)
+
 // The native tab bar draws its glass platter inside its frame, leaving
 // space below it. Allow 62 points for the platter and 22 for that margin.
 internal val iosTabHeight = 84.dp
@@ -368,12 +375,11 @@ fun PlayerScreen(
                     LocalStatusTooltipState provides statusTooltips,
                 ) {
                     val nativeDock = LocalIosDock.current
-                    val edgeToEdgeArtists = nativeDock != null && connection != null &&
-                        !controller.restoring && controller.artistBrowsing
+                    val drawBehindDock = nativeDock != null && connection != null && !controller.restoring
                     PlayerViewport(
                         if (!expanded && detailCover != null) detailTheme else theme,
                         controller.music.preferences.backgroundSaturation,
-                        edgeToEdgeArtists,
+                        drawBehindDock,
                         Modifier.fillMaxSize().focusRequester(playerFocus).focusable().pointerInput(
                             controller
                         ) {
@@ -418,8 +424,9 @@ fun PlayerScreen(
                                     modifier = Modifier.fillMaxSize(),
                                 ) {
                                     val visibility = this
-                                    val dockInset = homeIndicatorInset + iosTabHeight + iosDockSpacing +
-                                        (if (current == null) 0.dp else iosMiniHeight + iosDockSpacing)
+                                    val dockInset = if (nativeDock == null) 0.dp else
+                                        homeIndicatorInset + iosTabHeight + iosDockSpacing +
+                                            (if (current == null) 0.dp else iosMiniHeight + iosDockSpacing)
                                     Box(
                                         Modifier.fillMaxSize()
                                             .then(
@@ -448,7 +455,9 @@ fun PlayerScreen(
                                                             Modifier.fillMaxWidth().height(2.dp)
                                                         )
                                                     Box(Modifier.weight(1f).fillMaxWidth()) {
-                                                        Content(controller, connection, if (nativeDock != null) dockInset else 0.dp)
+                                                        CompositionLocalProvider(LocalBrowseDockInset provides dockInset) {
+                                                            BrowseContent(controller, connection)
+                                                        }
                                                     }
                                                 }
                                             }
@@ -479,7 +488,7 @@ fun PlayerScreen(
                                                     .then(iosMiniCoverEndpoint(visibility, expanded)),
                                             )
                                         }
-                                        // The gesture area still paints the grid, but doesn't start item taps.
+                                        // The gesture area shows the page underneath without starting item taps.
                                         if (homeIndicatorInset > 0.dp) {
                                             Spacer(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                                                 .height(homeIndicatorInset).pointerInput(Unit) {
@@ -596,7 +605,7 @@ internal fun SharedTransitionScope.iosMiniCoverEndpoint(
 private fun PlayerViewport(
     theme: ArtworkTheme,
     saturation: Int,
-    edgeToEdgeArtists: Boolean,
+    drawBehindDock: Boolean,
     controls: Modifier,
     content: @Composable BoxScope.(homeIndicatorInset: Dp) -> Unit,
 ) {
@@ -604,13 +613,13 @@ private fun PlayerViewport(
         ArtworkBackdrop(theme, saturation)
         val safe = WindowInsets.safeDrawing
         val insets = when {
-            edgeToEdgeArtists -> Modifier
+            drawBehindDock -> Modifier
                 .windowInsetsPadding(safe.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top))
                 .imePadding()
             LocalIosPlayer.current -> Modifier.safeDrawingPadding().imePadding()
             else -> Modifier
         }
-        val homeIndicatorInset = if (edgeToEdgeArtists)
+        val homeIndicatorInset = if (drawBehindDock)
             safe.exclude(WindowInsets.ime).asPaddingValues().calculateBottomPadding() else 0.dp
         Box(insets.then(controls)) { content(homeIndicatorInset) }
     }
@@ -777,29 +786,19 @@ private fun BottomNavigation(c: PlayerController) {
     }
 }
 
-private val PlayerController.artistBrowsing: Boolean
-    get() = selectedAlbum == null && (selectedArtist != null || page == "Artists" && selectedPlaylist == null)
-
 @Composable
-private fun Content(c: PlayerController, client: OpenSubsonicClient, dockInset: Dp) {
-    if (c.artistBrowsing) {
-        val artist = c.selectedArtist
-        if (artist == null) Artists(c, client, dockInset)
-        else ArtistDetail(c, client, artist, dockInset)
-        return
-    }
-    Box(Modifier.fillMaxSize().padding(bottom = dockInset)) {
-        if (c.activeTab == "Settings" && (c.page in playerSettingsPages ||
-                c.page in serverSettingsPages || c.page == "Import from Plex" || c.page in chartPages)) {
-            SettingsLayout(c) { BrowseContent(c, client) }
-        } else BrowseContent(c, client)
-    }
+private fun BrowseContent(c: PlayerController, client: OpenSubsonicClient) {
+    if (c.selectedArtist == null && c.activeTab == "Settings" && (c.page in playerSettingsPages ||
+            c.page in serverSettingsPages || c.page == "Import from Plex" || c.page in chartPages)) {
+        SettingsLayout(c) { BrowsePage(c, client) }
+    } else BrowsePage(c, client)
 }
 
 @Composable
-private fun BrowseContent(c: PlayerController, client: OpenSubsonicClient) {
+private fun BrowsePage(c: PlayerController, client: OpenSubsonicClient) {
     when {
         c.selectedAlbum != null -> AlbumDetail(c, client, c.selectedAlbum!!)
+        c.selectedArtist != null -> ArtistDetail(c, client, c.selectedArtist!!)
         c.selectedPlaylist != null ->
             c.selectedPlaylist?.let { list ->
                 Column {
@@ -809,8 +808,9 @@ private fun BrowseContent(c: PlayerController, client: OpenSubsonicClient) {
             }
         c.page == "Home" -> Home(c, client)
         c.page == "Library" -> Library(c)
+        c.page == "Artists" -> Artists(c, client)
         c.page == "Playlists" ->
-            LazyColumn(state = remember { LazyListState() }) {
+            LazyColumn(state = remember { LazyListState() }, contentPadding = browseContentPadding()) {
                 items(c.playlists) { list ->
                     Entry(
                         list.name,
@@ -827,7 +827,7 @@ private fun BrowseContent(c: PlayerController, client: OpenSubsonicClient) {
         c.page in playerSettingsPages -> Settings(c)
         c.page in serverSettingsPages -> Management(c)
         c.page in listOf("Artist Genres", "Album Genres") ->
-            LazyColumn(state = remember { LazyListState() }) {
+            LazyColumn(state = remember { LazyListState() }, contentPadding = browseContentPadding()) {
                 items(c.genres) { genre ->
                     Entry(genre.value, "${genre.songCount} tracks", { c.openGenre(genre) })
                 }
@@ -861,7 +861,7 @@ private fun Section(title: String, action: (() -> Unit)? = null) {
 private fun Home(c: PlayerController, client: OpenSubsonicClient) {
     var radioOpen by remember { mutableStateOf(false) }
     if (radioOpen) RadioSheet(c, client, null) { radioOpen = false }
-    LazyColumn(Modifier.fillMaxSize(), state = remember { LazyListState() }) {
+    LazyColumn(Modifier.fillMaxSize(), state = remember { LazyListState() }, contentPadding = browseContentPadding()) {
         if ("sparrowSonicDiscovery" in c.capabilities && !c.offline) {
             item {
                 Entry("Radio", "Build a station and preview the next tracks", { radioOpen = true })
@@ -1029,7 +1029,7 @@ private fun Entry(
 private fun Library(c: PlayerController) {
     LaunchedEffect(c, c.client, c.offline) { c.refreshLibraryCounts() }
     val o = c.overview
-    LazyColumn(Modifier.fillMaxSize(), state = remember { LazyListState() }) {
+    LazyColumn(Modifier.fillMaxSize(), state = remember { LazyListState() }, contentPadding = browseContentPadding()) {
         item { Entry("Artists", o?.let { "${it.artists} artists" }, { c.navigate("Artists") }) }
         item { Entry("Albums", o?.let { "${it.albums} albums" }, { c.navigate("Albums") }) }
         if (!c.offline) {
@@ -1088,7 +1088,8 @@ private fun Toolbar(
 }
 
 @Composable
-private fun Artists(c: PlayerController, client: OpenSubsonicClient, dockInset: Dp) {
+private fun Artists(c: PlayerController, client: OpenSubsonicClient) {
+    val dockInset = LocalBrowseDockInset.current
     val romanized = LocalRomanizedArtists.current
     val artists =
         remember(c.artists, c.descending, romanized) {
@@ -1168,7 +1169,7 @@ private fun Albums(c: PlayerController, client: OpenSubsonicClient) {
             LazyVerticalGrid(
                 GridCells.Adaptive(120.dp),
                 state = remember { LazyGridState() },
-                contentPadding = PaddingValues(15.dp),
+                contentPadding = browseContentPadding(15.dp),
                 horizontalArrangement = Arrangement.spacedBy(15.dp),
                 verticalArrangement = Arrangement.spacedBy(18.dp),
             ) {
@@ -1212,7 +1213,7 @@ private fun AlbumTile(
 }
 
 @Composable
-private fun ArtistDetail(c: PlayerController, client: OpenSubsonicClient, artist: Artist, dockInset: Dp) {
+private fun ArtistDetail(c: PlayerController, client: OpenSubsonicClient, artist: Artist) {
     val albums =
         (if (c.offline) c.albums else c.albums.distinctBy { it.sparrowAlbumGroupId ?: it.id })
             .sortedWith(
@@ -1258,7 +1259,7 @@ private fun ArtistDetail(c: PlayerController, client: OpenSubsonicClient, artist
         if (large) GridCells.Adaptive(150.dp) else GridCells.Fixed(1),
         Modifier.fillMaxSize(),
         state = remember(large) { LazyGridState() },
-        contentPadding = PaddingValues(start = 15.dp, top = 15.dp, end = 15.dp, bottom = dockInset + 15.dp),
+        contentPadding = browseContentPadding(15.dp),
         horizontalArrangement = Arrangement.spacedBy(15.dp),
         verticalArrangement = Arrangement.spacedBy(15.dp),
     ) {
@@ -1378,7 +1379,7 @@ private fun AlbumDetail(c: PlayerController, client: OpenSubsonicClient, album: 
     LazyColumn(
         Modifier.fillMaxSize(),
         state = remember { LazyListState() },
-        contentPadding = PaddingValues(15.dp),
+        contentPadding = browseContentPadding(15.dp),
         verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         item {
@@ -1592,7 +1593,7 @@ private fun AlbumActions(c: PlayerController, album: Album, dismiss: () -> Unit)
 private fun TrackList(c: PlayerController, client: OpenSubsonicClient, tracks: List<Track>) {
     Column {
         Toolbar(c, { c.play(tracks) }, { c.play(tracks.shuffled(), shuffled = true) }, { c.append(tracks) })
-        LazyColumn(state = remember { LazyListState() }) {
+        LazyColumn(state = remember { LazyListState() }, contentPadding = browseContentPadding()) {
             if (c.page == "Favourites" && tracks.isEmpty())
                 item { Text("Tracks rated four or five stars appear here.", Modifier.padding(15.dp), color = Muted) }
             items(tracks.size) { i -> TrackRow(c, client, tracks[i]) { c.play(tracks, i) } }
@@ -1831,7 +1832,7 @@ private fun Search(c: PlayerController, client: OpenSubsonicClient) {
             ListeningChartMenu(c, client)
             return@Column
         }
-        LazyColumn(state = remember(query) { LazyListState() }) {
+        LazyColumn(state = remember(query) { LazyListState() }, contentPadding = browseContentPadding()) {
             if (c.searchResult.artist.isNotEmpty()) {
                 item { Section("ARTISTS") }
                 items(c.searchResult.artist) {
@@ -1872,7 +1873,10 @@ private fun Search(c: PlayerController, client: OpenSubsonicClient) {
 
 @Composable
 private fun EmptyState(icon: DrawableResource, title: String, subtitle: String) {
-    Box(Modifier.fillMaxSize().padding(20.dp), contentAlignment = Alignment.Center) {
+    Box(
+        Modifier.fillMaxSize().padding(bottom = LocalBrowseDockInset.current).padding(20.dp),
+        contentAlignment = Alignment.Center,
+    ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(10.dp),

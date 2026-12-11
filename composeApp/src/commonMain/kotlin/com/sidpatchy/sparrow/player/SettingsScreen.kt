@@ -92,7 +92,7 @@ internal fun SettingsLayout(c: PlayerController, content: @Composable () -> Unit
                     Modifier.width(236.dp).fillMaxHeight()
                         .verticalScroll(remember { ScrollState(0) })
                         .selectableGroup()
-                        .padding(top = 12.dp, end = 12.dp, bottom = 24.dp),
+                        .padding(top = 12.dp, end = 12.dp, bottom = 24.dp + LocalBrowseDockInset.current),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Text("PREFERENCES", color = Muted, fontSize = 11.sp,
@@ -132,7 +132,7 @@ internal fun SettingsPage(content: @Composable ColumnScope.() -> Unit) {
                 .fillMaxWidth()
                 .fillMaxHeight()
                 .verticalScroll(remember { ScrollState(0) })
-                .padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 32.dp),
+                .padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 32.dp + LocalBrowseDockInset.current),
             verticalArrangement = Arrangement.spacedBy(22.dp),
             content = content,
         )

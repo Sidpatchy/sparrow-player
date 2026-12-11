@@ -308,7 +308,7 @@ internal fun DownloadsPage(c: PlayerController) {
     LazyColumn(
         Modifier.fillMaxSize(),
         state = remember { LazyListState() },
-        contentPadding = PaddingValues(15.dp),
+        contentPadding = browseContentPadding(15.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         item {
