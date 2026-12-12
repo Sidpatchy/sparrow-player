@@ -145,6 +145,7 @@ class PlayerSwipeTest {
 
     @Test
     fun browsePagesScrollBehindTheDockAndFinishAboveIt() = runBlocking {
+        val artistName = "Bryan Scary & the Shredding Tears"
         val albums = (1..10).joinToString { """{"id":"$it","name":"Album $it","year":2000}""" }
         val http = HttpClient(MockEngine { request ->
             val body = when (request.url.encodedPath.substringAfterLast('/').substringBefore('.')) {
@@ -152,7 +153,7 @@ class PlayerSwipeTest {
                 "getUser" -> ""","user":{"username":"listener"}"""
                 "getAlbumList2" -> ""","albumList2":{}"""
                 "getPlayQueue" -> ""","playQueue":{}"""
-                "getArtist" -> ""","artist":{"id":"artist","name":"Artist","album":[$albums]}"""
+                "getArtist" -> ""","artist":{"id":"artist","name":"$artistName","album":[$albums]}"""
                 else -> ""
             }
             respond("""{"subsonic-response":{"status":"ok"$body}}""")
@@ -163,7 +164,7 @@ class PlayerSwipeTest {
             controller.login("https://sparrow.example", "listener", "fixture", apiKey = true)
             withTimeout(5_000) { while (controller.busy) yield() }
             val pages = listOf(
-                "Artist" to { controller.openArtist(Artist("artist", "Artist")) },
+                artistName to { controller.openArtist(Artist("artist", artistName)) },
                 "Library" to { controller.navigate("Library") },
                 "Appearance" to { controller.selectSettingsSection("Appearance") },
             )
@@ -225,7 +226,7 @@ class PlayerSwipeTest {
                             // The real dock paints its thumbnail while browsing.
                             if (dock.showCover && dock.opacity > 0f) Box(
                                 Modifier.align(Alignment.BottomStart)
-                                    .padding(start = 34.dp, bottom = 104.dp)
+                                    .padding(start = 34.dp, bottom = 98.dp)
                                     .size(iosMiniCoverSize).background(Color.Red)
                             )
                         }
@@ -247,7 +248,7 @@ class PlayerSwipeTest {
                     }
                     if (rows.isEmpty()) null else (rows.first() + rows.last()) / 2
                 }
-                assertTrue(requireNotNull(center(0)) in 355..360)
+                assertTrue(requireNotNull(center(0)) in 361..366)
                 expanded.value = true
                 val centers = (1..60).mapNotNull(::center)
                 assertEquals(99, centers.last())
@@ -267,7 +268,7 @@ class PlayerSwipeTest {
                     expanded.value = false
                     val closing = (65..120).mapNotNull(::center)
                     assertTrue(closing.all { it >= draggedAt - 1 }, "Cover must not jump back up on release: $closing")
-                    assertTrue(closing.last() in 355..360)
+                    assertTrue(closing.last() in 361..366)
                 }
             }
         }

@@ -425,7 +425,7 @@ fun PlayerScreen(
                                 ) {
                                     val visibility = this
                                     val dockInset = if (nativeDock == null) 0.dp else
-                                        homeIndicatorInset + iosTabHeight + iosDockSpacing +
+                                        homeIndicatorInset + iosTabHeight +
                                             (if (current == null) 0.dp else iosMiniHeight + iosDockSpacing)
                                     Box(
                                         Modifier.fillMaxSize()
@@ -549,7 +549,7 @@ fun PlayerScreen(
                                     val appearance = browse.dockAppearance(displacement.floatValue, moveCover, isTransitionActive, reduceMotion)
                                     if (appearance.opacity > 0f)
                                         nativeDock(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                                            .padding(bottom = iosDockSpacing + homeIndicatorInset),
+                                            .then(aboveHomeIndicator),
                                             appearance)
                                 }
                             }
@@ -590,7 +590,7 @@ internal fun SharedTransitionScope.iosMiniCoverEndpoint(
 ): Modifier =
     Modifier.padding(
         start = iosDockInset + iosMiniInset + (iosMiniAlbumWidth - iosMiniCoverSize) / 2,
-        bottom = iosTabHeight + iosDockSpacing * 2 + (iosMiniHeight - iosMiniCoverSize) / 2,
+        bottom = iosTabHeight + iosDockSpacing + (iosMiniHeight - iosMiniCoverSize) / 2,
     )
         .sharedElement(rememberSharedContentState("playing-cover"), visibility)
         .size(iosMiniCoverSize)
@@ -1273,8 +1273,13 @@ private fun ArtistDetail(c: PlayerController, client: OpenSubsonicClient, artist
                     Modifier.weight(1f).heightIn(min = 142.dp),
                     verticalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Column {
-                        Text(artist.displayName, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+                    Column(Modifier.padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(
+                            artist.displayName,
+                            fontSize = 24.sp,
+                            lineHeight = 30.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
                         Text(
                             if (c.busy && albums.isEmpty()) "Loading releases…"
                             else "${albums.size} ${if (albums.size == 1) "release" else "releases"}",
