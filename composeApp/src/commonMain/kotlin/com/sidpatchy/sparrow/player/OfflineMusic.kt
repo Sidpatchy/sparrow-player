@@ -66,6 +66,7 @@ internal data class DevicePreferences(
     val artworkCacheMiB: Int = 128,
     val ratingStyle: RatingStyle = RatingStyle.Stars,
     val queueEndAction: QueueEndAction = QueueEndAction.Radio,
+    val adaptiveFades: Boolean = false,
 )
 
 @Serializable

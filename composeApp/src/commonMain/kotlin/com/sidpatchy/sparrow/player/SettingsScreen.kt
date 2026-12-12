@@ -307,6 +307,16 @@ internal fun Settings(c: PlayerController) {
                     ) {
                         c.music.configure(c.music.preferences.copy(queueEndAction = QueueEndAction.entries[it]))
                     }
+                    if (c.adaptiveFadesAvailable) {
+                        SettingsDivider()
+                        PreferenceToggle(
+                            "Adaptive fades",
+                            prefs.adaptiveFades,
+                            subtitle = "Blend suitable transitions in mixed queues. Album transitions stay intact.",
+                        ) { enabled ->
+                            c.music.configure(c.music.preferences.copy(adaptiveFades = enabled))
+                        }
+                    }
                 }
                 SettingsGroup("CURRENT CONNECTION") {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

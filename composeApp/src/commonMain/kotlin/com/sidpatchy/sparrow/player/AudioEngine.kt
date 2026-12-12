@@ -42,4 +42,24 @@ data class AudioState(
     val buffering: Boolean = false,
     /** Contiguous playable time ahead of position, when the engine can measure it. */
     val bufferedAheadMs: Long? = null,
+    /** The prepared entry that is now playing, including when adjacent entries share an ID. */
+    val queueToken: Long? = null,
+    val previousEndMs: Long? = null,
+)
+
+internal interface QueuedAudioEngine : AudioEngine {
+    val supportsAdaptiveFades: Boolean get() = false
+
+    /** Replace or remove only the upcoming item. Never restart the item already playing. */
+    fun prepareNext(next: PreparedAudio?)
+}
+
+internal class PreparedAudio(
+    val token: Long,
+    val client: OpenSubsonicClient,
+    val track: Track,
+    val localSource: String?,
+    val streamUrl: String?,
+    val quality: DownloadQuality,
+    val fadeMs: Long,
 )

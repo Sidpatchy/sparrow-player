@@ -19,7 +19,7 @@ import kotlinx.coroutines.*
 import kotlinx.serialization.json.Json
 
 class CachedPlaybackTest {
-    private class RecordingAudio : AudioEngine {
+    private open class RecordingAudio : AudioEngine {
         override val prefersCachedAudio = true
         override val supportsOggOpus = false
         var local: String? = null
@@ -51,6 +51,68 @@ class CachedPlaybackTest {
                 withTimeout(2000) { while (controller.position != next) delay(10) }
             }
         }
+    }
+
+    @Test
+    fun nativeHandoffKeepsQueuePositionAndRespectsEditsAndSleepTimer() = runBlocking {
+        val http = playerServer { _, _ -> null }
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val audio = object : RecordingAudio(), QueuedAudioEngine {
+            var prepared: PreparedAudio? = null
+
+            override fun prepareNext(next: PreparedAudio?) { prepared = next }
+        }
+        val c = PlayerController(scope, http, audio) {}
+        val first = Track("1", "First", albumId = "album", duration = 30)
+        val second = Track("2", "Second", albumId = "album", duration = 30)
+        val inserted = Track("3", "Inserted", duration = 30)
+        try {
+            c.login("https://queue.example", "listener", "test", true)
+            awaitSnapshot { c.client != null && !c.busy }
+            c.play(listOf(first, second, second)).join()
+            assertEquals(second.id, audio.prepared?.track?.id)
+
+            c.playNext(inserted).join()
+            val next = assertNotNull(audio.prepared)
+            assertEquals(inserted.id, next.track.id)
+            audio.playback = AudioState(positionMs = 38, paused = false, queueToken = next.token)
+            awaitSnapshot { c.index == 1 && audio.prepared?.track?.id == second.id }
+            assertEquals(inserted, c.current)
+            assertEquals(38L, c.position)
+            assertEquals(1, audio.loads)
+
+            // Duplicate IDs in a queue still represent separate, uniquely prepared entries.
+            val secondToken = assertNotNull(audio.prepared).token
+            audio.playback = AudioState(paused = false, queueToken = secondToken)
+            awaitSnapshot { c.index == 2 && audio.prepared?.token != secondToken }
+            assertEquals(second.id, audio.prepared?.track?.id)
+            assertEquals(1, audio.loads)
+
+            c.sleepTimer(boundary = "track")
+            awaitSnapshot { audio.prepared == null }
+            audio.playback = AudioState(positionMs = 30_000, ended = true, queueToken = secondToken)
+            awaitSnapshot { c.index == 3 && !c.playing }
+            assertEquals(1, audio.loads)
+        } finally {
+            scope.cancel()
+            http.close()
+        }
+    }
+
+    @Test
+    fun adaptiveFadesPreserveAlbumsAndUseOnlySuitableTrackEdges() {
+        val from = Track("1", "First", albumId = "release", duration = 100)
+        val to = Track("2", "Second", albumId = "other", duration = 100)
+        val loud = List(500) { .8f }
+        val fadeOut = loud.dropLast(20) + List(20) { .15f }
+        val fadeIn = List(15) { .25f } + loud.drop(15)
+        assertEquals(0L, adaptiveFadeMs(from, to.copy(albumId = from.albumId), fadeOut, fadeIn))
+        assertEquals(0L, adaptiveFadeMs(from, to, loud, loud))
+        assertEquals(0L, adaptiveFadeMs(from, to, emptyList(), fadeIn))
+        assertEquals(0L, adaptiveFadeMs(from, to, loud.dropLast(30) + List(30) { 0f }, fadeIn))
+        assertEquals(2_500L, adaptiveFadeMs(from, to, fadeOut, loud))
+        assertEquals(1_500L, adaptiveFadeMs(from, to, loud, fadeIn))
+        assertEquals(3_500L, adaptiveFadeMs(from, to, fadeOut, fadeIn))
     }
 
     @Test

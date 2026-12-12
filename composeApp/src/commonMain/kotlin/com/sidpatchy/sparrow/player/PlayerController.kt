@@ -103,6 +103,29 @@ class PlayerController(
     private var shuffledQueue = false
     private val heardEntries = mutableMapOf<Int, String>()
     private var pausedSelectionSource: String? = null
+    private val queuedEngine = audio as? QueuedAudioEngine
+    internal val adaptiveFadesAvailable get() = queuedEngine?.supportsAdaptiveFades == true
+    private var nextAudioToken = 0L
+    private var queuedAudio by mutableStateOf<QueuedEntry?>(null)
+
+    private data class NextSelection(
+        val index: Int,
+        val trackId: String,
+        val randomized: Boolean,
+        val connection: OpenSubsonicClient,
+        val offline: Boolean,
+        val quality: DownloadQuality,
+    )
+
+    private data class QueuedEntry(
+        val selection: NextSelection,
+        val source: CachedSource?,
+        val token: Long,
+        val outgoingEnvelope: List<Float>?,
+        val incomingEnvelope: List<Float>?,
+        val fadesEnabled: Boolean,
+        val fadeMs: Long,
+    )
     private val queueSource get() = when {
         radioActive && (continuationStart == null || inQueueContinuation) -> "radio"
         continuationKind == QueueEndAction.Shuffle && inQueueContinuation -> "shuffle"
@@ -541,6 +564,10 @@ class PlayerController(
                 queue.getOrNull(index + 1)?.albumId == current?.albumId
 
     internal fun sleepTimer(minutes: Int = 0, boundary: String = "") {
+        playback { setSleepTimer(minutes, boundary) }
+    }
+
+    private fun setSleepTimer(minutes: Int = 0, boundary: String = "") {
         sleepDeadline =
             if (minutes > 0) Clock.System.now().toEpochMilliseconds() + minutes * 60_000L else 0
         sleepBoundary = boundary
@@ -548,10 +575,12 @@ class PlayerController(
     }
 
     internal fun adjustSleepTimer(minutes: Int) {
-        if (sleepDeadline == 0L) return
-        sleepDeadline =
-            maxOf(Clock.System.now().toEpochMilliseconds(), sleepDeadline + minutes * 60_000L)
-        persistNow()
+        playback {
+            if (sleepDeadline == 0L) return@playback
+            sleepDeadline =
+                maxOf(Clock.System.now().toEpochMilliseconds(), sleepDeadline + minutes * 60_000L)
+            persistNow()
+        }
     }
 
     internal var playbackClock by mutableStateOf(PlaybackClock())
@@ -763,7 +792,11 @@ class PlayerController(
 
     private fun playback(block: suspend () -> Unit) = scope.launch {
         try {
-            playbackLock.withLock { block() }
+            playbackLock.withLock {
+                if (loaded && queuedAudio != null) adoptQueuedAudio(audio.state())
+                block()
+                prepareFollowingTrack()
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
@@ -1930,12 +1963,14 @@ class PlayerController(
     }
 
     fun toggleShuffle() {
-        shuffle = !shuffle
+        playback { shuffle = !shuffle }
     }
 
     fun cycleRepeat() {
-        repeatMode = (repeatMode + 1) % 3
-        if (repeatMode != 0) cancelQueueContinuation()
+        playback {
+            repeatMode = (repeatMode + 1) % 3
+            if (repeatMode != 0) cancelQueueContinuation()
+        }
     }
 
     fun rateCurrent(rating: Int) {
@@ -2036,6 +2071,7 @@ class PlayerController(
 
     private suspend fun addQueueEntries(tracks: List<Track>, playNext: Boolean) {
         if (tracks.isEmpty()) return
+        if (playNext || index == queue.lastIndex) discardPreparedTrack()
         if (queue.isEmpty()) resetQueueContinuation()
         val wasLoading = loadingContinuation != null
         cancelQueueContinuation()
@@ -2091,7 +2127,7 @@ class PlayerController(
         submitted = false
         playStarted = 0
         updatePlaybackClock()
-        sleepTimer()
+        setSleepTimer()
         requestQueueSave()
     }
 
@@ -2110,8 +2146,8 @@ class PlayerController(
         }
     }
 
-    private suspend fun finishTrack(action: String) {
-        sampleListening()
+    private suspend fun finishTrack(action: String, finalState: AudioState? = null) {
+        if (finalState == null) sampleListening() else listeningPass?.sample(finalState)
         finishListening(action)
         val track = current ?: return
         if (playStarted == 0L || playStarted == lastRecordedPlay || listenedMs <= 0) return
@@ -2235,7 +2271,7 @@ class PlayerController(
                     index != finishedAt || index != queue.lastIndex || repeatMode != 0
                 ) return@playback
                 if (sleepPreventsContinuation) {
-                    sleepTimer()
+                    setSleepTimer()
                     return@playback
                 }
                 if (entries.isNullOrEmpty()) {
@@ -2261,6 +2297,7 @@ class PlayerController(
 
     internal fun playStation(connection: OpenSubsonicClient, batch: SonicRadioBatch, playingSeed: String?) = playback {
         if (client !== connection || offline || batch.entry.isEmpty()) return@playback
+        discardPreparedTrack()
         val keepSeed = playingSeed != null && current?.id == playingSeed && loaded
         if (!keepSeed) finishTrack("skip")
         stopRadio()
@@ -2352,7 +2389,7 @@ class PlayerController(
                         if (sleepBoundary.isNotEmpty() ||
                             sleepDeadline in 1..Clock.System.now().toEpochMilliseconds()) {
                             playing = false
-                            sleepTimer()
+                            setSleepTimer()
                         }
                         playSelectedEntry(keepPaused = !playing)
                     }
@@ -2429,6 +2466,7 @@ class PlayerController(
     }
 
     private suspend fun loadCurrent(track: Track) {
+        queuedAudio = null
         val quality = playbackQuality.playableOnDevice(track, audio.supportsOggOpus)
         val local = music.source(track, if (offline || audio.prefersCachedAudio) null else quality)
         localQuality = local?.quality
@@ -2452,6 +2490,110 @@ class PlayerController(
         playbackPathTrack = track.id
         playbackLocalRoute = if (local == null) localConnection else null
         playbackOutput = audio.outputDescription
+    }
+
+    private fun randomizedNext() = shuffle && playNextThrough?.let { index < it } != true
+
+    private fun shuffleCandidates(): IntRange {
+        val last = continuationStart?.takeIf { it > index + 1 }?.minus(1) ?: queue.lastIndex
+        return index + 1..last
+    }
+
+    private suspend fun discardPreparedTrack() {
+        if (queuedAudio == null) return
+        queuedEngine?.prepareNext(null)
+        if (loaded) adoptQueuedAudio(audio.state())
+        queuedAudio = null
+    }
+
+    private suspend fun prepareFollowingTrack() {
+        val engine = queuedEngine ?: return
+        val from = current
+        val connection = client
+        val old = queuedAudio
+        val randomized = randomizedNext()
+        val target = when {
+            !loaded || sleepDeadline != 0L || sleepBoundary == "track" || repeatMode == 2 -> null
+            index == queue.lastIndex && repeatMode == 1 -> 0
+            index >= queue.lastIndex -> null
+            randomized -> old?.selection?.takeIf {
+                it.randomized && it.index in shuffleCandidates() && queue[it.index].id == it.trackId
+            }?.index ?: shuffleCandidates().random()
+            else -> index + 1
+        }
+        val to = target?.let(queue::getOrNull)
+        if (from == null || connection == null || to == null ||
+            sleepBoundary == "album" && (shuffle || from.albumId == null ||
+                from.albumId != to.albumId || target != index + 1) ||
+            offline && to.id !in music.library.copies
+        ) {
+            discardPreparedTrack()
+            return
+        }
+
+        val selection = NextSelection(
+            target, to.id, randomized, connection, offline,
+            playbackQuality.playableOnDevice(to, audio.supportsOggOpus),
+        )
+        val fades = adaptiveFadesAvailable && music.preferences.adaptiveFades &&
+            sleepBoundary.isEmpty() && !sharesAlbum(from, to)
+        val outgoing = if (fades) waveformCache[from.id]?.loudness else null
+        val incoming = if (fades) waveformCache[to.id]?.loudness else null
+        if (old?.selection == selection && old.fadesEnabled == fades &&
+            old.outgoingEnvelope === outgoing && old.incomingEnvelope === incoming
+        ) return
+        val fade = if (fades) adaptiveFadeMs(
+            from, to,
+            outgoing ?: decodeWaveform(from)?.loudness.orEmpty(),
+            incoming ?: decodeWaveform(to)?.loudness.orEmpty(),
+        ) else 0
+        if (old?.selection == selection && old.fadeMs == fade) {
+            queuedAudio = old.copy(fadesEnabled = fades, outgoingEnvelope = outgoing, incomingEnvelope = incoming)
+            return
+        }
+        val local = if (old?.selection == selection) old.source else
+            music.source(to, if (offline || audio.prefersCachedAudio) null else selection.quality)
+        val quality = local?.quality ?: selection.quality
+        val streamUrl = if (local == null && !offline)
+            connection.streamUrl(to.id, quality.streamFormat, maxBitRate = quality.streamBitrate) else null
+        val state = audio.state()
+        if (adoptQueuedAudio(state) || state.ended) return
+        if (offline && local == null) {
+            discardPreparedTrack()
+            return
+        }
+        val token = ++nextAudioToken
+        engine.prepareNext(PreparedAudio(token, connection, to, local?.path, streamUrl, quality, fade))
+        queuedAudio = QueuedEntry(selection, local, token, outgoing, incoming, fades, fade)
+    }
+
+    private suspend fun adoptQueuedAudio(state: AudioState): Boolean {
+        val next = queuedAudio ?: return false
+        if (state.queueToken != next.token) return false
+        queuedAudio = null
+        val previousEnd = (state.previousEndMs ?: position).coerceAtLeast(position)
+        listenedMs += (previousEnd - position).coerceAtMost(500)
+        finishTrack("complete", AudioState(positionMs = previousEnd, ended = true))
+        moveToFollowingTrack(next.selection.index)
+        localQuality = next.source?.quality
+        streamQuality = if (next.source == null) next.selection.quality else null
+        playbackPathTrack = current?.id
+        playbackLocalRoute = if (next.source == null) localConnection else null
+        playbackOutput = audio.outputDescription
+        position = state.positionMs
+        playing = !state.paused && !state.ended
+        listenedMs = 0
+        submitted = false
+        playStarted = Clock.System.now().toEpochMilliseconds()
+        awaitingAudioProgress = playing
+        lastBuffering = state.buffering
+        deferTransfers = localQuality == null && playing
+        steadyPlaybackMs = 0
+        resetStallRecovery()
+        beginListening(state, queueSource)
+        updatePlaybackClock(playing && !state.buffering)
+        requestQueueSave()
+        return true
     }
 
     private fun resetStallRecovery() {
@@ -2624,6 +2766,19 @@ class PlayerController(
         requestQueueSave()
     }
 
+    private fun moveToFollowingTrack(target: Int) {
+        if (index == queue.lastIndex) {
+            index = 0
+            playNextThrough = null
+        } else {
+            if (target != index + 1) {
+                queue = queue.toMutableList().apply { add(index + 1, removeAt(target)) }
+            }
+            index++
+            if (index == playNextThrough) playNextThrough = null
+        }
+    }
+
     private suspend fun advance(automatic: Boolean, pauseAfter: Boolean = false, keepPaused: Boolean = false) {
         val stopAfter =
             pauseAfter ||
@@ -2645,7 +2800,7 @@ class PlayerController(
                 resumePending = false
                 updatePlaybackClock()
             }
-            if (stopAfter) sleepTimer()
+            if (stopAfter) setSleepTimer()
             if (playing) extendRadio()
             return
         }
@@ -2653,23 +2808,12 @@ class PlayerController(
             position = 0
             if (!stopAfter) startCurrent()
         } else if (index < queue.lastIndex || repeatMode == 1 && queue.isNotEmpty()) {
-            if (index == queue.lastIndex) {
-                index = 0
-                playNextThrough = null
-            } else {
-                val nextUp = playNextThrough?.let { index < it } == true
-                val lastCandidate = continuationStart?.takeIf { it > index + 1 }?.minus(1) ?: queue.lastIndex
-                if (shuffle && !nextUp) {
-                    val candidate = (index + 1..lastCandidate).random()
-                    queue =
-                        queue.toMutableList().apply {
-                            val next = removeAt(candidate)
-                            add(index + 1, next)
-                        }
-                }
-                index++
-                if (index == playNextThrough) playNextThrough = null
+            val target = when {
+                index == queue.lastIndex -> 0
+                randomizedNext() -> shuffleCandidates().random()
+                else -> index + 1
             }
+            moveToFollowingTrack(target)
             position = 0
             if (!stopAfter) playSelectedEntry(keepPaused)
         } else if (automatic) {
@@ -2698,7 +2842,7 @@ class PlayerController(
             submitted = false
             playStarted = 0
             updatePlaybackClock()
-            sleepTimer()
+            setSleepTimer()
             requestQueueSave()
         }
     }
@@ -2745,6 +2889,8 @@ class PlayerController(
         position = ms.coerceIn(0, (current?.duration ?: 0) * 1000L)
         updatePlaybackClock()
         if (loaded) {
+            queuedEngine?.prepareNext(null)
+            queuedAudio = null
             audio.seek(position)
             val state = audio.state()
             listeningPass?.seek(position, state)
@@ -2824,7 +2970,10 @@ class PlayerController(
 
     init {
         scope.launch {
-            snapshotFlow { Triple(client, offline, queue.drop(index.coerceAtLeast(0)).take(2)) }
+            snapshotFlow {
+                val nextIndex = queuedAudio?.selection?.index ?: (index + 1)
+                Triple(client, offline, listOfNotNull(current, queue.getOrNull(nextIndex)).distinctBy { it.id })
+            }
                 .collectLatest { (conn, isOffline, tracks) ->
                     if (conn == null || isOffline) return@collectLatest
                     for (track in tracks) {
@@ -2908,6 +3057,7 @@ class PlayerController(
                     playbackLock.withLock {
                         if (loaded) {
                             val state = audio.state()
+                            adoptQueuedAudio(state)
                             listeningPass?.sample(state)
                             if (radioActive && repeatMode == 0 && playing && queue.lastIndex - index <= 3) {
                                 val remaining = (index..queue.lastIndex).sumOf {
@@ -3002,7 +3152,7 @@ class PlayerController(
                                     if (playing) audio.pause(true)
                                     playing = false
                                     updatePlaybackClock()
-                                    sleepTimer()
+                                    setSleepTimer()
                                     requestQueueSave()
                                 }
                             } else if (state.ended) {
@@ -3017,10 +3167,11 @@ class PlayerController(
                         ) {
                             if (waitingForRadio) playing = false
                             cancelQueueContinuation()
-                            sleepTimer()
+                            setSleepTimer()
                         } else if (waitingForRadio && playing) {
                             extendRadio()
                         }
+                        prepareFollowingTrack()
                     }
                 } catch (cancelled: CancellationException) {
                     throw cancelled

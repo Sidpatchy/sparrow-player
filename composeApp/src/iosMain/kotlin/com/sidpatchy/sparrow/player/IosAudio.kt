@@ -3,26 +3,70 @@
 package com.sidpatchy.sparrow.player
 
 import com.sidpatchy.sparrow.opensubsonic.*
-import kotlinx.cinterop.useContents
 import kotlinx.cinterop.readValue
+import kotlinx.cinterop.useContents
 import platform.AVFAudio.*
 import platform.AVFoundation.*
 import platform.CoreMedia.*
 import platform.Foundation.*
+import platform.darwin.dispatch_get_main_queue
 
-internal class IosAudio : AudioEngine {
-    private val player = AVPlayer()
+internal class IosAudio : QueuedAudioEngine {
     override val supportsOggOpus = false
     override val prefersCachedAudio = true
-    private var ended = false
-    private var observer: Any? = null
-    private var streamOffset = 0L
-    private var stream: Pair<OpenSubsonicClient, Track>? = null
-    private var streamBitrate = 0
-    override var activeStreamFormat: String? = null
-        private set
-
+    override val supportsAdaptiveFades = true
     override val outputDescription = "Apple AVPlayer"
+    override val activeStreamFormat: String?
+        get() = current?.format?.takeIf { current?.local == false }
+
+    private data class Source(
+        val item: AVPlayerItem,
+        val client: OpenSubsonicClient,
+        val track: Track,
+        val local: Boolean,
+        val format: String,
+        val bitrate: Int,
+        val offset: Long,
+        val token: Long?,
+    )
+
+    private class Fade(
+        val player: AVQueuePlayer,
+        val item: AVPlayerItem,
+        var start: Double? = null,
+        var prerollStarted: Boolean = false,
+    )
+
+    private var player = AVQueuePlayer()
+    private var current: Source? = null
+    private var following: Source? = null
+    private var ended = false
+    private var previousEndMs: Long? = null
+    private var endObserver: Any? = null
+    private var fadeObserver: Any? = null
+    private var fade: Fade? = null
+
+    private fun source(
+        client: OpenSubsonicClient,
+        track: Track,
+        offset: Long,
+        localSource: String?,
+        streamUrl: String?,
+        format: String,
+        bitrate: Int,
+        token: Long? = null,
+    ): Source {
+        val local = localSource != null
+        val url = if (localSource != null) NSURL.fileURLWithPath(localSource) else
+            requireNotNull(NSURL.URLWithString(requireNotNull(streamUrl)))
+        // Extensionless cache files may contain transcoded MP3 even if the original is lossless.
+        val mime = if (format == "mp3") "audio/mpeg" else track.contentType?.takeIf { it.startsWith("audio/") }
+        val item = if (local && mime != null)
+            AVPlayerItem(asset = AVURLAsset(uRL = url, options = mapOf(AVURLAssetOverrideMIMETypeKey to mime)))
+        else AVPlayerItem(uRL = url)
+        if (!local) item.preferredForwardBufferDuration = 30.0
+        return Source(item, client, track, local, format, bitrate, offset, token)
+    }
 
     override suspend fun load(
         client: OpenSubsonicClient,
@@ -39,94 +83,227 @@ internal class IosAudio : AudioEngine {
         if (player.timeControlStatus != AVPlayerTimeControlStatusPlaying) {
             check(session.setActive(true, null)) { "Could not activate iOS audio" }
         }
-        streamOffset = if (localSource == null && format != "raw") positionMs / 1000 * 1000 else 0
-        stream = if (localSource == null && format != "raw") client to track else null
-        streamBitrate = bitrate
-        val url =
-            if (localSource != null) NSURL.fileURLWithPath(localSource)
-            else
-                requireNotNull(
-                    NSURL.URLWithString(client.streamUrl(track.id, format, streamOffset / 1000, bitrate))
-                )
-        // Existing downloads use extensionless hashed filenames. Identify the bytes on disk,
-        // which may be MP3 even when the album and the streaming preference are lossless.
-        val mime = if (format == "mp3") "audio/mpeg" else track.contentType?.takeIf { it.startsWith("audio/") }
-        val item = if (localSource != null && mime != null)
-            AVPlayerItem(asset = AVURLAsset(uRL = url, options = mapOf(AVURLAssetOverrideMIMETypeKey to mime)))
-        else AVPlayerItem(uRL = url)
-        if (localSource == null) item.preferredForwardBufferDuration = 30.0
-        removeEndObserver()
-        activeStreamFormat = if (localSource == null) format else null
-        observer =
-            NSNotificationCenter.defaultCenter.addObserverForName(
-                AVPlayerItemDidPlayToEndTimeNotification,
-                item,
-                NSOperationQueue.mainQueue,
-            ) {
-                if (player.currentItem == item) ended = true
+        resetPlayer()
+        if (endObserver == null) {
+            endObserver = NSNotificationCenter.defaultCenter.addObserverForName(
+                AVPlayerItemDidPlayToEndTimeNotification, null, NSOperationQueue.mainQueue,
+            ) { notification ->
+                val completed = notification?.`object` ?: return@addObserverForName
+                if (completed == current?.item) {
+                    if (fade?.start != null) finishFade()
+                    else {
+                        promoteQueuedItem()
+                        if (completed == current?.item && following == null) ended = true
+                    }
+                }
             }
-        player.automaticallyWaitsToMinimizeStalling = localSource == null
-        player.replaceCurrentItemWithPlayerItem(item)
-        if (positionMs > 0 && streamOffset == 0L) {
-            player.seekToTime(CMTimeMake(positionMs, 1000))
         }
+        val offset = if (localSource == null && format != "raw") positionMs / 1000 * 1000 else 0
+        val streamUrl = if (localSource == null) client.streamUrl(track.id, format, offset / 1000, bitrate) else null
+        val loaded = source(client, track, offset, localSource, streamUrl, format, bitrate)
+        current = loaded
+        player.automaticallyWaitsToMinimizeStalling = !loaded.local
+        player.insertItem(loaded.item, afterItem = null)
+        if (positionMs > 0 && loaded.offset == 0L) player.seekToTime(CMTimeMake(positionMs, 1000))
         player.play()
     }
 
-    override suspend fun state(): AudioState {
-        check(player.currentItem?.status != AVPlayerItemStatusFailed) {
-            "iOS could not play this track"
+    override fun prepareNext(next: PreparedAudio?) {
+        promoteQueuedItem()
+        clearFade()
+        following?.item?.let { if (it in player.items()) player.removeItem(it) }
+        following = null
+        player.actionAtItemEnd = AVPlayerActionAtItemEndPause
+        val playing = current ?: return
+        if (next == null || player.currentItem != playing.item) return
+        val queued = source(
+            next.client, next.track, 0, next.localSource, next.streamUrl, next.quality.streamFormat,
+            next.quality.streamBitrate, next.token,
+        )
+        player.insertItem(queued.item, afterItem = playing.item)
+        player.actionAtItemEnd = AVPlayerActionAtItemEndAdvance
+        following = queued
+        if (next.fadeMs > 0 && !player.externalPlaybackActive) {
+            fadeObserver = player.addPeriodicTimeObserverForInterval(
+                CMTimeMake(20, 1000), queue = dispatch_get_main_queue(),
+            ) { time -> updateFade(queued, next.fadeMs / 1000.0, CMTimeGetSeconds(time)) }
         }
-        val seconds = CMTimeGetSeconds(player.currentTime())
-        val bufferedAhead = player.currentItem?.loadedTimeRanges?.mapNotNull { value ->
-            val range = (value as NSValue).CMTimeRangeValue
-            range.useContents {
+    }
+
+    private fun promoteQueuedItem() {
+        val queued = following ?: return
+        if (player.currentItem != queued.item) return
+        clearFade()
+        previousEndMs = endPosition(current)
+        current = queued
+        following = null
+        ended = false
+        player.automaticallyWaitsToMinimizeStalling = !queued.local
+        player.actionAtItemEnd = AVPlayerActionAtItemEndPause
+    }
+
+    private fun endPosition(source: Source?): Long? {
+        source ?: return null
+        val seconds = CMTimeGetSeconds(source.item.duration)
+        return if (seconds.isFinite()) source.offset + (seconds * 1_000).toLong() else null
+    }
+
+    private fun updateFade(queued: Source, duration: Double, position: Double) {
+        val outgoing = current ?: return
+        if (following != queued || player.currentItem != outgoing.item) return
+        if (player.externalPlaybackActive) {
+            cancelFade(outgoing, queued)
+            return
+        }
+        val end = CMTimeGetSeconds(outgoing.item.duration)
+        if (!end.isFinite() || !position.isFinite()) return
+        val remaining = end - position
+        if (remaining > duration + 6 || remaining <= 0) return
+        val incoming = fade ?: run {
+            if (remaining < duration * .8) return
+            val item = AVPlayerItem(asset = queued.item.asset)
+            item.preferredForwardBufferDuration = duration + 2
+            val preview = AVQueuePlayer().apply {
+                volume = 0f
+                allowsExternalPlayback = false
+                actionAtItemEnd = AVPlayerActionAtItemEndPause
+                insertItem(item, afterItem = null)
+            }
+            Fade(preview, item).also { fade = it }
+        }
+        val start = incoming.start
+        if (start == null) {
+            if (!incoming.prerollStarted && incoming.player.status == AVPlayerStatusReadyToPlay) {
+                incoming.prerollStarted = true
+                incoming.player.prerollAtRate(1f) {}
+            }
+            val ready = incoming.item.status == AVPlayerItemStatusReadyToPlay &&
+                (queued.local || bufferedAheadMs(incoming.item, 0.0) >= (duration + .5) * 1_000)
+            if (remaining > duration || remaining < duration * .8 ||
+                !ready || player.timeControlStatus != AVPlayerTimeControlStatusPlaying) return
+            // Keep the native handoff available until the alternate player has buffered the overlap.
+            player.actionAtItemEnd = AVPlayerActionAtItemEndPause
+            player.removeItem(queued.item)
+            incoming.start = position
+            incoming.player.playImmediatelyAtRate(1f)
+            return
+        }
+        if (incoming.item.status == AVPlayerItemStatusFailed ||
+            (position - start > .25 && incoming.player.timeControlStatus != AVPlayerTimeControlStatusPlaying)
+        ) {
+            cancelFade(outgoing, queued)
+            return
+        }
+        val incomingPosition = CMTimeGetSeconds(incoming.player.currentTime())
+        if (!incomingPosition.isFinite()) return
+        val overlap = minOf(position - start, incomingPosition)
+        val mix = (overlap / (end - start)).coerceIn(0.0, 1.0).toFloat()
+        // Complementary gains leave headroom even if the sources have correlated peaks.
+        player.volume = 1f - mix
+        incoming.player.volume = mix
+    }
+
+    private fun cancelFade(outgoing: Source, queued: Source) {
+        val removed = fade?.start != null
+        clearFade()
+        if (removed) {
+            player.insertItem(queued.item, afterItem = outgoing.item)
+            player.actionAtItemEnd = AVPlayerActionAtItemEndAdvance
+        }
+    }
+
+    private fun finishFade() {
+        val incoming = fade ?: return
+        val queued = following ?: return
+        removeFadeObserver()
+        player.pause()
+        player.removeAllItems()
+        player = incoming.player
+        player.volume = 1f
+        player.allowsExternalPlayback = true
+        player.automaticallyWaitsToMinimizeStalling = !queued.local
+        previousEndMs = endPosition(current)
+        current = queued.copy(item = incoming.item)
+        following = null
+        fade = null
+        ended = false
+    }
+
+    private fun removeFadeObserver() {
+        fadeObserver?.let(player::removeTimeObserver)
+        fadeObserver = null
+    }
+
+    private fun clearFade() {
+        removeFadeObserver()
+        fade?.player?.apply {
+            pause()
+            removeAllItems()
+        }
+        fade = null
+        player.volume = 1f
+    }
+
+    private fun bufferedAheadMs(item: AVPlayerItem, seconds: Double): Long =
+        item.loadedTimeRanges.mapNotNull { value ->
+            (value as NSValue).CMTimeRangeValue.useContents {
                 val from = CMTimeGetSeconds(start.readValue())
                 val end = from + CMTimeGetSeconds(duration.readValue())
                 if (seconds >= from && seconds <= end) ((end - seconds) * 1000).toLong() else null
             }
-        }?.maxOrNull() ?: 0L
+        }.maxOrNull() ?: 0L
+
+    override suspend fun state(): AudioState {
+        promoteQueuedItem()
+        val item = current
+        check(item?.item?.status != AVPlayerItemStatusFailed) { "iOS could not play this track" }
+        val seconds = CMTimeGetSeconds(player.currentTime())
         return AudioState(
-            streamOffset + if (seconds.isFinite()) (seconds * 1000).toLong() else 0,
+            (item?.offset ?: 0) + if (seconds.isFinite()) (seconds * 1000).toLong() else 0,
             player.timeControlStatus == AVPlayerTimeControlStatusPaused,
             ended,
             player.timeControlStatus == AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate,
-            bufferedAhead,
+            item?.let { bufferedAheadMs(it.item, seconds) },
+            item?.token,
+            previousEndMs,
         )
     }
 
     override suspend fun pause(paused: Boolean) {
         if (paused) player.pause() else player.play()
+        fade?.takeIf { it.start != null }?.player?.let { if (paused) it.pause() else it.play() }
     }
 
     override suspend fun seek(positionMs: Long) {
+        val item = current ?: return
         ended = false
-        val currentStream = stream
-        if (currentStream != null) {
+        previousEndMs = null
+        if (!item.local && item.format != "raw") {
             val paused = player.timeControlStatus == AVPlayerTimeControlStatusPaused
-            load(currentStream.first, currentStream.second, positionMs, null,
-                requireNotNull(activeStreamFormat), streamBitrate)
+            load(item.client, item.track, positionMs, null, item.format, item.bitrate)
             if (paused) player.pause()
         } else player.seekToTime(CMTimeMake(positionMs, 1000))
     }
 
-    // AVPlayer stays at unity gain. The hardware buttons and Control Center own volume on iOS.
+    // Hardware buttons and Control Center own the device volume. Fades only set relative gains.
     override suspend fun volume(value: Int) = Unit
 
-    private fun removeEndObserver() {
-        observer?.let { NSNotificationCenter.defaultCenter.removeObserver(it) }
-        observer = null
+    private fun resetPlayer() {
+        clearFade()
+        player.pause()
+        player.removeAllItems()
+        player.actionAtItemEnd = AVPlayerActionAtItemEndPause
+        current = null
+        following = null
         ended = false
     }
 
     override suspend fun stop() = close()
 
     override fun close() {
-        removeEndObserver()
-        player.pause()
-        player.replaceCurrentItemWithPlayerItem(null)
-        stream = null
-        streamOffset = 0
+        resetPlayer()
+        endObserver?.let { NSNotificationCenter.defaultCenter.removeObserver(it) }
+        endObserver = null
         AVAudioSession.sharedInstance().setActive(false, null)
     }
 }
