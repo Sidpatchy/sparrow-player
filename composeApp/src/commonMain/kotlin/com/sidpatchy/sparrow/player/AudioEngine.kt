@@ -52,6 +52,8 @@ internal interface QueuedAudioEngine : AudioEngine {
 
     /** Replace or remove only the upcoming item. Never restart the item already playing. */
     fun prepareNext(next: PreparedAudio?)
+
+    fun releaseUnusedSource(path: String) = Unit
 }
 
 internal class PreparedAudio(

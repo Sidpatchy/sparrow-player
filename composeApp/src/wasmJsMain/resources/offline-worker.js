@@ -19,7 +19,7 @@ self.addEventListener("install", event => event.waitUntil((async () => {
           }
         }
         if (!response) {
-          const versioned = ["startup.js", "offline.js", "text-entry.js", "text-entry.css", "sparrow-player.js"].includes(path);
+          const versioned = ["startup.js", "offline.js", "text-entry.js", "text-entry.css", "audio-timeline.js", "sparrow-player.js"].includes(path);
           const immutable = /^[a-f0-9]{20}\.wasm$/.test(path) || versioned;
           // The foreground just loaded these exact URLs. Reuse the HTTP cache
           // instead of downloading the entire Wasm shell a second time.

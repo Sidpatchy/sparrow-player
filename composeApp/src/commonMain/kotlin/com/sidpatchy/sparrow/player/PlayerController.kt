@@ -2557,7 +2557,10 @@ class PlayerController(
         val streamUrl = if (local == null && !offline)
             connection.streamUrl(to.id, quality.streamFormat, maxBitRate = quality.streamBitrate) else null
         val state = audio.state()
-        if (adoptQueuedAudio(state) || state.ended) return
+        if (adoptQueuedAudio(state) || state.ended) {
+            if (local != null && local !== old?.source) engine.releaseUnusedSource(local.path)
+            return
+        }
         if (offline && local == null) {
             discardPreparedTrack()
             return

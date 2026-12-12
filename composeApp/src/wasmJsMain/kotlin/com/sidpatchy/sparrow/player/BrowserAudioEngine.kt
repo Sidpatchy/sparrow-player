@@ -1,62 +1,78 @@
+@file:OptIn(ExperimentalWasmJsInterop::class)
+
 package com.sidpatchy.sparrow.player
 
 import com.sidpatchy.sparrow.opensubsonic.*
+import kotlin.js.Promise
 import kotlinx.browser.document
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.await
 import org.w3c.dom.CanPlayTypeResult
 import org.w3c.dom.EMPTY
 import org.w3c.dom.HTMLAudioElement
 import org.w3c.dom.url.URL
 
-class BrowserAudioEngine : AudioEngine {
-    private val audio =
-        (document.createElement("audio") as HTMLAudioElement).apply { preload = "metadata" }
-    override val supportsOggOpus = audio.canPlayType("audio/ogg; codecs=\"opus\"") != CanPlayTypeResult.EMPTY
-    private var source: Pair<OpenSubsonicClient, Track>? = null
-    private var transcoded = false
-    private var offset = 0L
-    private var localUrl: String? = null
-    private var streamFormat = "raw"
-    private var streamBitrate = 0
+private external interface BrowserAudioSample : JsAny {
+    val position: Double
+    val buffered: Double
+    val previousEnd: Double
+    val token: Double
+    val paused: Boolean
+    val ended: Boolean
+    val waiting: Boolean
+    val error: Int
+    val ready: Int
+}
+
+private external interface BrowserAudioTimeline : JsAny {
+    fun open(url: String, streamUrl: String, position: Double, streamOffset: Double, seekElement: Boolean, duration: Int): Promise<JsAny?>
+    fun prepare(url: String?, token: Double, fade: Double, duration: Int): Promise<JsAny?>
+    fun pause(paused: Boolean): Promise<JsAny?>
+    fun seek(seconds: Double, allowElement: Boolean): Boolean
+    fun setVolume(value: Double)
+    fun sample(): BrowserAudioSample
+    fun clear()
+}
+
+@JsFun("(event) => new SparrowAudioTimeline(event)")
+private external fun browserAudioTimeline(event: (String) -> Unit): BrowserAudioTimeline
+
+internal class BrowserAudioEngine : QueuedAudioEngine {
+    private class Input(
+        val client: OpenSubsonicClient,
+        val track: Track,
+        val local: String?,
+        val format: String,
+        val bitrate: Int,
+        val token: Long? = null,
+    ) {
+        val seekInElement get() = local != null || format == "raw"
+    }
+
+    private var current: Input? = null
+    private var following: Input? = null
+    private val timeline = browserAudioTimeline(::onEvent)
+    override val supportsOggOpus =
+        (document.createElement("audio") as HTMLAudioElement).canPlayType("audio/ogg; codecs=\"opus\"") != CanPlayTypeResult.EMPTY
+    override val supportsAdaptiveFades = true
+    override val activeStreamFormat: String? get() = current?.takeIf { it.local == null }?.format
     internal var onMediaEvent: (String) -> Unit = {}
 
-    init {
-        for (event in listOf("playing", "waiting", "stalled", "error", "ended")) {
-            audio.addEventListener(event, {
-                if (source != null || localUrl != null) {
-                    val position = audio.currentTime
-                    val ahead = bufferedAheadMs()
-                    val error = audio.error?.let { ", mediaError=${it.code}" }.orEmpty()
-                    onMediaEvent("Browser audio $event: position=${offset + (position * 1000).toLong()} ms, " +
-                        "bufferedAhead=$ahead ms, readyState=${audio.readyState}$error")
-                }
-            })
-        }
+    private fun onEvent(event: String) {
+        if (current == null) return
+        val sample = timeline.sample()
+        val error = if (sample.error > 0) ", mediaError=${sample.error}" else ""
+        onMediaEvent("Browser audio $event: position=${(sample.position * 1000).toLong()} ms, " +
+            "bufferedAhead=${(sample.buffered * 1000).toLong()} ms, readyState=${sample.ready}$error")
     }
 
-    override val activeStreamFormat: String?
-        get() = streamFormat.takeIf { source != null && localUrl == null }
-
-    private fun bufferedAheadMs(): Long {
-        val position = audio.currentTime
-        val ranges = audio.buffered
-        val range = (0 until ranges.length).firstOrNull {
-            position >= ranges.start(it) && position <= ranges.end(it)
-        }
-        return range?.let { ((ranges.end(it) - position) * 1000).toLong() } ?: 0L
-    }
-
-    private suspend fun open(
-        client: OpenSubsonicClient,
-        track: Track,
-        positionMs: Long,
-        format: String,
-    ) {
-        offset = if (format == "raw") 0 else positionMs / 1000 * 1000
-        audio.src = client.streamUrl(track.id, format, offset / 1000, streamBitrate)
-        audio.load()
-        if (format == "raw" && positionMs > 0) audio.currentTime = positionMs / 1000.0
-        audio.play().await()
+    private suspend fun open(input: Input, positionMs: Long) {
+        val offset = if (input.seekInElement) 0L else positionMs / 1000
+        val url = input.local ?: input.client.streamUrl(input.track.id, input.format, maxBitRate = input.bitrate)
+        val fallback = if (offset == 0L) url else
+            input.client.streamUrl(input.track.id, input.format, offset, input.bitrate)
+        current = input
+        timeline.open(url, fallback, positionMs / 1_000.0, offset.toDouble(), input.seekInElement, input.track.duration).await()
     }
 
     override suspend fun load(
@@ -68,73 +84,72 @@ class BrowserAudioEngine : AudioEngine {
         bitrate: Int,
     ) {
         close()
-        if (localSource != null) {
-            localUrl = localSource
-            offset = 0
-            transcoded = false
-            audio.src = localSource
-            audio.load()
-            audio.currentTime = positionMs / 1000.0
-            audio.play().await()
-            return
-        }
-        require(client.credentials !is Credentials.Bearer) {
+        require(localSource != null || client.credentials !is Credentials.Bearer) {
             "Use an API key or app password for browser playback"
         }
-        source = client to track
-        streamFormat = format
-        streamBitrate = bitrate
-        transcoded = format != "raw"
         try {
-            open(client, track, positionMs, streamFormat)
+            open(Input(client, track, localSource, format, bitrate), positionMs)
         } catch (failure: Exception) {
-            if (failure is kotlinx.coroutines.CancellationException) throw failure
-            onMediaEvent("Browser audio: switching to MP3 fallback, mediaError=${audio.error?.code ?: 0}")
-            transcoded = true
-            streamFormat = "mp3"
-            open(client, track, positionMs, streamFormat)
+            if (failure is CancellationException || localSource != null || format == "mp3") throw failure
+            onMediaEvent("Browser audio: switching to MP3 fallback, mediaError=${timeline.sample().error}")
+            open(Input(client, track, null, "mp3", bitrate), positionMs)
         }
+    }
+
+    override fun prepareNext(next: PreparedAudio?) {
+        adopt(timeline.sample())
+        val old = following
+        following = next?.let { Input(it.client, it.track, it.localSource, it.quality.streamFormat, it.quality.streamBitrate, it.token) }
+        timeline.prepare(next?.let { it.localSource ?: it.streamUrl }, next?.token?.toDouble() ?: 0.0,
+            (next?.fadeMs ?: 0L) / 1_000.0, next?.track?.duration ?: 0)
+        old?.local?.takeUnless { it == following?.local }?.let(URL::revokeObjectURL)
+    }
+
+    override fun releaseUnusedSource(path: String) = URL.revokeObjectURL(path)
+
+    private fun adopt(sample: BrowserAudioSample) {
+        val next = following ?: return
+        if (sample.token.toLong() != next.token) return
+        current?.local?.let(URL::revokeObjectURL)
+        current = next
+        following = null
     }
 
     override suspend fun pause(paused: Boolean) {
-        if (paused) audio.pause() else audio.play().await()
+        timeline.pause(paused).await()
     }
 
     override suspend fun seek(positionMs: Long) {
-        if (!transcoded) audio.currentTime = positionMs / 1000.0
-        else {
-            val (client, track) = source ?: return
-            val paused = audio.paused
-            open(client, track, positionMs, streamFormat)
-            if (paused) audio.pause()
+        val input = current ?: return
+        if (!timeline.seek(positionMs / 1_000.0, input.seekInElement)) {
+            val paused = timeline.sample().paused
+            open(input, positionMs)
+            if (paused) pause(true)
         }
     }
 
     override suspend fun volume(value: Int) {
-        audio.volume = value.coerceIn(0, 100) / 100.0
+        timeline.setVolume(value.coerceIn(0, 100) / 100.0)
     }
 
     override suspend fun state(): AudioState {
-        check(audio.error == null) { "Browser audio failed" }
+        val sample = timeline.sample()
+        adopt(sample)
+        check(sample.error == 0) { "Browser audio failed" }
         return AudioState(
-            offset + (audio.currentTime * 1000).toLong(),
-            audio.paused,
-            audio.ended,
-            buffering = audio.seeking || audio.readyState < 3,
-            bufferedAheadMs = bufferedAheadMs(),
+            (sample.position * 1_000).toLong(), sample.paused, sample.ended, sample.waiting,
+            (sample.buffered * 1_000).toLong(), sample.token.toLong().takeIf { it != 0L },
+            (sample.previousEnd * 1_000).toLong().takeIf { it > 0 },
         )
     }
 
-    override suspend fun stop() {
-        close()
-    }
+    override suspend fun stop() = close()
 
     override fun close() {
-        audio.pause()
-        audio.removeAttribute("src")
-        audio.load()
-        source = null
-        localUrl?.let { URL.revokeObjectURL(it) }
-        localUrl = null
+        timeline.clear()
+        current?.local?.let(URL::revokeObjectURL)
+        following?.local?.let(URL::revokeObjectURL)
+        current = null
+        following = null
     }
 }

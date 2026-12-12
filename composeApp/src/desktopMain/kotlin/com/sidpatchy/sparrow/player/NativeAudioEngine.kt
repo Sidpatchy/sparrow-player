@@ -1,6 +1,8 @@
 package com.sidpatchy.sparrow.player
 
 import com.sidpatchy.sparrow.opensubsonic.*
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.nio.IntBuffer
 import java.nio.ShortBuffer
 import javax.sound.sampled.AudioFormat
@@ -11,39 +13,50 @@ import kotlinx.coroutines.*
 import org.bytedeco.ffmpeg.global.avutil.*
 import org.bytedeco.javacv.FFmpegFrameGrabber
 
-/**
- * FFmpeg's decoder ships inside the application. PCM is sent to the Linux audio system via Java
- * Sound.
- */
-class NativeAudioEngine : AudioEngine {
-    @Volatile private var session: Session? = null
-    @Volatile private var gain = .8f
-    private var source: Pair<OpenSubsonicClient, Track>? = null
-    private var localFile: String? = null
-    private var streamFormat = "raw"
-    private var streamBitrate = 0
-
-    override val activeStreamFormat: String?
-        get() = streamFormat.takeIf { session != null && localFile == null }
-
-    override val outputDescription: String?
-        get() =
-            session?.line?.format?.let {
-                "${it.sampleRate / 1000} kHz · ${it.sampleSizeInBits}-bit PCM · ${it.channels} channels"
-            }
-
-    private class Session(
-        val decoder: FFmpegFrameGrabber,
-        val line: SourceDataLine,
+/** Decode neighboring files onto the same PCM line, so there is no device restart at a boundary. */
+internal class NativeAudioEngine : QueuedAudioEngine {
+    private data class Input(
+        val client: OpenSubsonicClient,
+        val track: Track,
+        val local: String?,
+        val url: String,
+        val format: String,
+        val bitrate: Int,
         val offset: Long,
-    ) {
+        val token: Long? = null,
+    )
+
+    private data class Segment(val input: Input, val firstFrame: Long, val previousEndMs: Long? = null)
+    private class Prepared(val request: PreparedAudio, val input: Input, val decoder: FFmpegFrameGrabber, val head: PcmBuffer)
+
+    private class Session(val line: SourceDataLine, input: Input) {
         val monitor = Object()
+        val sampleRate = line.format.sampleRate.toLong()
+        val frameSize = line.format.frameSize
+        @Volatile var segment = Segment(input, 0)
         @Volatile var paused = false
         @Volatile var ended = false
         @Volatile var stopping = false
         @Volatile var failed = false
+        @Volatile var next: PreparedAudio? = null
+        var prepared: Prepared? = null
+        var preparation: Job? = null
+        var writtenFrames = 0L
         lateinit var worker: Thread
+
+        fun bytesFor(ms: Long) = (ms * sampleRate / 1_000 * frameSize).toInt()
+        fun msFor(frames: Long) = frames * 1_000 / sampleRate
     }
+
+    @Volatile private var session: Session? = null
+    @Volatile private var gain = .8f
+    override val supportsAdaptiveFades = true
+    override val activeStreamFormat: String?
+        get() = session?.segment?.input?.let { it.format.takeIf { _ -> it.local == null } }
+    override val outputDescription: String?
+        get() = session?.line?.format?.let {
+            "${it.sampleRate / 1000} kHz · ${it.sampleSizeInBits}-bit PCM · ${it.channels} channels"
+        }
 
     override suspend fun load(
         client: OpenSubsonicClient,
@@ -54,157 +67,193 @@ class NativeAudioEngine : AudioEngine {
         bitrate: Int,
     ) {
         stop()
-        source = client to track
-        localFile = localSource
-        streamFormat = format
-        streamBitrate = bitrate
-        val serverOffset = if (localSource == null && format != "raw") positionMs / 1000 else 0L
-        val url = localSource ?: client.streamUrl(track.id, format, serverOffset, bitrate)
+        val transcoded = localSource == null && format != "raw"
+        val offset = if (transcoded) positionMs / 1_000 * 1_000 else positionMs
+        val url = localSource ?: client.streamUrl(track.id, format, if (transcoded) offset / 1_000 else 0, bitrate)
+        val input = Input(client, track, localSource, url, format, bitrate, offset)
         withContext(Dispatchers.IO) {
-            av_log_set_level(AV_LOG_QUIET)
-            val decoder = FFmpegFrameGrabber(url)
+            val decoder = openDecoder(input)
             var line: SourceDataLine? = null
             try {
-                decoder.setOption(
-                    "protocol_whitelist",
-                    if (localSource == null) "http,https,tcp,tls,crypto" else "file",
-                )
-                decoder.setOption("tls_verify", "1")
-                decoder.setOption("rw_timeout", "10000000")
-                if (localSource == null && client.credentials is Credentials.Bearer)
-                    decoder.setOption(
-                        "headers",
-                        "Authorization: Bearer ${(client.credentials as Credentials.Bearer).token}\r\n",
-                    )
-                decoder.setSampleFormat(AV_SAMPLE_FMT_S32)
-                decoder.setAudioChannels(2)
-                decoder.start()
-                var outputFormat =
-                    AudioFormat(
-                        decoder.sampleRate.toFloat(),
-                        32,
-                        decoder.audioChannels,
-                        true,
-                        false,
-                    )
-                if (
-                    !AudioSystem.isLineSupported(
-                        DataLine.Info(SourceDataLine::class.java, outputFormat)
-                    )
-                ) {
+                var output = AudioFormat(decoder.sampleRate.toFloat(), 32, 2, true, false)
+                if (!AudioSystem.isLineSupported(DataLine.Info(SourceDataLine::class.java, output))) {
                     decoder.setSampleFormat(AV_SAMPLE_FMT_S16)
-                    outputFormat =
-                        AudioFormat(
-                            decoder.sampleRate.toFloat(),
-                            16,
-                            decoder.audioChannels,
-                            true,
-                            false,
-                        )
+                    output = AudioFormat(output.sampleRate, 16, output.channels, true, false)
                 }
-                val seekMs = positionMs - serverOffset * 1000
-                if (seekMs > 0 && serverOffset == 0L && (localSource != null || format == "raw"))
-                    decoder.setAudioTimestamp(seekMs * 1000)
-                line = AudioSystem.getSourceDataLine(outputFormat)
-                if (localSource == null) {
-                    // The decoder reads the network only while the output line has space.
-                    // Keep two seconds of decoded audio available across short network gaps.
-                    val bufferFrames = (outputFormat.frameRate * 2).toInt()
-                    line.open(outputFormat, bufferFrames * outputFormat.frameSize)
-                } else {
-                    line.open(outputFormat)
-                }
-                val playing =
-                    Session(
-                        decoder,
-                        line,
-                        if (localSource == null && format != "raw") serverOffset * 1000
-                        else positionMs,
-                    )
+                if (positionMs > 0 && !transcoded) decoder.setAudioTimestamp(positionMs * 1_000)
+                line = AudioSystem.getSourceDataLine(output)
+                if (localSource == null) line.open(output, (output.frameRate * 2).toInt() * output.frameSize)
+                else line.open(output)
+                line.start()
+                val playing = Session(line, input)
                 session = playing
-                playing.line.start()
-                playing.worker =
-                    Thread.ofPlatform().name("sparrow-audio").daemon(true).start { pump(playing) }
+                playing.worker = Thread.ofPlatform().name("sparrow-audio").daemon(true).unstarted {
+                    pump(playing, decoder)
+                }
+                playing.worker.start()
             } catch (failure: Exception) {
                 line?.close()
                 runCatching { decoder.close() }
-                throw IllegalStateException(
-                    "Unable to open the audio stream or audio device",
-                    failure,
-                )
+                throw IllegalStateException("Unable to open the audio stream or audio device", failure)
             }
         }
     }
 
-    private fun pump(playing: Session) {
+    private fun openDecoder(input: Input, output: AudioFormat? = null): FFmpegFrameGrabber {
+        av_log_set_level(AV_LOG_QUIET)
+        val decoder = FFmpegFrameGrabber(input.url)
         try {
-            val decoder = playing.decoder
-            while (!playing.stopping) {
-                synchronized(playing.monitor) {
-                    while (playing.paused && !playing.stopping) playing.monitor.wait()
-                }
-                if (playing.stopping) break
-                val frame = decoder.grabSamples() ?: break
-                val pcm = pcm(frame.samples?.firstOrNull()) ?: continue
-                var offset = 0
-                while (offset < pcm.size && !playing.stopping) {
-                    synchronized(playing.monitor) {
-                        while (playing.paused && !playing.stopping) playing.monitor.wait()
-                    }
-                    if (playing.stopping) break
-                    val written = playing.line.write(pcm, offset, pcm.size - offset)
-                    if (written > 0) offset += written
+            decoder.setOption("protocol_whitelist", if (input.local == null) "http,https,tcp,tls,crypto" else "file")
+            decoder.setOption("tls_verify", "1")
+            decoder.setOption("rw_timeout", "10000000")
+            val auth = input.client.credentials as? Credentials.Bearer
+            if (input.local == null && auth != null) decoder.setOption("headers", "Authorization: Bearer ${auth.token}\r\n")
+            decoder.setSampleFormat(if (output?.sampleSizeInBits == 16) AV_SAMPLE_FMT_S16 else AV_SAMPLE_FMT_S32)
+            decoder.setAudioChannels(2)
+            if (output != null) decoder.setSampleRate(output.sampleRate.toInt())
+            decoder.start()
+            return decoder
+        } catch (failure: Exception) {
+            runCatching { decoder.close() }
+            throw failure
+        }
+    }
+
+    override fun prepareNext(next: PreparedAudio?) {
+        val playing = session ?: return
+        synchronized(playing.monitor) {
+            playing.preparation?.cancel()
+            playing.prepared?.let { prepared ->
+                Thread.ofVirtual().start { runCatching { prepared.decoder.close() } }
+            }
+            playing.prepared = null
+            playing.next = next
+            playing.preparation = next?.let {
+                CoroutineScope(Dispatchers.IO).launch { prepare(playing, it) }
+            }
+        }
+    }
+
+    private fun prepare(playing: Session, next: PreparedAudio) {
+        val input = Input(next.client, next.track, next.localSource, next.localSource ?: requireNotNull(next.streamUrl),
+            next.quality.streamFormat, next.quality.streamBitrate, 0, next.token)
+        val decoder = runCatching { openDecoder(input, playing.line.format) }.getOrNull() ?: return
+        var retained = false
+        try {
+            val head = PcmBuffer()
+            val wanted = playing.bytesFor(next.fadeMs.coerceAtLeast(40))
+            while (head.size < wanted && !playing.stopping && playing.next === next) {
+                head.add(readPcm(decoder) ?: break)
+            }
+            synchronized(playing.monitor) {
+                if (!playing.stopping && playing.next === next && head.size > 0) {
+                    playing.prepared = Prepared(next, input, decoder, head)
+                    retained = true
                 }
             }
-            if (!playing.stopping) {
-                playing.line.drain()
-                playing.ended = true
+        } catch (_: Exception) {
+            // The controller can still open the successor normally if look-ahead fails.
+        } finally {
+            if (!retained) runCatching { decoder.close() }
+        }
+    }
+
+    private fun pump(playing: Session, first: FFmpegFrameGrabber) {
+        var decoder = first
+        val tail = PcmBuffer()
+        try {
+            while (!playing.stopping) {
+                val chunk = readPcm(decoder)
+                if (chunk != null) {
+                    tail.add(chunk)
+                    val reserve = synchronized(playing.monitor) { playing.prepared?.request?.fadeMs ?: 0L }
+                    write(playing, tail, (tail.size - playing.bytesFor(reserve)).coerceAtLeast(0))
+                    continue
+                }
+
+                // Keep the next request replaceable until just before its audio enters the line.
+                while (!playing.stopping && (playing.paused ||
+                        playing.writtenFrames - playing.line.longFramePosition > playing.sampleRate / 30)
+                ) Thread.sleep(5)
+                val next = synchronized(playing.monitor) {
+                    playing.prepared.also {
+                        playing.prepared = null
+                        playing.next = null
+                    }
+                }
+                if (next == null) {
+                    write(playing, tail, tail.size)
+                    if (!playing.stopping) {
+                        playing.line.drain()
+                        playing.ended = true
+                    }
+                    break
+                }
+
+                val outgoingDecoder = decoder
+                decoder = next.decoder
+                Thread.ofVirtual().start { runCatching { outgoingDecoder.close() } }
+                val overlap = minOf(tail.size, next.head.size, playing.bytesFor(next.request.fadeMs))
+                write(playing, tail, tail.size - overlap)
+                val old = playing.segment
+                val end = old.input.offset + playing.msFor(playing.writtenFrames - old.firstFrame + overlap / playing.frameSize)
+                playing.segment = Segment(next.input, playing.writtenFrames, end)
+                if (overlap > 0) {
+                    val oldPcm = tail.take(overlap)
+                    val newPcm = next.head.take(overlap)
+                    mix(oldPcm, newPcm, playing.line.format)
+                    val mixed = PcmBuffer().apply { add(oldPcm) }
+                    write(playing, mixed, mixed.size)
+                }
+                write(playing, next.head, next.head.size)
             }
         } catch (_: Exception) {
             if (!playing.stopping) playing.failed = true
         } finally {
-            runCatching { playing.decoder.close() }
+            runCatching { decoder.close() }
         }
     }
 
-    private fun pcm(samples: java.nio.Buffer?): ByteArray? {
-        val volume = gain.toDouble()
-        return when (samples) {
-            is IntBuffer -> {
-                val result = ByteArray(samples.remaining() * 4)
-                val bytes = java.nio.ByteBuffer.wrap(result).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-                while (samples.hasRemaining()) bytes.putInt((samples.get() * volume).toInt())
-                result
-            }
-            is ShortBuffer -> {
-                val result = ByteArray(samples.remaining() * 2)
-                val bytes = java.nio.ByteBuffer.wrap(result).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-                while (samples.hasRemaining()) bytes.putShort(
-                    (samples.get() * volume).toInt().toShort()
-                )
-                result
-            }
-            else -> null
+    private fun write(playing: Session, source: PcmBuffer, size: Int) {
+        var remaining = size
+        while (remaining > 0 && !playing.stopping) {
+            val count = minOf(remaining, playing.bytesFor(25))
+            write(playing, source.take(count))
+            remaining -= count
         }
     }
 
-    override suspend fun pause(paused: Boolean) =
+    private fun write(playing: Session, pcm: ByteArray) {
+        val volume = gain
+        if (volume != 1f) scale(pcm, volume, playing.line.format.sampleSizeInBits)
+        var at = 0
+        while (at < pcm.size && !playing.stopping) {
+            synchronized(playing.monitor) {
+                while (playing.paused && !playing.stopping) playing.monitor.wait()
+            }
+            if (playing.stopping) break
+            val count = playing.line.write(pcm, at, pcm.size - at)
+            at += count
+            playing.writtenFrames += count / playing.frameSize
+        }
+    }
+
+    override suspend fun pause(paused: Boolean) {
         withContext(Dispatchers.IO) {
-            session?.let { playing ->
-                synchronized(playing.monitor) {
-                    playing.paused = paused
-                    if (paused) playing.line.stop() else playing.line.start()
-                    playing.monitor.notifyAll()
-                }
+            val playing = session ?: return@withContext
+            synchronized(playing.monitor) {
+                playing.paused = paused
+                if (paused) playing.line.stop() else playing.line.start()
+                playing.monitor.notifyAll()
             }
-            Unit
         }
+    }
 
     override suspend fun seek(positionMs: Long) {
-        val (client, track) = source ?: return
-        val wasPaused = session?.paused == true
-        load(client, track, positionMs, localFile, streamFormat, streamBitrate)
-        if (wasPaused) pause(true)
+        val playing = session ?: return
+        val input = playing.segment.input
+        load(input.client, input.track, positionMs, input.local, input.format, input.bitrate)
+        if (playing.paused) pause(true)
     }
 
     override suspend fun volume(value: Int) {
@@ -214,11 +263,15 @@ class NativeAudioEngine : AudioEngine {
     override suspend fun state(): AudioState {
         val playing = session ?: return AudioState()
         check(!playing.failed) { "Audio decoding failed" }
+        val segment = playing.segment
+        val frame = playing.line.longFramePosition
         return AudioState(
-            playing.offset + playing.line.microsecondPosition / 1000,
+            segment.input.offset + playing.msFor((frame - segment.firstFrame).coerceAtLeast(0)),
             playing.paused,
             playing.ended,
             buffering = !playing.paused && !playing.ended && !playing.line.isActive,
+            queueToken = segment.input.token,
+            previousEndMs = segment.previousEndMs,
         )
     }
 
@@ -227,11 +280,84 @@ class NativeAudioEngine : AudioEngine {
     override fun close() {
         val playing = session ?: return
         session = null
-        playing.stopping = true
-        synchronized(playing.monitor) { playing.monitor.notifyAll() }
+        synchronized(playing.monitor) {
+            playing.stopping = true
+            playing.next = null
+            playing.preparation?.cancel()
+            playing.prepared?.let { pending ->
+                Thread.ofVirtual().start { runCatching { pending.decoder.close() } }
+            }
+            playing.prepared = null
+            playing.monitor.notifyAll()
+        }
         playing.line.stop()
         playing.line.flush()
         playing.line.close()
         playing.worker.interrupt()
+    }
+}
+
+private class PcmBuffer {
+    private val blocks = ArrayDeque<ByteArray>()
+    private var at = 0
+    var size = 0
+        private set
+
+    fun add(data: ByteArray) {
+        if (data.isEmpty()) return
+        blocks.addLast(data)
+        size += data.size
+    }
+
+    fun take(count: Int): ByteArray {
+        val data = ByteArray(count)
+        var written = 0
+        while (written < count) {
+            val chunk = blocks.first()
+            val copied = minOf(chunk.size - at, count - written)
+            chunk.copyInto(data, written, at, at + copied)
+            written += copied
+            at += copied
+            if (at == chunk.size) {
+                blocks.removeFirst()
+                at = 0
+            }
+        }
+        size -= count
+        return data
+    }
+}
+
+private fun readPcm(decoder: FFmpegFrameGrabber): ByteArray? {
+    val samples = decoder.grabSamples()?.samples?.firstOrNull() ?: return null
+    return when (samples) {
+        is IntBuffer -> ByteBuffer.allocate(samples.remaining() * 4).order(ByteOrder.LITTLE_ENDIAN).apply {
+            asIntBuffer().put(samples)
+        }.array()
+        is ShortBuffer -> ByteBuffer.allocate(samples.remaining() * 2).order(ByteOrder.LITTLE_ENDIAN).apply {
+            asShortBuffer().put(samples)
+        }.array()
+        else -> error("Unsupported PCM from audio decoder")
+    }
+}
+
+private fun scale(bytes: ByteArray, gain: Float, bits: Int) {
+    val pcm = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+    if (bits == 32) {
+        for (at in bytes.indices step 4) pcm.putInt(at, (pcm.getInt(at) * gain.toDouble()).toInt())
+    } else {
+        for (at in bytes.indices step 2) pcm.putShort(at, (pcm.getShort(at) * gain).toInt().toShort())
+    }
+}
+
+internal fun mix(outgoing: ByteArray, incoming: ByteArray, format: AudioFormat) {
+    val lhs = ByteBuffer.wrap(outgoing).order(ByteOrder.LITTLE_ENDIAN)
+    val rhs = ByteBuffer.wrap(incoming).order(ByteOrder.LITTLE_ENDIAN)
+    val lastFrame = (outgoing.size / format.frameSize - 1).coerceAtLeast(1)
+    val sampleSize = format.sampleSizeInBits / 8
+    for (at in outgoing.indices step sampleSize) {
+        val ratio = (at / format.frameSize).toDouble() / lastFrame
+        if (sampleSize == 4) lhs.putInt(at, (lhs.getInt(at) * (1 - ratio) + rhs.getInt(at) * ratio).toInt())
+        else lhs.putShort(at, (lhs.getShort(at) * (1 - ratio) + rhs.getShort(at) * ratio).toInt().toShort())
     }
 }

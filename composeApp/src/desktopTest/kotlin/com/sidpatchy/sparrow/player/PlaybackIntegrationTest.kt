@@ -2,6 +2,7 @@ package com.sidpatchy.sparrow.player
 
 import com.sidpatchy.sparrow.extensions.SparrowClient
 import com.sidpatchy.sparrow.opensubsonic.*
+import java.io.File
 import kotlin.test.*
 import kotlinx.coroutines.*
 
@@ -9,6 +10,45 @@ import kotlinx.coroutines.*
  * Opt-in end-to-end check using a disposable Sparrow instance with a multi-second audio fixture.
  */
 class PlaybackIntegrationTest {
+    @Test
+    fun localAudioUsesOneOutputAcrossTrackBoundaries() = runBlocking {
+        val fixture = System.getenv("SPARROW_TRANSITION_FIXTURE") ?: return@runBlocking
+        val first = Track("out", "Outgoing", duration = 3)
+        val second = Track("in", "Incoming", duration = 3)
+        val engine = NativeAudioEngine()
+        val format = "raw"
+        engine.volume(5)
+        desktopHttpClient().use { http ->
+            val client = OpenSubsonicClient("https://audio.example", http, Credentials.ApiKey("fixture"))
+            try {
+                for (fadeMs in listOf(0L, 900L)) {
+                    engine.load(client, first, 0, File(fixture, "out.wav").path, format)
+                    val output = assertNotNull(engine.outputDescription)
+                    engine.prepareNext(
+                        PreparedAudio(1, client, second, File(fixture, "in.wav").path, null,
+                            DownloadQuality("original"), fadeMs)
+                    )
+                    val transition = withTimeout(6_000) {
+                        var state = engine.state()
+                        while (state.queueToken == null && !state.ended) {
+                            delay(10)
+                            state = engine.state()
+                        }
+                        state
+                    }
+                    assertEquals(1L, transition.queueToken)
+                    assertEquals(3_000L, transition.previousEndMs)
+                    assertEquals(output, engine.outputDescription)
+                    withTimeout(5_000) { while (!engine.state().ended) delay(20) }
+                    assertTrue(engine.state().positionMs in 2_998L..3_001L)
+                    engine.stop()
+                }
+            } finally {
+                engine.close()
+            }
+        }
+    }
+
     @Test
     fun serverAndNativeAudio() = runBlocking {
         val url = System.getenv("SPARROW_TEST_URL") ?: return@runBlocking
