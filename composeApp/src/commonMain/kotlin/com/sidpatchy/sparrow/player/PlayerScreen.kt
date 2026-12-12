@@ -393,6 +393,8 @@ fun PlayerScreen(
                         }
                     ) { homeIndicatorInset ->
                         val aboveHomeIndicator = Modifier.padding(bottom = homeIndicatorInset)
+                        val dockBottomPadding = homeIndicatorInset * .55f
+                        val dockPosition = Modifier.padding(bottom = dockBottomPadding)
                         if (controller.restoring) {
                             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                 Column(horizontalAlignment = Alignment.CenterHorizontally,
@@ -425,7 +427,7 @@ fun PlayerScreen(
                                 ) {
                                     val visibility = this
                                     val dockInset = if (nativeDock == null) 0.dp else
-                                        homeIndicatorInset + iosTabHeight +
+                                        dockBottomPadding + iosTabHeight +
                                             (if (current == null) 0.dp else iosMiniHeight + iosDockSpacing)
                                     Box(
                                         Modifier.fillMaxSize()
@@ -484,14 +486,14 @@ fun PlayerScreen(
                                                 connection,
                                                 current.coverArt,
                                                 Modifier.align(Alignment.BottomStart)
-                                                    .then(aboveHomeIndicator)
+                                                    .then(dockPosition)
                                                     .then(iosMiniCoverEndpoint(visibility, expanded)),
                                             )
                                         }
-                                        // The gesture area shows the page underneath without starting item taps.
-                                        if (homeIndicatorInset > 0.dp) {
+                                        // Keep the strip below the dock visible without starting item taps.
+                                        if (dockBottomPadding > 0.dp) {
                                             Spacer(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                                                .height(homeIndicatorInset).pointerInput(Unit) {
+                                                .height(dockBottomPadding).pointerInput(Unit) {
                                                     awaitPointerEventScope { while (true) awaitPointerEvent() }
                                                 })
                                         }
@@ -549,7 +551,7 @@ fun PlayerScreen(
                                     val appearance = browse.dockAppearance(displacement.floatValue, moveCover, isTransitionActive, reduceMotion)
                                     if (appearance.opacity > 0f)
                                         nativeDock(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                                            .then(aboveHomeIndicator),
+                                            .then(dockPosition),
                                             appearance)
                                 }
                             }
