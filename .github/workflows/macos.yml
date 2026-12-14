@@ -83,13 +83,12 @@ jobs:
           MACOS_INSTALLER_P12: ${{ secrets.MACOS_INSTALLER_P12 }}
           MACOS_INSTALLER_PASSWORD: ${{ secrets.MACOS_INSTALLER_PASSWORD }}
           MACOS_PROVISIONING_PROFILE: ${{ secrets.MACOS_PROVISIONING_PROFILE }}
-          MACOS_RUNTIME_PROVISIONING_PROFILE: ${{ secrets.MACOS_RUNTIME_PROVISIONING_PROFILE }}
         run: |
           set -euo pipefail
           missing=""
           for name in APPLE_TEAM_ID ASC_KEY_ID ASC_ISSUER_ID ASC_PRIVATE_KEY \
               MACOS_DISTRIBUTION_P12 MACOS_DISTRIBUTION_PASSWORD MACOS_INSTALLER_P12 \
-              MACOS_INSTALLER_PASSWORD MACOS_PROVISIONING_PROFILE MACOS_RUNTIME_PROVISIONING_PROFILE; do
+              MACOS_INSTALLER_PASSWORD MACOS_PROVISIONING_PROFILE; do
             if [[ -z "${!name:-}" ]]; then missing="$missing $name"; fi
           done
           if [[ -n "$missing" ]]; then
@@ -125,7 +124,6 @@ jobs:
         env:
           APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
           MACOS_PROVISIONING_PROFILE: ${{ secrets.MACOS_PROVISIONING_PROFILE }}
-          MACOS_RUNTIME_PROVISIONING_PROFILE: ${{ secrets.MACOS_RUNTIME_PROVISIONING_PROFILE }}
         run: |
           set -euo pipefail
           ditto -x -k "$RUNNER_TEMP/Sparrow-macos-arm64.zip" "$RUNNER_TEMP"

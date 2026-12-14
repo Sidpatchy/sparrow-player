@@ -99,10 +99,9 @@ repository secret `SPARROW_SDK_DEPLOY_KEY`. It always produces the
 
 To enable uploads, add the **macOS** platform to Sparrow's
 `com.sidpatchy.sparrow.player` record in App Store Connect and fill in its
-TestFlight test information. Create two **Mac App Store** distribution profiles
-in Apple Developer, one for `com.sidpatchy.sparrow.player` and another for the
-bundled JVM, `com.oracle.java.com.sidpatchy.sparrow.player`. Both must authorize
-the imported Mac App Distribution certificate. Use the existing `testflight`
+TestFlight test information. Create a **Mac App Store** distribution profile
+for `com.sidpatchy.sparrow.player` in Apple Developer that authorizes the
+imported Apple Distribution or Mac App Distribution certificate. Use the existing `testflight`
 GitHub environment, which already carries `APPLE_TEAM_ID`, `ASC_ISSUER_ID`,
 `ASC_KEY_ID`, and `ASC_PRIVATE_KEY`. Add these environment secrets:
 
@@ -111,7 +110,6 @@ GitHub environment, which already carries `APPLE_TEAM_ID`, `ASC_ISSUER_ID`,
 | `MACOS_DISTRIBUTION_P12` / `MACOS_DISTRIBUTION_PASSWORD` | Base64-encoded Mac App Distribution `.p12` and its password |
 | `MACOS_INSTALLER_P12` / `MACOS_INSTALLER_PASSWORD` | Base64-encoded Mac Installer Distribution `.p12` and its password |
 | `MACOS_PROVISIONING_PROFILE` | Base64-encoded profile for Sparrow |
-| `MACOS_RUNTIME_PROVISIONING_PROFILE` | Base64-encoded profile for the JVM |
 
 Optionally set `MACOS_TESTFLIGHT_GROUPS` in that environment to the exact group
 names, comma- or newline-separated. Otherwise, manage tester access in
