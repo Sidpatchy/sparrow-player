@@ -2,7 +2,10 @@ package com.sidpatchy.sparrow.player
 
 import androidx.compose.runtime.*
 import com.sidpatchy.sparrow.opensubsonic.Track
+import java.io.IOException
 import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.attribute.PosixFilePermissions
 import kotlinx.coroutines.*
 import org.freedesktop.dbus.DBusPath
 import org.freedesktop.dbus.TypeRef
@@ -208,6 +211,42 @@ internal class MprisService(private val action: (String, Double) -> Unit) :
     }
 }
 
+private fun mprisArtworkDirectory(): Path =
+    (System.getenv("XDG_CACHE_HOME")?.takeIf { it.isNotBlank() }?.let(Path::of)?.takeIf { it.isAbsolute }
+        ?: Path.of(System.getProperty("user.home"), ".cache")).resolve("sparrow-player/mpris")
+
+/** Keep the file readable by the media controls for as long as its URL is published. */
+internal suspend fun withMprisArtwork(
+    bytes: ByteArray,
+    directory: Path = mprisArtworkDirectory(),
+    publish: suspend (String) -> Unit,
+) {
+    var file: Path? = null
+    try {
+        val url = try {
+            withContext(Dispatchers.IO) {
+                val jpeg = bytes.size > 2 && bytes[0] == 0xff.toByte() && bytes[1] == 0xd8.toByte()
+                Files.createDirectories(
+                    directory,
+                    PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")),
+                )
+                val output = Files.createTempFile(directory, "sparrow-mpris-", if (jpeg) ".jpg" else ".png")
+                file = output
+                Files.write(output, bytes).toUri().toString()
+            }
+        } catch (_: IOException) {
+            return
+        } catch (_: SecurityException) {
+            return
+        }
+        publish(url)
+    } finally {
+        file?.let {
+            withContext(NonCancellable + Dispatchers.IO) { runCatching { Files.deleteIfExists(it) } }
+        }
+    }
+}
+
 @Composable
 internal fun SystemMediaSession(controller: PlayerController) {
     val scope = rememberCoroutineScope()
@@ -221,26 +260,13 @@ internal fun SystemMediaSession(controller: PlayerController) {
     }
     val track = controller.current
     var art by remember(track?.id, track?.coverArt) { mutableStateOf("") }
-    LaunchedEffect(track?.id, track?.coverArt, controller.offline) {
+    LaunchedEffect(service, track?.id, track?.coverArt, controller.offline) {
         art = ""
+        if (service == null) return@LaunchedEffect
         val bytes = track?.let { systemArtwork(controller, it) } ?: return@LaunchedEffect
-        val file =
-            withContext(Dispatchers.IO) {
-                val extension =
-                    if (
-                        bytes.size > 2 &&
-                            bytes[0].toInt() and 255 == 255 &&
-                            bytes[1].toInt() and 255 == 216
-                    )
-                        ".jpg"
-                    else ".png"
-                Files.createTempFile("sparrow-mpris-", extension).also { Files.write(it, bytes) }
-            }
-        try {
-            art = file.toUri().toString()
+        withMprisArtwork(bytes) { url ->
+            art = url
             awaitCancellation()
-        } finally {
-            withContext(NonCancellable + Dispatchers.IO) { Files.deleteIfExists(file) }
         }
     }
     DisposableEffect(service) { onDispose { runCatching { service?.close() } } }
