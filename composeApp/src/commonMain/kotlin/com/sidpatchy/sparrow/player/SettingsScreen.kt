@@ -800,6 +800,14 @@ private fun AppearanceSettings(c: PlayerController) {
         }
     }
     AppearanceSection("Home") {
+        val mixes = c.mixChoices
+        Choice("Instant playback", mixes.find { it.key == c.home.defaultKey }?.name ?: "Your Radio",
+            mixes.map { it.name }, detail = "Default for shortcuts and Ctrl/⌘ + Shift + M.") { index ->
+            c.changeMixes { it.copy(defaultKey = mixes[index].key) }
+        }
+        AppearanceToggle("Play with an empty queue", "Start your default mix with Play or Space.", prefs.playWhenEmpty) {
+            c.music.configure(c.music.preferences.copy(playWhenEmpty = it))
+        }
         val sections = (prefs.homeSections + HomeSection.entries).distinct()
         sections.forEachIndexed { index, section ->
             AppearanceToggle(section.label, "Show on Home", section !in prefs.hiddenHomeSections) {

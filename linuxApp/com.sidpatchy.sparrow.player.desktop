@@ -1,0 +1,19 @@
+[Desktop Entry]
+Type=Application
+Name=Sparrow
+Exec=sparrow
+Icon=com.sidpatchy.sparrow.player
+Categories=AudioVideo;Audio;Player;
+Actions=Play;Comfort;Release;
+
+[Desktop Action Play]
+Name=Play music
+Exec=sparrow --mix=default
+
+[Desktop Action Comfort]
+Name=Comfort
+Exec=sparrow --mix=comfort
+
+[Desktop Action Release]
+Name=Let It Out
+Exec=sparrow --mix=release

@@ -1,6 +1,7 @@
 package com.sidpatchy.sparrow.player
 
 import com.sidpatchy.sparrow.opensubsonic.*
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -24,6 +25,23 @@ internal class NativeAudioEngine : QueuedAudioEngine {
             System.setProperty("org.bytedeco.javacpp.pathsFirst", "true")
             System.setProperty("org.bytedeco.javacpp.cacheLibraries", "false")
             System.setProperty("org.bytedeco.javacpp.canCreateSymbolicLink", "false")
+        }
+        // Initialize the decoder and PCM conversion while the catalog opens. Decoding
+        // one silent frame avoids loading the JNI wrappers on the first Play gesture.
+        kotlin.concurrent.thread(isDaemon = true, name = "Sparrow decoder warmup") {
+            runCatching {
+                FFmpegFrameGrabber.tryLoad()
+                AudioSystem.getMixerInfo()
+                av_log_set_level(AV_LOG_QUIET)
+                FFmpegFrameGrabber(ByteArrayInputStream(ByteArray(4096)), 0).use { decoder ->
+                    decoder.format = "s16le"
+                    decoder.sampleRate = 44100
+                    decoder.audioChannels = 2
+                    decoder.sampleFormat = AV_SAMPLE_FMT_S32
+                    decoder.start()
+                    decoder.grabSamples()
+                }
+            }
         }
     }
 

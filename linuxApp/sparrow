@@ -1,0 +1,17 @@
+#!/bin/sh
+# Reuse the running player for launcher actions so its queue can be restored.
+case "${1-}" in
+    --mix=default|--mix=comfort|--mix=release)
+        if command -v gdbus >/dev/null; then
+            name=$(gdbus call --session --dest org.freedesktop.DBus \
+                --object-path /org/freedesktop/DBus --method org.freedesktop.DBus.ListNames |
+                grep -oE 'org\.mpris\.MediaPlayer2\.sparrow\.instance[0-9]+' | head -n 1)
+            if [ -n "$name" ] && gdbus call --session --dest "$name" \
+                --object-path /org/mpris/MediaPlayer2 --method org.mpris.MediaPlayer2.Player.OpenUri \
+                "sparrow:mix:${1#--mix=}" >/dev/null; then
+                exit 0
+            fi
+        fi
+        ;;
+esac
+exec "${XDG_DATA_HOME:-$HOME/.local/share}/Sparrow/bin/Sparrow" "$@"

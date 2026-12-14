@@ -9,9 +9,11 @@ import kotlinx.serialization.Serializable
 @Serializable
 internal enum class HomeSection(val label: String) {
     Radio("Radio"),
+    MadeForYou("Pinned mixes"),
+    Playlists("Playlists"),
+    JumpBackIn("Continue Listening"),
     RecentPlays("Recent Plays"),
-    JumpBackIn("Jump Back In"),
-    MadeForYou("Made for You"),
+    Discovery("From Your Collection"),
     RecentlyAdded("Recently Added"),
 }
 
@@ -34,10 +36,16 @@ internal data class RadioStation(
     val preset: String? = null,
     val customName: String? = null,
     val referenceTrackIds: List<String> = emptyList(),
+    val excludedTrackIds: List<String> = emptyList(),
 ) {
     val name get() = customName ?: title
     val subtitle get() = when (preset ?: key) {
         "personal" -> "Familiar favourites and discoveries"
+        "comfort" -> "Favourites and familiar songs"
+        "release" -> "Turn up the intensity"
+        "unwind" -> "A gentler selection"
+        "focus" -> "Steady energy"
+        "pool" -> "Only your selections"
         "repeat" -> "Music you've been coming back to"
         "rediscover" -> "Old favourites worth another listen"
         "deepCuts" -> "The corners of your library you rarely hear"
@@ -47,6 +55,10 @@ internal data class RadioStation(
 
     companion object {
         val Personal = RadioStation()
+        val Comfort = RadioStation("comfort", "Comfort", variety = RadioVariety.Close, preset = "comfort")
+        val Release = RadioStation("release", "Let It Out", variety = RadioVariety.Close, preset = "release")
+        val Mixes = listOf(Comfort, Release, RadioStation("unwind", "Unwind", preset = "unwind"),
+            RadioStation("focus", "Focus", variety = RadioVariety.Close, preset = "focus"))
         val Explore = RadioStation("explore", "Explore", variety = RadioVariety.Explore)
         val Presets = listOf(
             RadioStation("rediscover", "Rediscover", preset = "rediscover"),
@@ -71,6 +83,14 @@ internal data class RadioStation(
             }
     }
 }
+
+@Serializable
+internal data class MixSettings(
+    val saved: List<RadioStation> = emptyList(),
+    val pinned: List<String> = listOf("comfort", "release"),
+    val playlists: List<String> = emptyList(),
+    val defaultKey: String = "personal",
+)
 
 @Serializable
 internal data class ListeningCollection(

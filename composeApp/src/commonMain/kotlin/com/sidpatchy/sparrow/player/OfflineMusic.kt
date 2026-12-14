@@ -68,6 +68,8 @@ internal data class DevicePreferences(
     val adaptiveFades: Boolean = false,
     val homeSections: List<HomeSection> = HomeSection.entries.toList(),
     val hiddenHomeSections: Set<HomeSection> = emptySet(),
+    val prepareMixes: Boolean = true,
+    val playWhenEmpty: Boolean = false,
 )
 
 @Serializable
@@ -125,6 +127,9 @@ internal data class CachedSource(val path: String, val quality: DownloadQuality)
 @Serializable internal data class LocalListen(val track: String, val started: Long)
 
 @Serializable
+internal data class MixReserve(val station: RadioStation, val tracks: List<Track>, val preparedAt: Long)
+
+@Serializable
 internal data class SavedMedia(
     val sets: List<DownloadSet> = emptyList(),
     val copies: Map<String, LocalCopy> = emptyMap(),
@@ -132,6 +137,7 @@ internal data class SavedMedia(
     val radioSeed: String? = null,
     val radioReserve: List<Track> = emptyList(),
     val radioReserveStation: RadioStation? = null,
+    val mixes: List<MixReserve> = emptyList(),
 ) {
     fun ready(set: DownloadSet) = set.tracks.filter { it.id in copies }
 
@@ -368,6 +374,10 @@ internal class OfflineMusic(
         }
     }
 
+    suspend fun saveMixes(mixes: List<MixReserve>) {
+        update { it.copy(mixes = mixes) }
+    }
+
     suspend fun listened(id: String, started: Long) {
         val listen = LocalListen(id, started)
         update { if (listen in it.listens) it else it.copy(listens = it.listens + listen) }
@@ -375,6 +385,11 @@ internal class OfflineMusic(
 
     private fun key(identity: SavedConnection, id: String, quality: DownloadQuality) =
         "${identity.server}\u001f${identity.username}\u001f$id\u001f${quality.format}:${quality.kbps}"
+
+    internal fun cachedKey(track: Track): String? {
+        val identity = owner ?: return null
+        return key(identity, track.id, availableQuality(track) ?: return null)
+    }
 
     fun availableQuality(track: Track, requested: DownloadQuality? = null): DownloadQuality? {
         val copy = library.copies[track.id] ?: return null
@@ -386,6 +401,17 @@ internal class OfflineMusic(
         )
             return null
         return copy.quality
+    }
+
+    suspend fun hasAudio(track: Track): Boolean {
+        val file = cachedKey(track) ?: return false
+        return try {
+            MediaFiles.exists(file)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            false
+        }
     }
 
     suspend fun source(track: Track, requested: DownloadQuality? = null): CachedSource? {
@@ -498,6 +524,7 @@ internal class OfflineMusic(
         songLyrics: Boolean = false,
         waveforms: Boolean = false,
         positionMs: Long = 0,
+        skippedMixes: Set<String> = emptySet(),
         isCurrentWindow: () -> Boolean,
     ) {
         val identity = owner ?: return
@@ -532,7 +559,9 @@ internal class OfflineMusic(
             val currentId = queue.getOrNull(index)?.id
             val upcoming = queue.drop(index.coerceAtLeast(0))
             val nearby = if (prefs.cacheMiB == 0 || prefs.upcomingMinutes <= 0) emptyList()
-                else cacheWindow(upcoming, library.radioReserve, prefs.upcomingMinutes, positionMs)
+                else mixCacheWindow(upcoming, library.radioReserve,
+                    if (prefs.prepareMixes) library.mixes.filterNot { it.station.key in skippedMixes } else emptyList(),
+                    prefs.upcomingMinutes, positionMs)
             for (track in nearby) {
                 if (track.id in wanted) continue
                 val quality = streamQuality.playableOnDevice(track, supportsOggOpus)
@@ -742,6 +771,19 @@ internal class OfflineMusic(
         library = SavedMedia()
         status = ""
     }
+}
+
+internal fun mixCacheWindow(
+    queue: List<Track>, reserve: List<Track>, mixes: List<MixReserve>, minutes: Int, positionMs: Long = 0,
+): List<Track> {
+    if (mixes.isEmpty() || minutes <= 0) return cacheWindow(queue, reserve, minutes, positionMs)
+    val share = (minutes / (2 * mixes.size)).coerceIn(1, 30)
+    val groups = mixes.map { cacheWindow(it.tracks, emptyList(), share) }
+    val openers = groups.mapNotNull { it.firstOrNull() }
+    val active = cacheWindow(queue, reserve, (minutes - share * groups.size).coerceAtLeast(1), positionMs)
+    // Budget unique audio once. Reclaim unused or overlapping reservations for the queue.
+    val ordered = (queue.take(2) + openers + active + groups.flatten() + queue + reserve).distinctBy(Track::id)
+    return cacheWindow(ordered, emptyList(), minutes, positionMs)
 }
 
 internal fun cacheWindow(queue: List<Track>, reserve: List<Track>, minutes: Int, positionMs: Long = 0): List<Track> {

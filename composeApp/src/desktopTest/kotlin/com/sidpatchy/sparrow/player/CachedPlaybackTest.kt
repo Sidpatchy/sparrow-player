@@ -1,6 +1,14 @@
 package com.sidpatchy.sparrow.player
 
 import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.ImageComposeScene
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getAllSemanticsNodes
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.use
 import com.sidpatchy.sparrow.extensions.SonicRadioBatch
 import com.sidpatchy.sparrow.extensions.SonicListeningEvent
 import com.sidpatchy.sparrow.extensions.SonicPlayedTrack
@@ -118,6 +126,241 @@ class CachedPlaybackTest {
             initial.music.close(clear = false)
             http.close()
         }
+    }
+
+    @Test
+    @OptIn(ExperimentalComposeUiApi::class)
+    fun homeMixesStayAboveDockAndStartWithOneTapAcrossWidths() = runBlocking<Unit> {
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val http = playerServer(sonic = true, mixes = true) { call, method ->
+            if (method == "startSparrowRadio") {
+                val key = call.body.toByteArray().decodeToString().parseUrlEncodedParameters()["preset"]
+                respond("""{"subsonic-response":{"status":"ok","sonicRadio":{"stationId":"$key","revision":1,
+                   "entry":[{"id":"$key","title":"Opening track","duration":600}]}}}""")
+            } else null
+        }
+        val c = PlayerController(scope, http, RecordingAudio()) {}
+        try {
+            c.attachPersistence(memoryStore())
+            c.music.configure(c.music.preferences.copy(cacheMiB = 0))
+            c.login("https://music.example", "listener", "test", true)
+            awaitSnapshot { !c.busy }
+            c.changeMixes { home -> home.copy(playlists = List(7) { Playlist("$it", "Playlist $it", 16, 3600) }) }
+            for ((width, height) in listOf(390 to 844, 768 to 900, 1024 to 680, 1440 to 900, 2440 to 1080)) {
+                ImageComposeScene(width, height) { PlayerScreen(c, "") }.use { scene ->
+                    scene.render().close()
+                    val buttons = scene.semanticsOwners.single().getAllSemanticsNodes(mergingEnabled = true)
+                    for (mix in listOf(RadioStation.Comfort, RadioStation.Release)) {
+                        val bounds = buttons.single { node ->
+                            node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == mix.name } == true
+                        }.boundsInRoot
+                        assertTrue(bounds.height >= 44 && bounds.bottom <= height - 100, "$width: ${mix.name} $bounds")
+                        if (mix == RadioStation.Comfort && width == 390) {
+                            scene.sendPointerEvent(PointerEventType.Press, bounds.center, type = PointerType.Touch)
+                            scene.sendPointerEvent(PointerEventType.Release, bounds.center, type = PointerType.Touch)
+                            awaitSnapshot { c.current?.id == "comfort" && c.playing }
+                            assertFalse(c.expanded)
+                        }
+                    }
+                }
+            }
+        } finally {
+            scope.cancel()
+            http.close()
+        }
+    }
+
+    @Test
+    fun idlePreparationStartsLocallyBeforeALiveRequestAndSurvivesRestart() = runBlocking<Unit> {
+        val store = memoryStore()
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val cold = CoroutineScope(coroutineContext + SupervisorJob())
+        val audio = RecordingAudio()
+        var offline = false
+        val live = CompletableDeferred<Unit>()
+        val http = playerServer(sonic = true, mixes = true) { call, method ->
+            if (offline) throw HttpRequestTimeoutException(call)
+            when (method) {
+                "startSparrowRadio" -> {
+                    val form = call.body.toByteArray().decodeToString().parseUrlEncodedParameters()
+                    if (form["prepare"] != "true") {
+                        assertNotNull(audio.local, "The first buffer must load before contacting radio")
+                        live.complete(Unit)
+                        awaitCancellation()
+                    }
+                    val id = form["preset"] ?: "personal"
+                    respond("""{"subsonic-response":{"status":"ok","sonicRadio":{"stationId":"","revision":0,
+                        "entry":[{"id":"$id","title":"Mix","duration":180}]}}}""")
+                }
+                "stream" -> respond(byteArrayOf(1, 2, 3), headers = headersOf(HttpHeaders.ContentType, "audio/mpeg"))
+                else -> null
+            }
+        }
+        val c = PlayerController(scope, http, audio) {}
+        val restored = PlayerController(cold, http, audio) {}
+        try {
+            c.attachPersistence(store)
+            c.music.configure(c.music.preferences.copy(unmeteredOnly = false))
+            c.login("https://${UUID.randomUUID()}.example", "listener", "test", true)
+            awaitSnapshot { c.music.library.copies.keys.containsAll(setOf("personal", "comfort", "release")) }
+            assertEquals(0, audio.loads)
+            val album = listOf(Track("before", "Before", duration = 180), Track("after", "After", duration = 180))
+            c.play(album).join()
+            c.seek(31_000).join()
+            c.instantPlay("comfort")
+            awaitSnapshot { c.current?.id == "comfort" && c.playing && live.isCompleted }
+            c.instantPlay("release")
+            awaitSnapshot { c.current?.id == "release" && c.playing }
+            c.undoRadio().join()
+            assertEquals(album, c.queue)
+            assertEquals(31_000L, audio.loadedPosition)
+            c.togglePlayback().join()
+            c.toggleShuffle()
+            c.cycleRepeat()
+            awaitSnapshot { c.shuffle && c.repeatMode == 1 }
+            c.instantPlay("release")
+            awaitSnapshot { c.current?.id == "release" && c.playing && c.canUndoRadio }
+            c.persistNow()
+            scope.cancel()
+            offline = true
+            restored.attachPersistence(store)
+            restored.restoreLastSession()
+            restored.launchMix("comfort")
+            awaitSnapshot { restored.playing && restored.current?.id == "comfort" }
+            assertNotNull(audio.local)
+            assertEquals(listOf("comfort"), restored.queue.map { it.id })
+            val restricted = RadioStation.Comfort.copy(preset = "pool", referenceTrackIds = listOf("release", "personal"),
+                excludedTrackIds = listOf("personal"))
+            assertEquals(listOf("release"), restored.cachedStationTracks(restricted).map { it.id })
+            restored.undoRadio().join()
+            assertEquals(album, restored.queue)
+            assertFalse(restored.playing)
+            assertTrue(restored.shuffle)
+            assertEquals(1, restored.repeatMode)
+            assertEquals(31_000L, restored.position)
+        } finally {
+            scope.cancel()
+            cold.cancel()
+            restored.music.close(clear = true)
+            c.music.close(clear = false)
+            http.close()
+        }
+    }
+
+    @Test
+    fun mixEditsSyncWithoutSendingDeviceCacheChoices() = runBlocking<Unit> {
+        val server = "https://${UUID.randomUUID()}.example"
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val saved = CompletableDeferred<String>()
+        val http = playerServer(localRoute = server, sonic = true, mixes = true) { call, method ->
+            if (method == "setSparrowPlayerPreferences" || method == "getSparrowPlayerPreferences") {
+                if (method.startsWith("set")) {
+                    val values = call.body.toByteArray().decodeToString().parseUrlEncodedParameters()
+                    val payload = values.getAll("preference").orEmpty().single { it.startsWith("personalMixes=") }
+                    saved.complete(payload.substringAfter('='))
+                }
+                val data = if (saved.isCompleted) mapOf("personalMixes" to saved.await()) else emptyMap()
+                respond("""{"subsonic-response":{"status":"ok","preferences":${Json.encodeToString(data)}}}""")
+            } else null
+        }
+        val first = PlayerController(scope, http, RecordingAudio()) {}
+        val second = PlayerController(scope, http, RecordingAudio()) {}
+        try {
+            first.attachPersistence(memoryStore())
+            first.login(server, "listener", "test", true)
+            awaitSnapshot { !first.busy && first.personalMixes }
+            first.prepareMix("comfort", false)
+            val mix = RadioStation.Comfort.copy(referenceTrackIds = listOf("favourite"), excludedTrackIds = listOf("skip"))
+            first.changeMixes { it.copy(savedStations = listOf(mix), pinned = listOf("comfort"),
+                defaultKey = "comfort", pinnedPlaylists = listOf("playlist")) }
+            awaitSnapshot { saved.isCompleted }
+            assertFalse("skipPreparation" in saved.await())
+            second.attachPersistence(memoryStore())
+            second.login(server, "listener", "test", true)
+            awaitSnapshot { !second.busy && second.personalMixes }
+            assertEquals(listOf(mix), second.pinnedMixes)
+            assertEquals("comfort", second.home.defaultKey)
+            assertEquals(listOf("playlist"), second.home.pinnedPlaylists)
+            assertTrue(second.home.skipPreparation.isEmpty())
+        } finally {
+            scope.cancel()
+            http.close()
+        }
+    }
+
+    @Test
+    fun timedLocalMixStartsWithNativeAudioWhileRadioIsUnreachable() = runBlocking<Unit> {
+        val fixture = System.getenv("SPARROW_MIX_FIXTURE")?.let(::File) ?: return@runBlocking
+        val bytes = fixture.readBytes()
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val http = playerServer(sonic = true, mixes = true) { call, method ->
+            when (method) {
+                "startSparrowRadio" -> {
+                    val form = call.body.toByteArray().decodeToString().parseUrlEncodedParameters()
+                    if (form["prepare"] != "true") awaitCancellation()
+                    val mix = form["preset"] ?: "personal"
+                    respond("""{"subsonic-response":{"status":"ok","sonicRadio":{"stationId":"","revision":0,
+                        "entry":[{"id":"$mix","title":"Opening track","duration":30,"suffix":"flac"},
+                                 {"id":"$mix-next","title":"Second track","duration":30,"suffix":"flac"}]}}}""")
+                }
+                "stream" -> respond(bytes, headers = headersOf(HttpHeaders.ContentType, "audio/flac"))
+                else -> null
+            }
+        }
+        val engine = NativeAudioEngine()
+        var outputId: String? = null
+        val measured = object : QueuedAudioEngine by engine {
+            override suspend fun load(client: OpenSubsonicClient, track: Track, positionMs: Long,
+                localSource: String?, format: String, bitrate: Int) {
+                assertNotNull(localSource)
+                engine.load(client, track, positionMs, localSource, format, bitrate)
+                outputId = track.id
+            }
+        }
+        val c = PlayerController(scope, http, measured) {}
+        try {
+            c.attachPersistence(memoryStore())
+            c.music.configure(c.music.preferences.copy(unmeteredOnly = false, remotePlaybackQuality = DownloadQuality("original")))
+            c.login("https://${UUID.randomUUID()}.example", "listener", "test", true)
+            awaitSnapshot { c.music.library.copies.size == 6 }
+            c.changeVolume(1)
+            suspend fun measure(action: String, id: String, baseline: Long = 0, command: () -> Unit) {
+                val start = System.nanoTime()
+                command()
+                withTimeout(5000) {
+                    while (outputId != id || !c.playing || engine.state().positionMs <= baseline) {
+                        Snapshot.sendApplyNotifications()
+                        delay(2)
+                    }
+                }
+                println("Cached $action to first advancing output frame: ${(System.nanoTime() - start) / 1_000_000} ms")
+            }
+            measure("mix", "comfort") { c.instantPlay("comfort") }
+            c.togglePlayback().join()
+            measure("resume", "comfort", engine.state().positionMs) { c.togglePlayback() }
+            measure("skip", "comfort-next") { c.next() }
+            for (key in listOf("release", "personal")) measure("mix", key) { c.instantPlay(key) }
+        } finally {
+            scope.cancel()
+            engine.close()
+            c.music.close(clear = true)
+            http.close()
+        }
+    }
+
+    @Test
+    fun mixReservationsShareAudioAndKeepTheNextTransitionFirst() {
+        val queue = List(80) { Track("queue$it", "Song", duration = 300) }
+        val opener = Track("shared", "Shared", duration = 300)
+        val mixes = listOf(RadioStation.Personal, RadioStation.Comfort, RadioStation.Release).map { mix ->
+            MixReserve(mix, listOf(opener) + List(8) { Track("${mix.key}$it", "Test", duration = 300) }, 1)
+        }
+        val planned = mixCacheWindow(queue, emptyList(), mixes, 240)
+        assertEquals(queue.take(2) + opener, planned.take(3))
+        assertEquals(48, planned.distinctBy { it.id }.size)
+        assertEquals(48, planned.size)
+        for (mix in mixes) assertTrue(planned.containsAll(mix.tracks.take(6)))
+        assertTrue(mixCacheWindow(queue, emptyList(), mixes, 0).isEmpty())
     }
 
     @Test
@@ -1418,6 +1661,7 @@ class CachedPlaybackTest {
         localRoute: String? = null,
         taste: Boolean = false,
         sonic: Boolean = false,
+        mixes: Boolean = false,
         handle: suspend MockRequestHandleScope.(HttpRequestData, String) -> HttpResponseData?,
     ) = HttpClient(MockEngine { request ->
         val method = request.url.encodedPath.substringAfterLast('/').substringBefore('.')
@@ -1427,6 +1671,7 @@ class CachedPlaybackTest {
                      val extensions = listOfNotNull("formPost", "sparrowDownloadTranscoding",
                          "sparrowTasteProfile".takeIf { taste },
                          "sparrowSonicDiscovery".takeIf { sonic },
+                         "sparrowPersonalMixes".takeIf { mixes },
                         localRoute?.let { "sparrowPlayerSettings" })
                     ""","openSubsonicExtensions":[${extensions.joinToString { """{"name":"$it","versions":[1]}""" }}]"""
                 }

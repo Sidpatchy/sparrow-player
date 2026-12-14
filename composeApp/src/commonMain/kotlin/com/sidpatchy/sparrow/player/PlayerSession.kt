@@ -5,6 +5,8 @@ import com.sidpatchy.sparrow.extensions.SonicPlayedTrack
 import com.sidpatchy.sparrow.extensions.RecentPlay
 import com.sidpatchy.sparrow.opensubsonic.LyricsList
 import com.sidpatchy.sparrow.opensubsonic.Track
+import com.sidpatchy.sparrow.opensubsonic.Album
+import com.sidpatchy.sparrow.opensubsonic.Playlist
 import kotlin.io.encoding.Base64
 import kotlin.random.Random
 import kotlin.time.Clock
@@ -27,6 +29,7 @@ internal data class SavedConnection(
     val localOverride: String = "",
     val remoteOverride: String = "",
     val tasteProfile: Boolean = false,
+    val personalMixes: Boolean = false,
 )
 
 @Serializable
@@ -82,7 +85,12 @@ internal data class SavedPlayback(
     val radioRefill: SavedRadioRefill? = null,
     val stationHeard: List<SonicPlayedTrack> = emptyList(),
     val collection: ListeningCollection? = null,
+    val displacedId: String? = null,
+    val shuffledQueue: Boolean = false,
 )
+
+@Serializable
+internal data class DisplacedQueue(val id: String, val tracks: List<Track>, val state: SavedPlayback)
 
 @Serializable
 internal data class SavedRadioRefill(val observations: List<SonicPlayedTrack>, val count: Int)
@@ -94,6 +102,15 @@ internal data class SavedHome(
     val stations: List<RadioStation> = emptyList(),
     val savedStations: List<RadioStation> = emptyList(),
     val collections: List<CollectionResume> = emptyList(),
+    val pinned: List<String> = listOf("comfort", "release"),
+    val pinnedPlaylists: List<String> = emptyList(),
+    val defaultKey: String = "personal",
+    val playlists: List<Playlist> = emptyList(),
+    val selections: Map<String, List<Album>> = emptyMap(),
+    val albumAnchor: Album? = null,
+    val selectionDay: Long = 0,
+    val lastOpeners: Map<String, String> = emptyMap(),
+    val skipPreparation: Set<String> = emptySet(),
 )
 
 @Serializable
@@ -410,6 +427,12 @@ internal class PlayerSessionStore(private val storage: PlayerStorage) {
 
     fun playback(connection: SavedConnection): SavedPlayback? = read(key(connection, "playback"))
 
+    fun displaced(connection: SavedConnection): DisplacedQueue? =
+        read(key(connection, "displaced:${connection.serverId}"))
+
+    fun saveDisplaced(connection: SavedConnection, value: DisplacedQueue) =
+        write(key(connection, "displaced:${connection.serverId}"), value)
+
     fun saveNavigation(
         connection: SavedConnection,
         navigation: SavedNavigation,
@@ -444,7 +467,7 @@ internal class PlayerSessionStore(private val storage: PlayerStorage) {
         for (part in listOf("consent", "outbox")) runCatching { storage.remove(diagnosticKey(connection, part)) }
         runCatching { storage.remove(homeKey(connection)) }
         runCatching { storage.remove("connection") }
-        for (part in listOf("navigation", "offlineNavigation", "queue", "playback")) runCatching {
+        for (part in listOf("navigation", "offlineNavigation", "queue", "playback", "displaced:${connection.serverId}", "pendingPreferences")) runCatching {
             storage.remove(key(connection, part))
         }
         lastQueue = null

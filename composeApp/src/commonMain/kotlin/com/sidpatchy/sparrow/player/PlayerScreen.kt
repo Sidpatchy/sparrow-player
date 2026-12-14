@@ -387,6 +387,10 @@ fun PlayerScreen(
                             ) {
                                 expanded = false
                                 true
+                            } else if (event.key == Key.M && event.isShiftPressed && (event.isCtrlPressed || event.isMetaPressed) &&
+                                !sheetOpen && !controller.searchFocused && !controller.dialogOpen && !controller.shortcutBlocked) {
+                                if (event.type == KeyEventType.KeyUp) controller.instantPlay()
+                                true
                             } else if (controller.playbackShortcutEnabled && event.isShiftPressed &&
                                 !event.isCtrlPressed && !event.isMetaPressed && !event.isAltPressed &&
                                 (event.key == Key.DirectionLeft || event.key == Key.DirectionRight)
@@ -728,11 +732,14 @@ private fun BrowsePage(c: PlayerController, client: OpenSubsonicClient) {
         c.selectedArtist != null -> ArtistDetail(c, client, c.selectedArtist!!)
         c.selectedPlaylist != null ->
             c.selectedPlaylist?.let { list ->
+                var mix by remember(list.id) { mutableStateOf(false) }
+                if (mix) AddToMix(c, list.entry) { mix = false }
                 Column {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         DownloadButton(c, "playlist:${list.id}", list.name, list.entry)
                         if (c.queueRadioAvailable) RadioStation.fromCollection(ListeningCollection.playlist(list), list.entry)?.let { station ->
                             TextButton(onClick = { c.startStation(station) }) { Text("Playlist radio") }
+                            if (c.personalMixes) TextButton(onClick = { mix = true }) { Text("Add to mix") }
                         }
                     }
                     TrackList(c, client, list.entry, playlist = list)
@@ -1044,6 +1051,8 @@ private fun ArtistDetail(c: PlayerController, client: OpenSubsonicClient, artist
                 .mapNotNull { title -> grouped[title]?.let { title to it } }
         } else listOf("RELEASES" to albums)
     var artistMenu by remember(artist.id) { mutableStateOf(false) }
+    var mixExamples by remember(artist.id) { mutableStateOf<List<Track>>(emptyList()) }
+    if (mixExamples.isNotEmpty()) AddToMix(c, mixExamples) { mixExamples = emptyList() }
     LazyVerticalGrid(
         if (large) GridCells.Adaptive(150.dp) else GridCells.Fixed(1),
         Modifier.fillMaxSize(),
@@ -1094,7 +1103,7 @@ private fun ArtistDetail(c: PlayerController, client: OpenSubsonicClient, artist
                         Control(Res.drawable.ic_playlist_add, "Add artist to queue") {
                             c.playArtists(listOf(artist), enqueue = true)
                         }
-                        if (c.canEditMetadata || c.queueRadioAvailable && "sparrowCustomRadio" in c.capabilities)
+                        if (c.canEditMetadata || c.personalMixes || c.queueRadioAvailable && "sparrowCustomRadio" in c.capabilities)
                             Control(Res.drawable.ic_more_vert, "Artist actions") {
                                 artistMenu = true
                             }
@@ -1150,6 +1159,10 @@ private fun ArtistDetail(c: PlayerController, client: OpenSubsonicClient, artist
     if (artistMenu) {
         val target = MetadataTarget("artist", artist.id, artist.displayName, coverArt = artist.coverArt)
         ContextSheet(artist.displayName, { artistMenu = false }) {
+            if (c.personalMixes) MenuAction("Add artist to mix…", Res.drawable.ic_playlist_add, next = true) {
+                artistMenu = false
+                c.artistMixExamples(artist) { mixExamples = it }
+            }
             if (c.queueRadioAvailable && "sparrowCustomRadio" in c.capabilities)
                 MenuAction("Artist radio", Res.drawable.ic_play_arrow) {
                     artistMenu = false
@@ -1303,6 +1316,11 @@ private fun AlbumDetail(c: PlayerController, client: OpenSubsonicClient, album: 
 
 @Composable
 private fun AlbumActions(c: PlayerController, album: Album, dismiss: () -> Unit) {
+    var mix by remember(album.id) { mutableStateOf(false) }
+    if (mix) {
+        AddToMix(c, album.song, dismiss)
+        return
+    }
     var editions by remember(album.id) { mutableStateOf(false) }
     val group = c.selectedGroup
     val hasTracks = album.song.isNotEmpty()
@@ -1344,6 +1362,8 @@ private fun AlbumActions(c: PlayerController, album: Album, dismiss: () -> Unit)
                 dismiss()
                 c.append(album.song)
             }
+            if (c.personalMixes) MenuAction("Add to mix…", Res.drawable.ic_playlist_add,
+                enabled = hasTracks, next = true) { mix = true }
             album.artistId?.let { artistId ->
                 MenuAction(
                     "Go to Artist",
@@ -1582,6 +1602,8 @@ internal fun TrackActionsMenu(
     allowPlayNext: Boolean = true, showNavigation: Boolean = false, queueIndex: Int? = null,
 ) {
     var playlistsOpen by remember(track.id) { mutableStateOf(false) }
+    var mixTracks by remember(track.id) { mutableStateOf<List<Track>>(emptyList()) }
+    if (mixTracks.isNotEmpty()) AddToMix(c, mixTracks) { mixTracks = emptyList() }
     if (playlistsOpen) c.client?.let { client ->
         ContextSheet("Add to Playlist", { playlistsOpen = false }) {
             PlaylistChoices(c, client, listOf(track)) { playlistsOpen = false }
@@ -1597,6 +1619,16 @@ internal fun TrackActionsMenu(
         if (c.queueRadioAvailable) MenuAction("Track radio", Res.drawable.ic_play_arrow) {
             dismiss()
             c.startStation(RadioStation.fromTrack(track))
+        }
+        if (c.personalMixes) {
+            MenuAction("Add to mix…", Res.drawable.ic_playlist_add, next = true) {
+                dismiss()
+                mixTracks = listOf(track)
+            }
+            if (album != null && album.song.isNotEmpty()) MenuAction("Add album to mix…", Res.drawable.ic_album, next = true) {
+                dismiss()
+                mixTracks = album.song
+            }
         }
         if (showNavigation && !c.offline) {
             MenuAction("Add to playlist…", Res.drawable.ic_playlist_add, next = true) {

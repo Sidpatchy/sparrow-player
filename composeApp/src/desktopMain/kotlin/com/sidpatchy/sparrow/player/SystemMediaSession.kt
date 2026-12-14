@@ -77,6 +77,7 @@ private data class MediaState(
     val previous: Boolean = false,
     val volume: Int = 100,
     val art: String = "",
+    val instantPlay: Boolean = false,
 ) {
     val trackPath
         get() =
@@ -128,7 +129,10 @@ internal class MprisService(private val action: (String, Double) -> Unit) :
         if (trackId == state.trackPath) action("seekto", position / 1_000_000.0)
     }
 
-    override fun OpenUri(uri: String) {}
+    override fun OpenUri(uri: String) {
+        if (uri in setOf("sparrow:mix:default", "sparrow:mix:comfort", "sparrow:mix:release"))
+            action(uri, 0.0)
+    }
 
     override fun <A : Any?> Get(interfaceName: String, propertyName: String): A {
         @Suppress("UNCHECKED_CAST")
@@ -149,7 +153,7 @@ internal class MprisService(private val action: (String, Double) -> Unit) :
                     "HasTrackList" to Variant(false),
                     "Identity" to Variant("Sparrow"),
                     "DesktopEntry" to Variant("Sparrow"),
-                    "SupportedUriSchemes" to Variant(emptyArray<String>(), "as"),
+                    "SupportedUriSchemes" to Variant(arrayOf("sparrow"), "as"),
                     "SupportedMimeTypes" to Variant(emptyArray<String>(), "as"),
                 )
             PLAYER -> playerProperties(state)
@@ -175,7 +179,7 @@ internal class MprisService(private val action: (String, Double) -> Unit) :
             "MaximumRate" to Variant(1.0),
             "CanGoNext" to Variant(s.next),
             "CanGoPrevious" to Variant(s.previous),
-            "CanPlay" to Variant(s.track != null),
+            "CanPlay" to Variant(s.track != null || s.instantPlay),
             "CanPause" to Variant(s.track != null),
             "CanSeek" to Variant(s.track != null),
             "CanControl" to Variant(true),
@@ -191,9 +195,10 @@ internal class MprisService(private val action: (String, Double) -> Unit) :
         previous: Boolean,
         volume: Int,
         art: String,
+        instantPlay: Boolean = false,
     ) {
         val old = state
-        val new = MediaState(track, playing, position, next, previous, volume, art)
+        val new = MediaState(track, playing, position, next, previous, volume, art, instantPlay)
         state = new
         if (old.copy(position = 0) != new.copy(position = 0)) {
             val properties = playerProperties(new).filterKeys { it != "Position" }
@@ -253,7 +258,10 @@ internal fun SystemMediaSession(controller: PlayerController) {
     val service = remember {
         runCatching {
             MprisService { action, value ->
-                scope.launch { mediaAction(controller, action, value) }
+                scope.launch {
+                    if (action.startsWith("sparrow:mix:")) controller.launchMix(action.substringAfterLast(':'))
+                    else mediaAction(controller, action, value)
+                }
             }
         }
             .getOrNull()
@@ -282,6 +290,8 @@ internal fun SystemMediaSession(controller: PlayerController) {
                 controller.current != null,
                 controller.volume,
                 art,
+                controller.music.preferences.playWhenEmpty && !controller.restoring &&
+                    (controller.queueRadioAvailable || controller.music.library.copies.isNotEmpty()),
             )
         }
             .collect { state ->
@@ -293,6 +303,7 @@ internal fun SystemMediaSession(controller: PlayerController) {
                     state.previous,
                     state.volume,
                     state.art,
+                    state.instantPlay,
                 )
             }
     }

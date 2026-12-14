@@ -30,6 +30,10 @@ internal fun PlayingTrackMenu(
 ) {
     var page by remember { mutableStateOf("track") }
     val station = c.currentStation
+    if (page == "mix") {
+        AddToMix(c, listOf(track), dismiss)
+        return
+    }
     if (page == "radio" && station != null) {
         RadioTuning(c, station, dismiss)
         return
@@ -136,6 +140,9 @@ internal fun PlayingTrackMenu(
                     MenuAction("Why this song?", Res.drawable.ic_help, next = true) { page = "why" }
                 if (c.canEditMetadata) TrackMetadataActions(c, track, dismiss = dismiss)
                 DownloadButton(c, "track:${track.id}", track.title, listOf(track), inMenu = true)
+                if (c.personalMixes) MenuAction("Add to mix…", Res.drawable.ic_playlist_add, next = true) {
+                    page = "mix"
+                }
                 MenuAction("Add to Playlist…", Res.drawable.ic_playlist_add, next = true) {
                     entries = listOf(track)
                     page = "playlists"

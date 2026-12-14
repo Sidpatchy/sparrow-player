@@ -4,6 +4,9 @@ import android.Manifest
 import android.app.Application
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.pm.ShortcutInfo
+import android.content.pm.ShortcutManager
+import android.graphics.drawable.Icon
 import android.net.ConnectivityManager
 import android.net.Uri
 import android.os.Build
@@ -73,6 +76,16 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         FileKit.init(this)
+        if (savedInstanceState == null) handleShortcut(intent)
+        val shortcuts = getSystemService(ShortcutManager::class.java)
+        if (shortcuts.dynamicShortcuts.isEmpty()) runCatching {
+            shortcuts.dynamicShortcuts = listOf("default" to "Play music", "comfort" to "Comfort", "release" to "Let It Out")
+                .map { (key, label) ->
+                    ShortcutInfo.Builder(this, key).setShortLabel(label)
+                        .setIcon(Icon.createWithResource(this, android.R.drawable.ic_media_play))
+                        .setIntent(mixIntent(this, key)).build()
+                }
+        }
         if (
             savedInstanceState == null &&
                 Build.VERSION.SDK_INT >= 37 &&
@@ -92,6 +105,19 @@ class MainActivity : ComponentActivity() {
                 back.isEnabled = depth > 0
                 navigate = action
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleShortcut(intent)
+    }
+
+    private fun handleShortcut(intent: Intent) {
+        if (intent.action == MIX_ACTION) {
+            val key = intent.getStringExtra("mix") ?: return
+            intent.removeExtra("mix")
+            if (key in setOf("comfort", "release", "default")) controller.launchMix(key)
         }
     }
 

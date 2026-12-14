@@ -41,8 +41,44 @@ are shaping radio. Track bars show the strength of positive listening evidence;
 genre bars show its distribution across tagged recordings. Both use the server’s
 recent evidence, while the listening-time totals cover all reports since reset.
 
-Radio starts with up to five tracks. When the queue has at most three upcoming
-tracks and four minutes of audio left, the player requests a small refill based
+### Instant playback
+
+On servers advertising `sparrowPersonalMixes`, **Home** puts Your Radio,
+Comfort and Let It Out first. Play starts from a suitable local copy when
+possible. The live station is requested after playback starts. **Return to
+previous queue** restores the queue displaced by radio, including its position,
+repeat and shuffle settings, even after switching mixes.
+
+Comfort uses familiar songs, ratings and explicit examples. Let It Out starts
+with relative intensity (level and frequency balance), then uses your examples
+to find similar music. Use **Add to mix** on a song, album, artist or playlist
+to teach a mix or create one. Collections contribute a sample of tracks, up to
+12 examples per mix. **Never in this mix** is independent of star ratings.
+In a custom mix or Comfort, **Only play my examples** restricts the selection.
+Choose **All mixes → Edit pinned mixes** to change the Home buttons.
+
+Mix settings and playlist pins follow the account when preference sync is
+enabled. **Downloads & Cache** manages preparation on this device. Smart Cache
+uses the existing time and byte budgets, prioritizing the next transition and
+the first song for each enabled mix. Preparation runs while the player is
+active and transfers are permitted. A mix with no matching songs can be started
+after adding examples. For guaranteed offline access to specific music, use
+explicit downloads.
+
+In the web player, idle preparation can also decode the first track of up to
+three mixes from local storage, sharing a 112 MiB decoded-audio budget. Longer
+tracks and unsupported formats use the normal playback path.
+
+Choose a default in **Settings → Appearance → Home**. Start it using
+Ctrl/⌘ + Shift + M, the Android Quick Settings tile, or an app icon shortcut.
+Android has a Sparrow mixes widget. On iOS, add **Play a Sparrow mix** in
+Shortcuts and select a mix; the shortcut can be assigned to a Shortcuts widget
+or the Action Button. Desktop launches accept `--mix=default`, `--mix=comfort`
+or `--mix=release`. The macOS Dock menu offers the same actions while Sparrow
+is running. Installed web shortcuts use `#mix=default`, `#mix=comfort`
+and `#mix=release`; browser autoplay rules can require a Play gesture.
+
+When a live station has four minutes of audio left, the player requests a small refill based
 on their typical duration. A temporary outage retries the same continuation
 with increasing delays, up to one minute apart. If the current track ends
 first, playback continues when the tracks arrive, unless you paused, stopped,
@@ -78,6 +114,11 @@ queue management, seeking, sign-in and settings use the shared controller.
   run `xtool dev build` from that directory. This uses the installed Darwin SDK.
   To use Xcode on macOS with the same inputs, run `xcodegen generate` in `iosApp/`
   and open `Sparrow.xcodeproj`. The deployment target is iOS 17.
+- **WidgetKit:** To include the optional Home and Lock Screen widget, run
+  `xcodegen generate --spec widget.yml` instead. Sign `com.sidpatchy.sparrow.player.mixes`
+  with its own provisioning profile. The widget opens the app with a mix key;
+  it has no access to account details or playback history. The single-profile
+  TestFlight build uses the app icon actions and Shortcuts widget.
 
 iOS TestFlight currently runs in Jenkins. The dormant **iOS** GitHub workflow is
 retained for the optional `xtool` framework build.
@@ -133,6 +174,19 @@ FFmpeg decoder for Linux x86-64:
 composeApp/build/compose/binaries/main/app/Sparrow/bin/Sparrow
 ```
 
+To install launcher actions for the current user, with `~/.local/bin` on PATH:
+
+```sh
+data=${XDG_DATA_HOME:-$HOME/.local/share}
+mkdir -p "$data"
+cp -a composeApp/build/compose/binaries/main/app/Sparrow "$data/"
+install -Dm755 linuxApp/sparrow ~/.local/bin/sparrow
+install -Dm644 linuxApp/com.sidpatchy.sparrow.player.desktop "$data/applications/com.sidpatchy.sparrow.player.desktop"
+install -Dm644 composeApp/src/wasmJsMain/resources/icon512.png "$data/icons/hicolor/512x512/apps/com.sidpatchy.sparrow.player.png"
+```
+
+The launcher uses `gdbus` to send mix actions to an open Sparrow session.
+
 Audio is decoded in-process and played through the Linux Java Sound/ALSA audio
 system at the source sample rate, using signed 32-bit PCM when the output
 supports it and 16-bit PCM otherwise. No external player or client-side FFmpeg
@@ -158,7 +212,7 @@ text fields use native browser inputs or textareas inside the shared Compose
 layout, including numeric, URL and multiline fields. This preserves touch
 keyboard, selection and paste behavior without replacing Sparrow's visual theme.
 
-### Browser text-entry regression tests
+### Browser regression tests
 
 Build the web player and the sibling server's `installDist` first. The tests
 require Node.js 20+, FFmpeg and Python 3; they create isolated local server
@@ -172,6 +226,7 @@ npm test
 npm test -- firefox
 npm test -- webkit
 npm test -- webkit-login
+node mix-start.cjs
 ```
 
 The default run exercises every field on desktop Chromium and a touch-enabled
@@ -282,6 +337,12 @@ again after a reload. If a credential is unavailable or expired, signing into
 the same account restores its saved context.
 
 ## Verification
+
+Set `SPARROW_MIX_FIXTURE` to a local multi-second FLAC file to include native
+mix startup timing in `:composeApp:desktopTest`. It measures the interval from
+the playback command to the first advancing output frame with the live radio
+request stalled. `SPARROW_TRANSITION_FIXTURE` can point to a directory with
+three-second `out.wav` and `in.wav` files for gapless and adaptive fade checks.
 
 `./gradlew :composeApp:desktopTest` runs JVM tests; opt into a real-server playback check
 with a disposable instance and a track longer than 5 seconds:

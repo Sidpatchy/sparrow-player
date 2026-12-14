@@ -14,6 +14,15 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+        <receiver android:name="com.sidpatchy.sparrow.player.PlayMixWidget" android:exported="false" android:label="Sparrow mixes">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/mix_widget_info"/>
+        </receiver>
+        <service android:name="com.sidpatchy.sparrow.player.PlayMixTile" android:exported="true"
+            android:label="Play Sparrow" android:icon="@android:drawable/ic_media_play"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE"/></intent-filter>
+        </service>
         <service android:name="com.sidpatchy.sparrow.player.PlaybackService"
             android:exported="false" android:foregroundServiceType="mediaPlayback"/>
     </application>

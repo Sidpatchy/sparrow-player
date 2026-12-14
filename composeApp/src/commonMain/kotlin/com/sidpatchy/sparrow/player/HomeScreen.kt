@@ -8,8 +8,9 @@ import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -33,36 +34,48 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sidpatchy.sparrow.extensions.RecentPlay
 import com.sidpatchy.sparrow.opensubsonic.OpenSubsonicClient
+import com.sidpatchy.sparrow.opensubsonic.Playlist
 import com.sidpatchy.sparrow.sparrow_player.generated.resources.*
 import kotlin.math.roundToInt
 import kotlin.time.Clock
 import kotlin.time.Instant
+import kotlinx.coroutines.launch
 
 @Composable
 internal fun HomeScreen(c: PlayerController, client: OpenSubsonicClient) {
     var chooseStation by remember(client) { mutableStateOf(false) }
     val prefs = c.music.preferences
-    val stations = (c.home.savedStations + c.home.stations).distinctBy(RadioStation::key)
-    val featured = c.currentStation ?: c.home.savedStations.firstOrNull { it.key == RadioStation.Personal.key }
-        ?: RadioStation.Personal
+    val featured = c.personalStation
     val playableRadio = c.cachedStationTracks(featured)
-    val ready = if (c.currentStation == null) playableRadio.sumOf { it.duration * 1_000L } else {
-        val queued = c.queue.mapTo(mutableSetOf()) { it.id }
-        c.offlineQueueMs + playableRadio.filterNot { it.id in queued }.sumOf { it.duration * 1_000L }
-    }
+    val ready = playableRadio.sumOf { it.duration * 1_000L }
     val radioVisible = c.queueRadioAvailable || playableRadio.isNotEmpty() || c.currentStation != null
-    val presets = c.radioPresets.filter { !c.offline || c.cachedStationTracks(it).isNotEmpty() }
-    val showResume = c.canResumeCachedQueue || !c.offline && c.current != null && !c.queueFinished
+    val pinned = c.pinnedMixes
+    val resumes = c.home.collections.filter {
+        !it.completed && (it.index > 0 || it.position >= 15_000) && it.collection != c.listeningCollection &&
+            (!c.offline || it.trackId in c.music.library.copies)
+    }
+    val lists = (if (c.offline) c.music.library.downloadedPlaylists else c.home.playlists)
+        .sortedBy { list -> c.home.pinnedPlaylists.indexOf(list.id).takeIf { it >= 0 } ?: Int.MAX_VALUE }
+    val added = if (c.offline) c.music.library.downloadedAlbums else c.recentlyAdded
+    val resumeIds = resumes.map { it.collection.key }.toSet()
+    val recent = added.distinctBy { it.sparrowAlbumGroupId ?: it.id }.filterNot { "album:${it.id}" in resumeIds }.take(12)
+    val used = mutableSetOf<String>()
+    if (HomeSection.RecentlyAdded !in prefs.hiddenHomeSections) recent.mapTo(used) { it.sparrowAlbumGroupId ?: it.id }
+    val discoveries = if (c.offline) emptyMap() else c.home.selections.mapValues { (_, albums) ->
+        albums.filter { "album:${it.id}" !in resumeIds && used.add(it.sparrowAlbumGroupId ?: it.id) }
+    }.filterValues { it.isNotEmpty() }
 
     if (chooseStation) RadioChooser(c, client) { chooseStation = false }
 
     val sections = ((prefs.homeSections + HomeSection.entries).distinct() - prefs.hiddenHomeSections).filter {
         when (it) {
             HomeSection.Radio -> radioVisible
-            HomeSection.RecentPlays -> true
-            HomeSection.JumpBackIn -> showResume || c.home.collections.isNotEmpty() || stations.isNotEmpty()
-            HomeSection.MadeForYou -> presets.isNotEmpty() && radioVisible
-            HomeSection.RecentlyAdded -> !c.offline && c.recentlyAdded.isNotEmpty()
+            HomeSection.RecentPlays -> c.home.plays.isNotEmpty()
+            HomeSection.Playlists -> lists.isNotEmpty()
+            HomeSection.JumpBackIn -> resumes.isNotEmpty()
+            HomeSection.MadeForYou -> pinned.isNotEmpty() && radioVisible
+            HomeSection.Discovery -> discoveries.isNotEmpty()
+            HomeSection.RecentlyAdded -> recent.isNotEmpty()
         }
     }
     BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -70,7 +83,7 @@ internal fun HomeScreen(c: PlayerController, client: OpenSubsonicClient) {
         val contentWidth = minOf(maxWidth, 1340.dp) - gutter * 2
         val wide = contentWidth >= 880.dp
         val pair = wide && sections.zipWithNext().any { (first, second) ->
-            first == HomeSection.Radio && second == HomeSection.RecentPlays
+            first == HomeSection.Radio && second == HomeSection.MadeForYou
         }
         val shelfGap = if (wide) 16.dp else 12.dp
         val columns = (contentWidth.value / 180f).roundToInt().coerceIn(4, 7)
@@ -88,7 +101,7 @@ internal fun HomeScreen(c: PlayerController, client: OpenSubsonicClient) {
                                 RadioFeature(c, client, featured, ready, Modifier.weight(1.15f), wide = true) {
                                     chooseStation = true
                                 }
-                                RecentPlaysPreview(c, client, Modifier.weight(1f), panel = true)
+                                MixButtons(c, client, Modifier.weight(1f)) { chooseStation = true }
                             }
                         } else {
                             RadioFeature(c, client, featured, ready, Modifier.widthIn(max = 840.dp), wide = wide) {
@@ -96,68 +109,85 @@ internal fun HomeScreen(c: PlayerController, client: OpenSubsonicClient) {
                             }
                         }
                     }
-                    HomeSection.RecentPlays -> if (!pair) item(key = section.name) {
+                    HomeSection.MadeForYou -> if (!pair) item(key = section.name) {
+                        MixButtons(c, client, Modifier.fillMaxWidth()) { chooseStation = true }
+                    }
+                    HomeSection.RecentPlays -> item(key = section.name) {
                         RecentPlaysPreview(c, client, Modifier.widthIn(max = 720.dp))
+                    }
+                    HomeSection.Playlists -> item(key = section.name) {
+                        Shelf(section.label, shelfGap, wide, "See all", { c.navigate("Playlists") }) {
+                            items(lists, key = { it.id }) { PlaylistTile(c, client, it, coverWidth) }
+                        }
                     }
                     HomeSection.JumpBackIn -> item(key = section.name) {
                         HomeHeading(section.label)
-                        val count = c.home.collections.size + stations.size + if (showResume) 1 else 0
-                        val slots = count.coerceIn(3, 4)
-                        val width = if (wide) minOf((contentWidth - shelfGap * (slots - 1)) / slots, 350.dp) else coverWidth
-                        val personalCover = radioCovers(c).firstOrNull()
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(shelfGap)) {
-                            if (showResume) item(key = "resume-queue") {
-                                HomeTile(client, "Resume queue", c.current?.coverArt, c.current?.title.orEmpty(),
-                                    width, wide) {
-                                    if (!c.playing) c.togglePlayback() else c.expanded = true
+                            items(resumes, key = { it.collection.key }) { resume ->
+                                Row(Modifier.width(minOf(contentWidth, 340.dp)), verticalAlignment = Alignment.CenterVertically) {
+                                    Row(Modifier.weight(1f).clickable { c.resumeCollection(resume) },
+                                        verticalAlignment = Alignment.CenterVertically) {
+                                        Art(client, resume.collection.cover, Modifier.size(64.dp))
+                                        Column(Modifier.padding(start = 12.dp)) {
+                                            Text(resume.collection.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text("Track ${resume.index + 1} of ${resume.trackIds.size} · ${duration(resume.position)}",
+                                                color = Muted, fontSize = 13.sp)
+                                            Box(Modifier.padding(top = 6.dp).fillMaxWidth().height(3.dp).background(Color.White.copy(.15f))) {
+                                                Box(Modifier.fillMaxWidth(resume.index.toFloat() / resume.trackIds.size.coerceAtLeast(1))
+                                                    .fillMaxHeight().background(LocalPalette.current.accent))
+                                            }
+                                        }
+                                    }
+                                    Control(Res.drawable.ic_close, "Dismiss ${resume.collection.title}", iconSize = 17.dp) {
+                                        c.dismissResume(resume)
+                                    }
                                 }
-                            }
-                            items(c.home.collections, key = { "collection:${it.collection.key}" }) { resume ->
-                                HomeTile(client, resume.collection.title, resume.collection.cover,
-                                    if (resume.completed) "Play again" else "Resume · ${duration(resume.position)}",
-                                    width, wide,
-                                    enabled = !c.offline || resume.trackIds.drop(resume.index).any { it in c.music.library.copies },
-                                ) { c.resumeCollection(resume) }
-                            }
-                            items(stations, key = { "station:${it.key}" }) { station ->
-                                val cover = station.cover ?: personalCover.takeIf { station.key == RadioStation.Personal.key }
-                                HomeTile(client, station.name, cover,
-                                    if (c.home.savedStations.any { it.key == station.key }) "Saved station" else "Radio",
-                                    width, wide,
-                                    enabled = c.queueRadioAvailable || c.cachedStationTracks(station).isNotEmpty(),
-                                ) { c.startStation(station) }
                             }
                         }
                     }
-                    HomeSection.MadeForYou -> item(key = section.name) {
-                        HomeHeading(section.label)
-                        val covers = radioCovers(c)
-                        val cardWidth = (contentWidth - shelfGap * 3) / 4
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(shelfGap)) {
-                            itemsIndexed(presets, key = { _, station -> station.key }) { index, station ->
-                                val cover = station.cover ?: covers.getOrNull(index)
-                                HomeTile(client, station.name, cover, station.subtitle, if (wide) cardWidth else coverWidth, wide) {
-                                    c.startStation(station)
-                                }
-                            }
+                    HomeSection.Discovery -> for ((key, albums) in discoveries.entries.take(2)) item(key = "albums:$key") {
+                        val title = when (key) {
+                            "rediscover" -> "Worth another listen"
+                            "repeat" -> "On repeat"
+                            "similar" -> "Because you listened to ${c.home.albumAnchor?.name.orEmpty()}"
+                            "era" -> "More from the ${((c.home.albumAnchor?.year ?: 0) / 10) * 10}s"
+                            else -> "Still unexplored"
+                        }
+                        Shelf(title, shelfGap, wide, "Refresh", c::refreshSelections) {
+                            items(albums, key = { it.id }) { AlbumTile(c, client, it, Modifier.width(coverWidth)) }
                         }
                     }
                     HomeSection.RecentlyAdded -> item(key = section.name) {
-                        HomeHeading(section.label)
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(shelfGap)) {
-                            items(c.recentlyAdded.distinctBy { it.sparrowAlbumGroupId ?: it.id }.take(12),
-                                key = { it.id }) {
+                        Shelf(if (c.offline) "Downloaded albums" else section.label, shelfGap, wide) {
+                            items(recent, key = { it.id }) {
                                 AlbumTile(c, client, it, Modifier.width(coverWidth))
                             }
                         }
                     }
                 }
             }
-            c.stationStartIssue?.takeIf { !c.playing }?.let { message ->
-                item { Text(message, color = Muted, fontSize = 14.sp) }
-            }
         }
     }
+}
+
+@Composable
+private fun Shelf(title: String, gap: Dp, wide: Boolean, action: String? = null,
+                  onAction: () -> Unit = {}, content: LazyListScope.() -> Unit) {
+    val state = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.weight(1f)) { HomeHeading(title, action, onAction) }
+        if (wide && (state.canScrollForward || state.canScrollBackward)) {
+            fun move(direction: Int) {
+                val page = (state.layoutInfo.visibleItemsInfo.size - 1).coerceAtLeast(1)
+                val target = state.firstVisibleItemIndex + page * direction
+                scope.launch { state.animateScrollToItem(target.coerceAtLeast(0)) }
+            }
+            Control(Res.drawable.ic_chevron_left, "Earlier in $title", enabled = state.canScrollBackward) { move(-1) }
+            Control(Res.drawable.ic_chevron_right, "More in $title", enabled = state.canScrollForward) { move(1) }
+        }
+    }
+    LazyRow(state = state, horizontalArrangement = Arrangement.spacedBy(gap), content = content)
 }
 
 @Composable
@@ -190,7 +220,7 @@ private fun RadioFeature(
             .border(1.dp, Color.White.copy(alpha = .11f), shape),
     ) {
         val artworkSize = minOf(maxWidth * (if (wide) .31f else .34f), if (wide) 194.dp else 138.dp)
-        val copyWidth = minOf(maxWidth * (if (wide) .55f else .73f), if (wide) 320.dp else 250.dp)
+        val copyWidth = minOf(maxWidth * (if (wide) .55f else .60f), if (wide) 320.dp else 250.dp)
         Box(Modifier.matchParentSize().clearAndSetSemantics {}) {
             RadioArtwork(client, covers, artworkSize, if (wide) 28.dp else 18.dp, accent)
             if (covers.isNotEmpty()) Box(Modifier.matchParentSize().background(Brush.horizontalGradient(
@@ -203,9 +233,7 @@ private fun RadioFeature(
         Column(
             Modifier.align(Alignment.CenterStart).width(copyWidth).padding(if (wide) 24.dp else 16.dp),
         ) {
-            Text("RADIO", fontSize = 11.sp, letterSpacing = 2.sp, color = accent, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(8.dp))
-            Text(station.name, fontSize = if (wide) 36.sp else 28.sp, lineHeight = if (wide) 40.sp else 32.sp,
+            Text(station.name, fontSize = if (wide) 36.sp else if (copyWidth < 190.dp) 24.sp else 28.sp, lineHeight = if (wide) 40.sp else 32.sp,
                 fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text(if (ready > 0) "${offlineTime(ready)} ready offline" else station.subtitle,
                 Modifier.padding(top = 6.dp), fontSize = 14.sp, color = Color.White.copy(alpha = .84f))
@@ -215,18 +243,24 @@ private fun RadioFeature(
                     onClick = {
                         when {
                             isCurrent && c.playing -> c.expanded = true
-                            isCurrent && !c.queueFinished -> c.togglePlayback()
-                            else -> c.startStation(station)
+                            else -> c.instantPlay(station.key)
                         }
                     },
                     modifier = Modifier.weight(1f, fill = false),
                     enabled = !loading && (c.queueRadioAvailable || ready > 0 || isCurrent && !c.queueFinished),
                     colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = Color.Black),
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                ) { Text(action, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                ) {
+                    if (action == "Play" || action == "Resume") {
+                        Symbol(Res.drawable.ic_play_arrow, null, Modifier.size(20.dp), tint = Color.Black)
+                        Spacer(Modifier.width(4.dp))
+                    }
+                    Text(action, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
                 Control(Res.drawable.ic_tune, "Find or tune a station", onClick = choose)
             }
-            if (c.canUndoRadio) TextButton(onClick = { c.undoRadio() }) { Text("Undo radio") }
+            if (c.canUndoRadio) TextButton(onClick = { c.undoRadio() }) { Text("Return to previous queue") }
+            c.stationStartIssue?.let { Text(it, color = Muted, fontSize = 13.sp) }
         }
     }
 }
@@ -263,60 +297,63 @@ private fun BoxScope.RadioArtwork(
     }
 }
 
-private val HomePanelHeight = 314.dp
+private val HomePanelHeight = 236.dp
 
 @Composable
 private fun RecentPlaysPreview(
-    c: PlayerController, client: OpenSubsonicClient, modifier: Modifier, panel: Boolean = false,
+    c: PlayerController, client: OpenSubsonicClient, modifier: Modifier,
 ) {
-    val shape = RoundedCornerShape(20.dp)
-    val container = if (panel) Modifier.heightIn(min = HomePanelHeight)
-        .background(Color.White.copy(alpha = .045f), shape)
-        .border(1.dp, Color.White.copy(alpha = .095f), shape)
-        .padding(horizontal = 14.dp, vertical = 10.dp) else Modifier
-    val plays = c.home.plays
-    Column(modifier.then(container)) {
-        HomeHeading(HomeSection.RecentPlays.label, if (plays.isNotEmpty()) "See all" else null) {
+    Column(modifier) {
+        HomeHeading(HomeSection.RecentPlays.label, "See all") {
             c.navigate("Recent Plays")
         }
-        if (plays.isEmpty()) {
-            Text("Your listening history will appear here.", color = Muted, fontSize = 14.sp)
-        } else {
-            for (play in plays.take(5)) {
-                RecentPlayRow(c, client, play, compact = panel)
-            }
-        }
+        for (play in c.home.plays.take(5)) RecentPlayRow(c, client, play, showContext = true, compact = true)
     }
 }
 
 @Composable
-private fun HomeActionCard(
-    client: OpenSubsonicClient, title: String, cover: String?, detail: String, width: Dp, enabled: Boolean, play: () -> Unit,
-) {
-    val interaction = remember { MutableInteractionSource() }
-    val hovered by interaction.collectIsHoveredAsState()
-    val accent = LocalPalette.current.accent
-    val shape = RoundedCornerShape(14.dp)
-    Row(
-        Modifier.width(width).heightIn(min = 104.dp).clip(shape)
-            .background(Brush.linearGradient(listOf(
-                accent.copy(alpha = if (hovered) .20f else .11f), Color.White.copy(alpha = .045f),
-            )))
-            .border(1.dp, Color.White.copy(alpha = if (hovered) .28f else .10f), shape)
-            .clickable(interactionSource = interaction, enabled = enabled, role = Role.Button, onClick = play)
-            .padding(10.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(contentAlignment = Alignment.BottomEnd) {
-            Art(client, cover, Modifier.size(58.dp).clip(RoundedCornerShape(8.dp)))
-            if (enabled) PlayBadge(Modifier.padding(4.dp), hovered, size = 23.dp)
-        }
-        Column(Modifier.weight(1f)) {
-            Text(title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(if (enabled) detail else "Unavailable offline", Modifier.padding(top = 3.dp), color = Muted, fontSize = 12.sp,
-                maxLines = 3, overflow = TextOverflow.Ellipsis)
+private fun MixButtons(c: PlayerController, client: OpenSubsonicClient, modifier: Modifier, choose: () -> Unit) {
+    BoxWithConstraints(modifier) {
+        val compact = maxWidth < 400.dp
+        val count = if (compact || maxWidth >= 700.dp) 2 else 1
+        Column {
+            HomeHeading("Your mixes", "All mixes", choose)
+            for (row in c.pinnedMixes.chunked(count)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    for (mix in row) {
+                        val tracks = c.cachedStationTracks(mix)
+                        val enabled = (c.queueRadioAvailable || tracks.isNotEmpty()) && c.startingStation?.key != mix.key
+                        val cover = mix.cover ?: tracks.firstNotNullOfOrNull { it.coverArt }
+                        val active = c.currentStation?.key == mix.key && c.playing
+                        val interaction = remember(mix.key) { MutableInteractionSource() }
+                        val hovered by interaction.collectIsHoveredAsState()
+                        Row(Modifier.weight(1f).heightIn(min = if (compact) 64.dp else 86.dp)
+                            .clip(RoundedCornerShape(10.dp)).background(if (hovered) Color.White.copy(.08f) else Color.Transparent)
+                            .clickable(interactionSource = interaction, enabled = enabled, role = Role.Button, onClickLabel = "Play ${mix.name}") {
+                                c.instantPlay(mix.key)
+                            }.padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (!compact && cover != null) {
+                                Art(client, cover, Modifier.size(68.dp).clip(RoundedCornerShape(6.dp)))
+                                Spacer(Modifier.width(14.dp))
+                            }
+                            Column(Modifier.weight(1f)) {
+                                Text(mix.name, fontSize = if (compact) 15.sp else 19.sp, fontWeight = FontWeight.SemiBold,
+                                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                val detail = when {
+                                    active -> "Playing"
+                                    c.startingStation?.key == mix.key -> "Starting…"
+                                    tracks.isNotEmpty() -> "${offlineTime(tracks.sumOf { it.duration * 1000L })} offline"
+                                    c.offline -> "Not available"
+                                    compact -> null
+                                    else -> mix.subtitle
+                                }
+                                detail?.let { Text(it, color = Muted, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+                            }
+                            PlayBadge(Modifier.padding(end = 4.dp), enabled, if (compact) 34.dp else 40.dp)
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -332,8 +369,8 @@ private fun PlayBadge(modifier: Modifier, hovered: Boolean, size: Dp = 28.dp) {
 }
 
 private fun radioCovers(c: PlayerController) =
-    (c.home.plays.mapNotNull { it.track?.coverArt } + c.music.library.readyRadio.mapNotNull { it.coverArt } +
-        c.recentlyAdded.mapNotNull { it.coverArt }).distinct().take(4)
+    (c.music.library.mixes.find { it.station.key == "personal" }?.tracks.orEmpty().mapNotNull { it.coverArt } +
+        c.home.plays.mapNotNull { it.track?.coverArt }).distinct().take(4)
 
 @Composable
 private fun HomeHeading(title: String, actionLabel: String? = null, action: () -> Unit = {}) {
@@ -344,27 +381,47 @@ private fun HomeHeading(title: String, actionLabel: String? = null, action: () -
 }
 
 @Composable
-private fun HomeTile(
-    client: OpenSubsonicClient, title: String, cover: String?, detail: String, width: Dp,
-    wide: Boolean, enabled: Boolean = true, play: () -> Unit,
-) {
-    if (wide) {
-        HomeActionCard(client, title, cover, detail, width, enabled, play)
-        return
-    }
-    val interaction = remember { MutableInteractionSource() }
-    val hovered by interaction.collectIsHoveredAsState()
-    val shape = RoundedCornerShape(8.dp)
-    Column(Modifier.width(width).clip(shape)
-        .clickable(interactionSource = interaction, enabled = enabled, role = Role.Button, onClick = play)) {
-        val artwork = Modifier.fillMaxWidth().height(96.dp).clip(shape)
-        Box(artwork, contentAlignment = Alignment.BottomEnd) {
-            Art(client, cover, Modifier.fillMaxSize())
-            if (enabled) PlayBadge(Modifier.padding(8.dp), hovered)
+private fun PlaylistTile(c: PlayerController, client: OpenSubsonicClient, list: Playlist, width: Dp) {
+    val covers = (list.sparrowCovers + list.entry.mapNotNull { it.coverArt }).distinct().take(4)
+    val pinned = list.id in c.home.pinnedPlaylists
+    var menu by remember(list.id) { mutableStateOf(false) }
+    if (menu) ContextSheet(list.name, { menu = false }) {
+        MenuAction("Shuffle", Res.drawable.ic_shuffle) {
+            menu = false
+            c.playHomePlaylist(list, true)
         }
-        Text(title, Modifier.padding(top = 6.dp), fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(if (enabled) detail else "Unavailable offline", color = Muted, fontSize = 12.sp,
-            maxLines = 2, overflow = TextOverflow.Ellipsis)
+        MenuAction(if (pinned) "Unpin from Home" else "Pin to Home", Res.drawable.ic_star_outline) {
+            menu = false
+            c.changeMixes { it.copy(pinnedPlaylists = if (pinned) it.pinnedPlaylists - list.id
+                else (listOf(list.id) + it.pinnedPlaylists).take(24)) }
+        }
+    }
+    Column(Modifier.width(width).trackActionClick({ c.openPlaylist(list) }, { menu = true }, clickLabel = "Open ${list.name}")) {
+        Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(5.dp))) {
+            if (covers.size < 2) Art(client, covers.firstOrNull(), Modifier.fillMaxSize())
+            else Column {
+                repeat(2) { y ->
+                    Row(Modifier.weight(1f)) {
+                        repeat(2) { x ->
+                            Art(client, covers[(y * 2 + x) % covers.size], Modifier.weight(1f).fillMaxHeight())
+                        }
+                    }
+                }
+            }
+            Box(Modifier.align(Alignment.BottomEnd).size(50.dp).clickable(role = Role.Button,
+                onClickLabel = "Play ${list.name}") { c.playHomePlaylist(list, false) }, contentAlignment = Alignment.Center) {
+                PlayBadge(Modifier, false, 34.dp)
+            }
+            if (pinned) Symbol(Res.drawable.ic_star, "Pinned", Modifier.padding(6.dp).size(21.dp), tint = LocalPalette.current.accent)
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(list.name, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("${list.songCount} tracks", color = Muted, fontSize = 12.sp)
+            }
+            Control(Res.drawable.ic_more_vert, "Playlist actions", hitSize = 44.dp, iconSize = 19.dp) { menu = true }
+        }
+        if (list.duration > 0) Text(offlineTime(list.duration * 1000L), color = Muted, fontSize = 12.sp)
     }
 }
 

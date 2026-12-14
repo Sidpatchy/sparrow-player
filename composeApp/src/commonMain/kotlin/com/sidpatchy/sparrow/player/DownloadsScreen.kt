@@ -166,6 +166,18 @@ internal fun DownloadSettings(c: PlayerController) {
         Choice("Upcoming music", label(prefs.upcomingMinutes), times.map(::label)) {
             music.configure(music.preferences.copy(upcomingMinutes = times[it]))
         }
+        if (c.personalMixes) {
+            PreferenceToggle("Prepare instant mixes", prefs.prepareMixes,
+                "Share the cache with Your Radio, your default and pinned mixes.", enabled = prefs.cacheMiB > 0 && prefs.upcomingMinutes > 0) {
+                music.configure(music.preferences.copy(prepareMixes = it))
+            }
+            if (prefs.prepareMixes && prefs.cacheMiB > 0 && prefs.upcomingMinutes > 0) for (mix in c.instantMixes) {
+                val ready = c.cachedStationTracks(mix).sumOf { it.duration * 1000L }
+                PreferenceToggle(mix.name, mix.key !in c.home.skipPreparation, "${offlineTime(ready)} available offline") {
+                    c.prepareMix(mix.key, it)
+                }
+            }
+        }
         SettingsDivider()
         val limits = listOf(0, 128, 256, 512, 1024, 2048, 4096, 8192)
         Choice("Cache budget", "${prefs.cacheMiB} MiB", limits.map { "$it MiB" }) {

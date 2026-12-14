@@ -7,6 +7,23 @@
     <key>ITSAppUsesNonExemptEncryption</key><false/>
     <key>CADisableMinimumFrameDurationOnPhone</key><true/>
     <key>UILaunchScreen</key><dict/>
+    <key>CFBundleURLTypes</key><array>
+        <dict>
+            <key>CFBundleURLName</key><string>com.sidpatchy.sparrow.player.mix</string>
+            <key>CFBundleURLSchemes</key><array><string>sparrow-player</string></array>
+        </dict>
+    </array>
+    <key>UIApplicationShortcutItems</key><array>
+        <dict><key>UIApplicationShortcutItemType</key><string>default</string>
+            <key>UIApplicationShortcutItemTitle</key><string>Play music</string>
+            <key>UIApplicationShortcutItemIconType</key><string>UIApplicationShortcutIconTypePlay</string></dict>
+        <dict><key>UIApplicationShortcutItemType</key><string>comfort</string>
+            <key>UIApplicationShortcutItemTitle</key><string>Comfort</string>
+            <key>UIApplicationShortcutItemIconType</key><string>UIApplicationShortcutIconTypeLove</string></dict>
+        <dict><key>UIApplicationShortcutItemType</key><string>release</string>
+            <key>UIApplicationShortcutItemTitle</key><string>Let It Out</string>
+            <key>UIApplicationShortcutItemIconType</key><string>UIApplicationShortcutIconTypePlay</string></dict>
+    </array>
     <key>UIBackgroundModes</key><array><string>audio</string></array>
     <key>NSLocalNetworkUsageDescription</key><string>Connect to your Sparrow music server on the local network.</string>
     <key>NSAppTransportSecurity</key>

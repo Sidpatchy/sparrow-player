@@ -3,6 +3,41 @@ globalThis.sparrowOffline = (() => {
   const pending = new Map();
   const locks = new Map();
   const storage = () => caches.open("sparrow-media-v1");
+  // Only pre-decode completed local files. One decoder at a time, with a shared
+  // memory ceiling for the three openers. No playback context or media session.
+  const warm = new Map();
+  // Selecting a song changes the next opener before the audio engine receives
+  // its URL. Hold the selected buffer across that handoff only.
+  let selected;
+  let decoding = false;
+  async function decodeOpeners() {
+    if (decoding) return;
+    decoding = true;
+    try {
+      for (const [key, clip] of warm) {
+        if (clip.checked) continue;
+        clip.checked = true;
+        try {
+          const response = await (await storage()).match(path(key));
+          if (!response || warm.get(key) !== clip) continue;
+          const blob = await response.blob();
+          if (blob.size > 64 * 1024 * 1024 || warm.get(key) !== clip) continue;
+          clip.blob = blob;
+          const budget = 112 * 1024 * 1024;
+          let used = 0;
+          for (const entry of warm.values()) used += entry.bytes || 0;
+          if (!(clip.duration > 0) || clip.duration * 44100 * 8 + used > budget) continue;
+          const decoder = new OfflineAudioContext(2, 1, 44100);
+          const buffer = await decoder.decodeAudioData(await blob.arrayBuffer());
+          const bytes = buffer.length * buffer.numberOfChannels * 4;
+          if (warm.get(key) === clip && used + bytes <= budget) {
+            clip.buffer = buffer;
+            clip.bytes = bytes;
+          }
+        } catch (_) { /* Unsupported codecs still use normal playback. */ }
+      }
+    } finally { decoding = false; }
+  }
   const path = key => new URL("./_audio/" + encodeURIComponent(key), document.baseURI).href;
   const catalogPath = key => new URL("./_catalog/" + encodeURIComponent(key), document.baseURI).href;
   return {
@@ -109,6 +144,7 @@ globalThis.sparrowOffline = (() => {
         const cache = await storage();
         controller.signal.throwIfAborted();
         await cache.put(path(key), new Response(blob, {headers: {"Content-Type": type}}));
+        warm.delete(key);
         return blob.size;
       } finally {
         clearTimeout(timer);
@@ -117,12 +153,37 @@ globalThis.sparrowOffline = (() => {
       }
     },
     abort(key) { pending.get(key)?.abort(); },
+    warm(entries) {
+      if (!Object.keys(entries).length) selected = null;
+      for (const key of warm.keys()) if (!Object.hasOwn(entries, key)) warm.delete(key);
+      for (const [key, duration] of Object.entries(entries)) {
+        if (!warm.has(key)) warm.set(key, {duration});
+      }
+      decodeOpeners();
+    },
+    prepared(url) {
+      if (selected?.url !== url) return;
+      const buffer = selected?.clip.buffer;
+      selected = null;
+      return buffer;
+    },
     async source(key) {
+      selected = null;
+      const clip = warm.get(key);
+      if (clip?.blob) {
+        const url = URL.createObjectURL(clip.blob);
+        selected = {key, url, clip};
+        return url;
+      }
       const response = await (await storage()).match(path(key));
       return response ? URL.createObjectURL(await response.blob()) : null;
     },
-    async exists(key) { return Boolean(await (await storage()).match(path(key))); },
-    async remove(key) { await (await storage()).delete(path(key)); },
+    async exists(key) { return !!warm.get(key)?.blob || Boolean(await (await storage()).match(path(key))); },
+    async remove(key) {
+      if (selected?.key === key) selected = null;
+      warm.delete(key);
+      await (await storage()).delete(path(key));
+    },
     metered() {
       const network = navigator.connection;
       return network?.saveData === true || network?.type === "cellular" || network?.metered === true;

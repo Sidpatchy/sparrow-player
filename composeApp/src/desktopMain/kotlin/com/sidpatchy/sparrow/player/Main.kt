@@ -8,6 +8,9 @@ import com.sidpatchy.sparrow.opensubsonic.*
 import java.awt.Desktop
 import java.awt.KeyEventDispatcher
 import java.awt.KeyboardFocusManager
+import java.awt.MenuItem
+import java.awt.PopupMenu
+import java.awt.Taskbar
 import java.awt.event.KeyEvent
 import java.net.URI
 import kotlinx.coroutines.*
@@ -21,7 +24,7 @@ internal actual fun reducedMotion() =
     if (macDesktop) MacPlatform.available && MacPlatform.reduceMotion()
     else java.awt.Toolkit.getDefaultToolkit().getDesktopProperty("gnome.Gtk/EnableAnimations") == false
 
-fun main() = application {
+fun main(args: Array<String>) = application {
     val scope = rememberCoroutineScope()
     val store = remember { PlayerSessionStore(DesktopPlayerStorage()) }
     val savedWindow = remember { store.window() ?: SavedWindow() }
@@ -31,8 +34,27 @@ fun main() = application {
             }
             .apply { attachPersistence(store) }
     }
-    LaunchedEffect(controller) { controller.restoreLastSession() }
-    if (macDesktop) MacMediaSession(controller) else SystemMediaSession(controller)
+    LaunchedEffect(controller) {
+        controller.restoreLastSession()
+        args.firstOrNull { it.startsWith("--mix=") }?.let { controller.launchMix(it.substringAfter('=')) }
+    }
+    if (macDesktop) {
+        MacMediaSession(controller)
+        DisposableEffect(controller) {
+            val dock = runCatching { Taskbar.getTaskbar() }.getOrNull()
+                ?.takeIf { it.isSupported(Taskbar.Feature.MENU) }
+            if (dock != null) {
+                dock.menu = PopupMenu().apply {
+                    for ((label, key) in listOf("Play music" to "default", "Comfort" to "comfort", "Let It Out" to "release")) {
+                        add(MenuItem(label).apply {
+                            addActionListener { controller.launchMix(key) }
+                        })
+                    }
+                }
+            }
+            onDispose { dock?.menu = null }
+        }
+    } else SystemMediaSession(controller)
     val state =
         rememberWindowState(
             placement =

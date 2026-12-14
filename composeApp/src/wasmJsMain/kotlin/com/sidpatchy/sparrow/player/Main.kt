@@ -9,6 +9,7 @@ import kotlin.js.toJsString
 import kotlinx.browser.document
 import kotlinx.browser.window
 import kotlinx.coroutines.await
+import kotlinx.serialization.json.Json
 import org.w3c.dom.Element
 import org.w3c.dom.events.Event
 import org.w3c.dom.events.KeyboardEvent
@@ -37,6 +38,9 @@ private external fun browserSecureContext(): Boolean
 @JsFun("() => globalThis.sparrowStartupReady()") private external fun startupReady()
 
 @JsFun("() => globalThis.sparrowRegisterOffline()") private external fun registerOffline()
+
+@JsFun("(entries) => sparrowOffline.warm(JSON.parse(entries))")
+private external fun warmOpeners(entries: String)
 
 @Composable
 internal actual fun BrowserPlaybackShortcut(controller: PlayerController) {
@@ -110,8 +114,33 @@ fun main() {
                     attachPersistence(PlayerSessionStore(BrowserPlayerStorage))
                 }
         }
-        LaunchedEffect(controller) { controller.restoreLastSession() }
+        DisposableEffect(controller) {
+            controller.restoreLastSession()
+            fun launchShortcut() {
+                val key = window.location.hash.removePrefix("#mix=")
+                if (key in setOf("default", "comfort", "release")) {
+                    window.history.replaceState(null, "", window.location.href.substringBefore('#'))
+                    controller.launchMix(key)
+                }
+            }
+            launchShortcut()
+            val listener: (Event) -> Unit = { launchShortcut() }
+            window.addEventListener("hashchange", listener)
+            onDispose { window.removeEventListener("hashchange", listener) }
+        }
         LaunchedEffect(Unit) { startupReady() }
+        LaunchedEffect(controller) {
+            snapshotFlow {
+                val music = controller.music
+                val prefs = music.preferences
+                if (!controller.personalMixes || controller.playing || !prefs.prepareMixes ||
+                    prefs.cacheMiB <= 0 || prefs.upcomingMinutes <= 0) emptyMap()
+                else controller.instantMixes.filterNot { it.key in controller.home.skipPreparation }
+                    .sortedBy { it.key != controller.home.defaultKey }.take(3)
+                    .mapNotNull { mix -> controller.orderedMixTracks(mix).firstOrNull() }
+                    .mapNotNull { track -> music.cachedKey(track)?.let { it to track.duration } }.toMap()
+            }.collect { warmOpeners(Json.encodeToString(it)) }
+        }
         LaunchedEffect(controller.restoring) {
             if (!controller.restoring) registerOffline()
         }

@@ -242,7 +242,8 @@ class PlayerSwipeTest {
                         }
                     }
                     assertTrue(textVisible(401, 470), "$page should draw through the translucent dock")
-                    repeat(8) {
+                    // Home section controls can add several screens to Appearance.
+                    repeat(if (page == "Appearance") 16 else 8) {
                         scene.swipe(Offset(170f, 345f), Offset(170f, 88f))
                         scene.render().close()
                     }

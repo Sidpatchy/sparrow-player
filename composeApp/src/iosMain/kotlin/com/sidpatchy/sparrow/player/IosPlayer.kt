@@ -58,6 +58,15 @@ private class BackGesture : NSObject() {
     }
 }
 
+private var activePlayer: PlayerController? = null
+private var pendingMix: String? = null
+
+fun playMix(key: String) {
+    if (key !in setOf("default", "comfort", "release")) return
+    val player = activePlayer
+    if (player == null) pendingMix = key else player.launchMix(key)
+}
+
 fun playerViewController(tabBarMaterial: () -> UIVisualEffect): UIViewController {
     val scope = MainScope()
     val audio = IosAudio()
@@ -79,6 +88,9 @@ fun playerViewController(tabBarMaterial: () -> UIVisualEffect): UIViewController
     return ComposeUIViewController {
         DisposableEffect(c) {
             c.restoreLastSession()
+            activePlayer = c
+            pendingMix?.let { c.launchMix(it) }
+            pendingMix = null
             val monitor = nw_path_monitor_create()
             var reachable = false
             nw_path_monitor_set_queue(monitor, dispatch_get_main_queue())
@@ -101,6 +113,7 @@ fun playerViewController(tabBarMaterial: () -> UIVisualEffect): UIViewController
                     c.persistNow()
                 }
             onDispose {
+                if (activePlayer === c) activePlayer = null
                 center.removeObserver(background)
                 nw_path_monitor_cancel(monitor)
                 scope.launch {

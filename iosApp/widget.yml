@@ -1,0 +1,20 @@
+include:
+  - project.yml
+targets:
+  Sparrow:
+    dependencies:
+      - target: SparrowMixWidget
+        embed: true
+  SparrowMixWidget:
+    type: app-extension
+    platform: iOS
+    sources: [Sources/SparrowMixWidget]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.sidpatchy.sparrow.player.mixes
+        INFOPLIST_FILE: WidgetInfo.plist
+        GENERATE_INFOPLIST_FILE: YES
+        MARKETING_VERSION: 0.1.0
+        CURRENT_PROJECT_VERSION: 1
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SKIP_INSTALL: YES

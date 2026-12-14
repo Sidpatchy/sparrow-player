@@ -11,6 +11,7 @@ class SparrowAudioTimeline {
   async open(url, streamUrl, position, streamOffset, seekElement, duration) {
     this.clear();
     const clip = this.current = {url, streamUrl, position, duration, token: 0};
+    const prepared = globalThis.sparrowOffline?.prepared?.(url);
     this.paused = false;
     const Context = globalThis.AudioContext || globalThis.webkitAudioContext;
     if (Context) {
@@ -22,7 +23,7 @@ class SparrowAudioTimeline {
           this.master.connect(this.context.destination);
         }
         if (await this.resumeContext() && this.current === clip && this.canDecode(clip)) {
-          clip.buffer = await this.decode(clip, 3000);
+          clip.buffer = prepared || await this.decode(clip, 3000);
         }
       } catch (_) {
         // Media elements still work if the browser cannot start an audio context.
@@ -151,7 +152,7 @@ class SparrowAudioTimeline {
     if (!url || !this.current) return;
     const clip = this.next = {url, streamUrl: url, token, fade, duration, offset: 0};
     if (this.context && this.canDecode(clip)) {
-      const buffer = await this.decode(clip, 15000);
+      const buffer = globalThis.sparrowOffline?.prepared?.(url) || await this.decode(clip, 15000);
       if (this.next !== clip || clip.element) return;
       clip.buffer = buffer;
     }
