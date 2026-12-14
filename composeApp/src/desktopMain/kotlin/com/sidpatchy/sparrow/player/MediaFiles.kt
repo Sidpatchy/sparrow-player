@@ -84,6 +84,8 @@ internal actual object MediaFiles {
     actual suspend fun source(key: String): String? =
         file(key).takeIf { Files.isRegularFile(it) }?.toString()
 
+    actual suspend fun exists(key: String): Boolean = withContext(Dispatchers.IO) { Files.isRegularFile(file(key)) }
+
     actual suspend fun remove(key: String) {
         withContext(Dispatchers.IO) { Files.deleteIfExists(file(key)) }
     }

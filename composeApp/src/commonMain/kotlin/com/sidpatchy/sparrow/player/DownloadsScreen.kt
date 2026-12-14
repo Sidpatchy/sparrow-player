@@ -109,10 +109,12 @@ internal fun DownloadSettings(c: PlayerController) {
         !MediaFiles.available() -> "Offline storage requires HTTPS on this browser"
         else -> music.status.ifBlank { "Ready" }
     }
-    SettingsHeading("Music on this device", "Manage saved albums, prepare your queue and control cellular data.")
+    SettingsHeading("Music on this device", "See how long you can listen without a connection.")
     SettingsGroup("AUDIO STORAGE") {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            Text(size(keptBytes + cacheBytes), fontSize = 30.sp, fontWeight = FontWeight.Bold)
+            val offlineMs = music.library.copies.values.sumOf { it.track.duration * 1_000L }
+            Text(offlineTime(offlineMs), fontSize = 30.sp, fontWeight = FontWeight.Bold)
+            Text("Available offline", color = Muted, fontSize = 13.sp)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 Column(Modifier.weight(1f)) {
                     Text(size(keptBytes), fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
@@ -120,12 +122,12 @@ internal fun DownloadSettings(c: PlayerController) {
                 }
                 Column(Modifier.weight(1f)) {
                     Text(size(cacheBytes), fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-                    Text("Queue cache · ${cached.size} tracks", fontSize = 12.sp, color = Muted)
+                    Text("Automatic cache · ${cached.size} tracks", fontSize = 12.sp, color = Muted)
                 }
             }
-            if (budgetBytes > 0) StorageMeter("Queue cache budget", "${size(cacheBytes)} / ${size(budgetBytes)}",
+            if (budgetBytes > 0) StorageMeter("Automatic cache budget", "${size(cacheBytes)} / ${size(budgetBytes)}",
                 cacheBytes.toFloat() / budgetBytes)
-            else Text("Queue caching is disabled.", color = Muted, fontSize = 13.sp)
+            else Text("Automatic caching is disabled.", color = Muted, fontSize = 13.sp)
             if (keptIds.isNotEmpty()) StorageMeter("Saved tracks ready", "${kept.size} / ${keptIds.size}",
                 kept.size.toFloat() / keptIds.size)
         }
@@ -149,33 +151,27 @@ internal fun DownloadSettings(c: PlayerController) {
             subtitle = "Allow downloads on detected metered networks, including mobile data.") {
             music.configure(music.preferences.copy(unmeteredOnly = !it))
         }
-        SettingsDescription("While streaming, upcoming tracks are cached first. Transfers wait when the playback buffer runs low.")
+        SettingsDescription("Sparrow prepares your queue automatically and keeps earlier music until it needs the space. Transfers wait when playback needs the connection.")
     }
-    SettingsGroup("QUEUE CACHE") {
-        val ids = music.library.copies.keys
-        val ahead = c.queue.drop(c.index + 1).takeWhile { it.id in ids }.size
-        val behind = c.queue.take(c.index).asReversed().takeWhile { it.id in ids }.size
-        val aheadTarget = minOf(prefs.ahead, (c.queue.size - c.index - 1).coerceAtLeast(0))
+    SettingsGroup("AUTOMATIC CACHE") {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (aheadTarget > 0) StorageMeter("Upcoming tracks ready", "${minOf(ahead, aheadTarget)} / $aheadTarget",
-                ahead.toFloat() / aheadTarget)
-            Text("$behind behind · $ahead ahead ready offline", color = Muted, fontSize = 13.sp)
+            Text("${offlineTime(c.offlineQueueMs)} of your queue ready offline", color = Muted, fontSize = 13.sp)
+            val queued = c.queue.asSequence().drop(c.index).map { it.id }.toSet()
+            val radioMs = music.library.readyRadio.filter { it.id !in queued }.sumOf { it.duration * 1_000L }
+            if (radioMs > 0) Text("${offlineTime(radioMs)} of offline radio", color = Muted, fontSize = 13.sp)
         }
         SettingsDivider()
-        val counts = listOf(0, 5, 10, 30, 50, 100)
-        Choice("Tracks ahead", "${prefs.ahead}", counts.map { "$it" }) {
-            music.configure(music.preferences.copy(ahead = counts[it]))
-        }
-        SettingsDivider()
-        Choice("Tracks behind", "${prefs.behind}", counts.map { "$it" }) {
-            music.configure(music.preferences.copy(behind = counts[it]))
+        val times = listOf(0, 30, 60, 120, 240, 480, 720, 1440)
+        fun label(minutes: Int) = if (minutes == 0) "Off" else offlineTime(minutes * 60_000L)
+        Choice("Upcoming music", label(prefs.upcomingMinutes), times.map(::label)) {
+            music.configure(music.preferences.copy(upcomingMinutes = times[it]))
         }
         SettingsDivider()
         val limits = listOf(0, 128, 256, 512, 1024, 2048, 4096, 8192)
         Choice("Cache budget", "${prefs.cacheMiB} MiB", limits.map { "$it MiB" }) {
             music.configure(music.preferences.copy(cacheMiB = limits[it]))
         }
-        SettingsDescription("Queue cache uses the local or remote quality from Playback. Saved downloads have a separate budget.")
+        SettingsDescription("Automatic cache uses the current streaming quality. Original-quality audio may reach the storage limit before the time target. Explicit downloads have their own quality setting.")
     }
     SettingsGroup("DOWNLOAD QUALITY") {
         if (encoded) {
@@ -327,6 +323,22 @@ internal fun DownloadsPage(c: PlayerController) {
             }
             if (c.offline) FlatButton("Reconnect", c::reconnect)
         }
+        if (media.copies.isNotEmpty()) item {
+            Text("Available offline", fontSize = 18.sp)
+            if (c.canResumeCachedQueue && !c.playing) {
+                MenuAction("Resume listening", Res.drawable.ic_play_arrow,
+                    if (c.offlineQueueMs > 0) "${offlineTime(c.offlineQueueMs)} of your queue ready" else "Continue with the next cached track",
+                ) { c.resumeCachedQueue() }
+            }
+            if (media.readyRadio.isNotEmpty()) {
+                MenuAction("Offline Radio", Res.drawable.ic_play_arrow, "Based on your recent listening") {
+                    c.playCachedRadio()
+                }
+            }
+            MenuAction("Shuffle cached music", Res.drawable.ic_shuffle, "${media.copies.size} tracks on this device") {
+                c.shuffleCachedMusic()
+            }
+        }
         if (media.sets.isEmpty())
             item {
                 Text(
@@ -413,6 +425,17 @@ internal fun DownloadsPage(c: PlayerController) {
                 }
             }
         }
+    }
+}
+
+internal fun offlineTime(ms: Long): String {
+    if (ms in 1..<60_000) return "<1 min"
+    val minutes = ms / 60_000
+    val hours = minutes / 60
+    return when {
+        hours == 0L -> "$minutes min"
+        minutes % 60 == 0L -> "$hours hr"
+        else -> "$hours hr ${minutes % 60} min"
     }
 }
 

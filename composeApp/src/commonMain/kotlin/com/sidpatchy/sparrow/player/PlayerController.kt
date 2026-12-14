@@ -80,6 +80,15 @@ class PlayerController(
     private var playNextThrough by mutableStateOf<Int?>(null)
     internal val queueRadioAvailable
         get() = !offline && "sparrowSonicDiscovery" in capabilities
+    internal val offlineQueueMs: Long
+        get() {
+            if (queueFinished) return 0
+            val ready = queue.asSequence().drop(index.coerceAtLeast(0)).takeWhile(::canPlayFromCache)
+                .sumOf { it.duration * 1000L }
+            return (ready - position).coerceAtLeast(0)
+        }
+    internal val canResumeCachedQueue
+        get() = !queueFinished && queue.asSequence().drop(index.coerceAtLeast(0)).any(::canPlayFromCache)
     private val inQueueContinuation
         get() = continuationStart?.let { index >= it } == true
     private val sleepPreventsContinuation
@@ -115,6 +124,7 @@ class PlayerController(
         val connection: OpenSubsonicClient,
         val offline: Boolean,
         val quality: DownloadQuality,
+        val availableQuality: DownloadQuality?,
     )
 
     private data class QueuedEntry(
@@ -128,6 +138,7 @@ class PlayerController(
     )
     private val queueSource get() = when {
         radioActive && (continuationStart == null || inQueueContinuation) -> "radio"
+        continuationKind == QueueEndAction.Radio && inQueueContinuation -> "radio"
         continuationKind == QueueEndAction.Shuffle && inQueueContinuation -> "shuffle"
         shuffle || shuffledQueue -> "shuffle"
         else -> "queue"
@@ -391,15 +402,13 @@ class PlayerController(
                     activeSession,
                     client,
                     offline,
-                    queue,
                     deferTransfers,
-                    playing && localQuality == null,
                     playbackQuality,
                     "sparrowDownloadTranscoding" in capabilities,
                     "sparrowManagedDownloads" in capabilities,
                     "songLyrics" in capabilities,
-                    music.preferences.ahead,
-                    music.preferences.behind,
+                    "sparrowExperience" in capabilities,
+                    music.preferences.upcomingMinutes,
                     music.preferences.cacheMiB,
                     music.preferences.pauseTransfers,
                     music.preferences.unmeteredOnly,
@@ -411,10 +420,10 @@ class PlayerController(
                 .collectLatest {
                     val conn = client
                     if (activeSession != null && conn != null) {
-                        val entries = queue
-                        // A skip moves the window, but shouldn't discard a nearly complete
-                        // download. A new queue, account or transfer policy still cancels it.
-                        snapshotFlow { index }.conflate().collect { cursor ->
+                        // Finish the current file before reconsidering queue edits or cursor changes.
+                        snapshotFlow { Triple(queue to index, music.library.radioReserve, position / 60_000) }
+                            .conflate().collect { (selection, reserve) ->
+                            val (entries, cursor) = selection
                             music.reconcile(
                                 conn,
                                 entries,
@@ -427,7 +436,9 @@ class PlayerController(
                                 playing && localQuality == null,
                                 managed = "sparrowManagedDownloads" in capabilities,
                                 songLyrics = "songLyrics" in capabilities,
-                            ) { index == cursor }
+                                waveforms = "sparrowExperience" in capabilities,
+                                positionMs = position,
+                            ) { queue === entries && index == cursor && music.library.radioReserve == reserve }
                         }
                     }
                 }
@@ -1595,11 +1606,11 @@ class PlayerController(
             val media = music.library
             albums = media.downloadedAlbums
             artists = media.downloadedArtists
-            tracks = if (target == "Favourites") media.downloadedTracks.filter { it.ratingValue >= 4 }
-                else media.downloadedTracks
+            val playable = media.playableTracks
+            tracks = if (target == "Favourites") playable.filter { it.ratingValue >= 4 } else playable
             playlists = media.downloadedPlaylists
-            overview = LibraryOverview(artists.size, albums.size, media.downloadedTracks.size, 0, playlists.size,
-                media.downloadedTracks.count { it.ratingValue >= 4 })
+            overview = LibraryOverview(artists.size, albums.size, playable.size, 0, playlists.size,
+                playable.count { it.ratingValue >= 4 })
             page =
                 if (
                     target in playerSettingsPages ||
@@ -1722,7 +1733,7 @@ class PlayerController(
                     it.artist.contains(query, ignoreCase = true) ||
                     it.sparrowRomanizedArtist?.contains(query, ignoreCase = true) == true
             },
-            media.downloadedTracks.filter {
+            media.playableTracks.filter {
                 it.title.contains(query, ignoreCase = true) ||
                     it.artist.contains(query, ignoreCase = true) ||
                     it.sparrowRomanizedArtist?.contains(query, ignoreCase = true) == true
@@ -2215,9 +2226,16 @@ class PlayerController(
         if (queueFinished && !playing && repeatMode == 0) loadQueueContinuation(QueueEndAction.Radio)
     }
 
-    private fun loadQueueContinuation(action: QueueEndAction) {
+    private suspend fun loadQueueContinuation(action: QueueEndAction) {
         if (action == QueueEndAction.Stop || continuationFetch != null) return
         val connection = client ?: return
+        if (action == QueueEndAction.Radio && (offline || music.library.radioSeed == current?.id)) {
+            if (continueWithCachedRadio()) return
+        }
+        if (offline && action == QueueEndAction.Radio) {
+            queueEndMessage = "No offline radio tracks are ready."
+            return
+        }
         if (action == QueueEndAction.Radio && !queueRadioAvailable) {
             queueEndMessage = "Radio is unavailable."
             return
@@ -2249,7 +2267,7 @@ class PlayerController(
                                 (lastTrack.albumId == null || it.albumId != lastTrack.albumId)
                         }.also { station = batch.copy(entry = it) }
                     } else {
-                        val available = if (wasOffline) music.library.downloadedTracks.shuffled()
+                        val available = if (wasOffline) music.library.playableTracks.shuffled()
                             else with(connection) {
                                 call("getRandomSongs", listOf("size" to "50"))
                                     .field<SearchResult>("randomSongs").song
@@ -2290,6 +2308,39 @@ class PlayerController(
                 position = 0
                 playSelectedEntry(keepPaused = false)
             }.join()
+        }
+    }
+
+    private suspend fun continueWithCachedRadio(): Boolean {
+        val queued = queue.mapTo(mutableSetOf(), Track::id)
+        val reserved = music.library.readyRadio.filter { it.id !in queued }
+        val ready = if (reserved.isNotEmpty() || !offline) reserved
+            else cacheWindow(emptyList(), music.library.playableTracks.filter { it.id !in queued }, music.preferences.upcomingMinutes)
+        if (ready.isEmpty()) return false
+        continuationStart = queue.size
+        continuationKind = QueueEndAction.Radio
+        index = queue.size
+        queue = queue + ready
+        position = 0
+        radioActive = false
+        shuffle = false
+        shuffledQueue = false
+        startCurrent(source = "radio")
+        return true
+    }
+
+    internal fun playCachedRadio() = play(music.library.readyRadio)
+
+    internal fun shuffleCachedMusic() = play(music.library.playableTracks.shuffled(), shuffled = true)
+
+    internal fun resumeCachedQueue() = playback {
+        if (!playing && canResumeCachedQueue) {
+            if (loaded) {
+                audio.pause(paused = false)
+                playing = true
+                updatePlaybackClock()
+                requestQueueSave()
+            } else startCurrent(resume = resumePending)
         }
     }
 
@@ -2417,7 +2468,9 @@ class PlayerController(
         audio.volume(volume)
         val previous = requireNotNull(client)
         try {
-            loadCurrent(track)
+            if (offline) {
+                if (!loadOfflineCurrent()) return
+            } else loadCurrent(track)
         } catch (e: CancellationException) {
             throw e
         } catch (failure: Exception) {
@@ -2443,15 +2496,15 @@ class PlayerController(
                 } catch (_: Exception) {}
             }
             if (client === previous) {
-                if (track.id !in music.library.copies) throw failure
                 enterOffline()
-            }
-            loadCurrent(track)
+                if (!loadOfflineCurrent()) return
+            } else loadCurrent(track)
         }
         loaded = true
         playing = true
         val state = audio.state()
         beginListening(state, source)
+        current?.let { music.markPlayed(it.id) }
         debugLog.event("Audio loaded: ${if (localQuality == null) "stream" else "local"}, position=${state.positionMs} ms")
         deferTransfers = localQuality == null && !state.paused
         position = state.positionMs
@@ -2465,10 +2518,34 @@ class PlayerController(
         requestQueueSave()
     }
 
-    private suspend fun loadCurrent(track: Track) {
+    private suspend fun loadOfflineCurrent(): Boolean {
+        for (target in index..queue.lastIndex) {
+            val track = queue[target]
+            val source = music.source(track) ?: continue
+            if (target != index) {
+                finishListening("stop")
+                index = target
+                position = 0
+                playStarted = 0
+                listenedMs = 0
+                submitted = false
+            }
+            loadCurrent(track, source)
+            return true
+        }
+        audio.stop()
+        loaded = false
+        playing = false
+        updatePlaybackClock(false)
+        queueEndMessage = "No more of this queue is cached on this device."
+        requestQueueSave()
+        return false
+    }
+
+    private suspend fun loadCurrent(track: Track, cached: CachedSource? = null) {
         queuedAudio = null
         val quality = playbackQuality.playableOnDevice(track, audio.supportsOggOpus)
-        val local = music.source(track, if (offline || audio.prefersCachedAudio) null else quality)
+        val local = cached ?: music.source(track, if (offline || audio.prefersCachedAudio) null else quality)
         localQuality = local?.quality
         streamQuality = if (local == null) quality else null
         check(local != null || !offline) { "${track.title} is not available offline" }
@@ -2499,6 +2576,20 @@ class PlayerController(
         return index + 1..last
     }
 
+    private fun nextPlayableIndex(randomized: Boolean, cachedOnly: Boolean = offline): Int? {
+        val ahead = if (randomized) shuffleCandidates() else index + 1..queue.lastIndex
+        val next = when {
+            randomized && cachedOnly -> ahead.filter { canPlayFromCache(queue[it]) }.randomOrNull()
+            randomized -> ahead.randomOrNull()
+            else -> ahead.firstOrNull { !cachedOnly || canPlayFromCache(queue[it]) }
+        }
+        if (next != null) return next
+        if (repeatMode != 1 || queue.isEmpty()) return null
+        return (0..index).firstOrNull { !cachedOnly || canPlayFromCache(queue[it]) }
+    }
+
+    private fun canPlayFromCache(track: Track) = music.availableQuality(track) != null
+
     private suspend fun discardPreparedTrack() {
         if (queuedAudio == null) return
         queuedEngine?.prepareNext(null)
@@ -2514,26 +2605,28 @@ class PlayerController(
         val randomized = randomizedNext()
         val target = when {
             !loaded || sleepDeadline != 0L || sleepBoundary == "track" || repeatMode == 2 -> null
-            index == queue.lastIndex && repeatMode == 1 -> 0
-            index >= queue.lastIndex -> null
             randomized -> old?.selection?.takeIf {
-                it.randomized && it.index in shuffleCandidates() && queue[it.index].id == it.trackId
-            }?.index ?: shuffleCandidates().random()
-            else -> index + 1
+                it.randomized && it.index in shuffleCandidates() && queue[it.index].id == it.trackId &&
+                    (!offline || canPlayFromCache(queue[it.index]))
+            }?.index ?: nextPlayableIndex(randomized = true)
+            else -> nextPlayableIndex(randomized = false)
         }
         val to = target?.let(queue::getOrNull)
         if (from == null || connection == null || to == null ||
-            sleepBoundary == "album" && (shuffle || from.albumId == null ||
-                from.albumId != to.albumId || target != index + 1) ||
+            sleepBoundary == "album" && (shuffle || from.albumId == null || target <= index ||
+                queue.subList(index + 1, target + 1).any { it.albumId != from.albumId }) ||
             offline && to.id !in music.library.copies
         ) {
             discardPreparedTrack()
             return
         }
 
+        val requested = playbackQuality.playableOnDevice(to, audio.supportsOggOpus)
+        val requiredLocalQuality = requested.takeUnless { offline || audio.prefersCachedAudio }
+        // A completed automatic download supersedes the preloaded network item.
         val selection = NextSelection(
-            target, to.id, randomized, connection, offline,
-            playbackQuality.playableOnDevice(to, audio.supportsOggOpus),
+            target, to.id, randomized, connection, offline, requested,
+            music.availableQuality(to, requiredLocalQuality),
         )
         val fades = adaptiveFadesAvailable && music.preferences.adaptiveFades &&
             sleepBoundary.isEmpty() && !sharesAlbum(from, to)
@@ -2544,15 +2637,15 @@ class PlayerController(
         ) return
         val fade = if (fades) adaptiveFadeMs(
             from, to,
-            outgoing ?: decodeWaveform(from)?.loudness.orEmpty(),
-            incoming ?: decodeWaveform(to)?.loudness.orEmpty(),
+            outgoing ?: cachedWaveform(from)?.loudness.orEmpty(),
+            incoming ?: cachedWaveform(to)?.loudness.orEmpty(),
         ) else 0
         if (old?.selection == selection && old.fadeMs == fade) {
             queuedAudio = old.copy(fadesEnabled = fades, outgoingEnvelope = outgoing, incomingEnvelope = incoming)
             return
         }
         val local = if (old?.selection == selection) old.source else
-            music.source(to, if (offline || audio.prefersCachedAudio) null else selection.quality)
+            music.source(to, requiredLocalQuality)
         val quality = local?.quality ?: selection.quality
         val streamUrl = if (local == null && !offline)
             connection.streamUrl(to.id, quality.streamFormat, maxBitRate = quality.streamBitrate) else null
@@ -2570,6 +2663,9 @@ class PlayerController(
         queuedAudio = QueuedEntry(selection, local, token, outgoing, incoming, fades, fade)
     }
 
+    internal fun cachedWaveform(track: Track) =
+        decodeWaveform(track) ?: music.library.copies[track.id]?.track?.let(::decodeWaveform)
+
     private suspend fun adoptQueuedAudio(state: AudioState): Boolean {
         val next = queuedAudio ?: return false
         if (state.queueToken != next.token) return false
@@ -2577,7 +2673,7 @@ class PlayerController(
         val previousEnd = (state.previousEndMs ?: position).coerceAtLeast(position)
         listenedMs += (previousEnd - position).coerceAtMost(500)
         finishTrack("complete", AudioState(positionMs = previousEnd, ended = true))
-        moveToFollowingTrack(next.selection.index)
+        moveToFollowingTrack(next.selection.index, next.selection.randomized)
         localQuality = next.source?.quality
         streamQuality = if (next.source == null) next.selection.quality else null
         playbackPathTrack = current?.id
@@ -2594,6 +2690,7 @@ class PlayerController(
         steadyPlaybackMs = 0
         resetStallRecovery()
         beginListening(state, queueSource)
+        current?.let { music.markPlayed(it.id) }
         updatePlaybackClock(playing && !state.buffering)
         requestQueueSave()
         return true
@@ -2608,6 +2705,44 @@ class PlayerController(
         recoveredPlaybackMs = 0
     }
 
+    private suspend fun useCacheAfterStreamFailure(): Boolean {
+        if (!loaded || !playing || offline || localQuality != null || activeSession == null) return false
+        val connection = client ?: return false
+        val track = current ?: return false
+        val cached = music.source(track)
+        if (cached != null) {
+            loadCurrent(track, cached)
+            val state = audio.state()
+            position = state.positionMs
+            listeningPass?.baseline(state)
+            resetStallRecovery()
+            updatePlaybackClock(!state.buffering && !state.paused && !state.ended)
+            requestQueueSave()
+            return true
+        }
+        val reachable = try {
+            withTimeoutOrNull(2.seconds) { connection.ping(); true } == true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            !unreachable(failure)
+        }
+        if (reachable || client !== connection) return false
+        enterOffline()
+        val endOfAlbum = sleepBoundary == "album" &&
+            queue.asSequence().drop(index + 1).takeWhile { it.albumId == track.albumId }
+                .none(::canPlayFromCache)
+        if (sleepBoundary == "track" || endOfAlbum) {
+            audio.stop()
+            finishListening("stop")
+            loaded = false
+            playing = false
+            updatePlaybackClock(false)
+            setSleepTimer()
+        } else startCurrent(resume = true)
+        return true
+    }
+
     private suspend fun recoverStalledStream(state: AudioState, elapsed: Long) {
         if (!playing || localQuality != null || offline) {
             resetStallRecovery()
@@ -2618,6 +2753,7 @@ class PlayerController(
             if (!bufferingReported && since.elapsedNow().inWholeMilliseconds >= 5_000) {
                 bufferingReported = true
                 debugLog.incident("buffering", "Audio buffering sustained: position=$position ms, bufferedAhead=${state.bufferedAheadMs?.let { "$it ms" } ?: "unknown"}")
+                if (useCacheAfterStreamFailure()) return
             }
         } else {
             bufferingSince = null
@@ -2769,20 +2905,24 @@ class PlayerController(
         requestQueueSave()
     }
 
-    private fun moveToFollowingTrack(target: Int) {
-        if (index == queue.lastIndex) {
-            index = 0
+    private fun moveToFollowingTrack(target: Int, reorder: Boolean) {
+        if (target <= index) {
+            index = target
             playNextThrough = null
         } else {
-            if (target != index + 1) {
+            if (reorder && target != index + 1) {
                 queue = queue.toMutableList().apply { add(index + 1, removeAt(target)) }
+                index++
+            } else {
+                index = target
             }
-            index++
-            if (index == playNextThrough) playNextThrough = null
+            if (playNextThrough?.let { index >= it } == true) playNextThrough = null
         }
     }
 
     private suspend fun advance(automatic: Boolean, pauseAfter: Boolean = false, keepPaused: Boolean = false) {
+        val randomized = randomizedNext()
+        val playable = nextPlayableIndex(randomized)
         val stopAfter =
             pauseAfter ||
                 (automatic &&
@@ -2790,7 +2930,7 @@ class PlayerController(
                         sleepBoundary == "album" &&
                             (shuffle ||
                                 repeatMode == 2 ||
-                                queue.getOrNull(index + 1)?.albumId != current?.albumId ||
+                                playable?.let(queue::getOrNull)?.albumId != current?.albumId ||
                                 index == queue.lastIndex)))
         if (!automatic && !canSkipNext) return
         finishTrack(if (automatic) "complete" else "skip")
@@ -2807,16 +2947,12 @@ class PlayerController(
             if (playing) extendRadio()
             return
         }
-        if (automatic && repeatMode == 2 && current != null) {
+        val target = if (stopAfter && offline) nextPlayableIndex(randomized, cachedOnly = false) else playable
+        if (automatic && repeatMode == 2 && current != null && (!offline || current?.let(::canPlayFromCache) == true)) {
             position = 0
             if (!stopAfter) startCurrent()
-        } else if (index < queue.lastIndex || repeatMode == 1 && queue.isNotEmpty()) {
-            val target = when {
-                index == queue.lastIndex -> 0
-                randomizedNext() -> shuffleCandidates().random()
-                else -> index + 1
-            }
-            moveToFollowingTrack(target)
+        } else if (target != null) {
+            moveToFollowingTrack(target, randomized)
             position = 0
             if (!stopAfter) playSelectedEntry(keepPaused)
         } else if (automatic) {
@@ -2832,7 +2968,10 @@ class PlayerController(
                 playStarted = 0
                 updatePlaybackClock()
                 requestQueueSave()
-                loadQueueContinuation(queueEndAction)
+                if (offline && index < queue.lastIndex) {
+                    if (queueEndAction != QueueEndAction.Radio || !continueWithCachedRadio())
+                        queueEndMessage = "No more of this queue is cached on this device."
+                } else loadQueueContinuation(queueEndAction)
             }
         }
         if (stopAfter) {
@@ -2974,6 +3113,44 @@ class PlayerController(
     init {
         scope.launch {
             snapshotFlow {
+                val seed = if (radioActive) queue.firstOrNull() else queue.lastOrNull()
+                val minutes = music.preferences.upcomingMinutes
+                val remaining = queue.asSequence().drop(index.coerceAtLeast(0))
+                    .sumOf { it.duration.takeIf { seconds -> seconds > 0 } ?: 180 }
+                val missing = (minutes * 60L - remaining + position / 1_000).coerceAtLeast(0)
+                if (seed != null && playing && queueRadioAvailable && !deferTransfers && !restoring &&
+                    profile?.downloadRole == true && !music.preferences.pauseTransfers &&
+                    music.preferences.cacheMiB > 0 && repeatMode == 0 &&
+                    queueEndAction == QueueEndAction.Radio && missing > 0 &&
+                    music.library.radioSeed != seed.id
+                ) client?.let { Triple(it, seed.id, minutes) } else null
+            }.collectLatest { request ->
+                if (request == null) return@collectLatest
+                val (connection, seed, minutes) = request
+                delay(5.seconds)
+                if (music.preferences.unmeteredOnly && MediaFiles.metered()) return@collectLatest
+                val requestId = Uuid.random().toString()
+                try {
+                    val queued = queue.mapTo(mutableSetOf(), Track::id)
+                    val reserve = withTimeoutOrNull(15.seconds) {
+                        SonicClient(connection).startRadio(
+                            requestId, seedId = seed, played = queueListening,
+                            count = (minutes / 3 + 10).coerceIn(12, 180),
+                        ).entry.filter { it.id !in queued }
+                    }.orEmpty()
+                    val currentSeed = if (radioActive) queue.firstOrNull() else queue.lastOrNull()
+                    if (reserve.isNotEmpty() && client === connection && currentSeed?.id == seed) {
+                        music.saveRadioReserve(seed, cacheWindow(emptyList(), reserve, minutes))
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // An unavailable recommendation service must not touch playback or the saved reserve.
+                }
+            }
+        }
+        scope.launch {
+            snapshotFlow {
                 val nextIndex = queuedAudio?.selection?.index ?: (index + 1)
                 Triple(client, offline, listOfNotNull(current, queue.getOrNull(nextIndex)).distinctBy { it.id })
             }
@@ -3059,7 +3236,14 @@ class PlayerController(
                 try {
                     playbackLock.withLock {
                         if (loaded) {
-                            val state = audio.state()
+                            val state = try {
+                                audio.state()
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (failure: Exception) {
+                                if (useCacheAfterStreamFailure()) return@withLock
+                                throw failure
+                            }
                             adoptQueuedAudio(state)
                             listeningPass?.sample(state)
                             if (radioActive && repeatMode == 0 && playing && queue.lastIndex - index <= 3) {

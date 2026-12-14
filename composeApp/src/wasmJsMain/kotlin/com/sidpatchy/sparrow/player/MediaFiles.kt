@@ -16,6 +16,8 @@ private external object BrowserFiles {
 
     fun source(key: String): Promise<JsString?>
 
+    fun exists(key: String): Promise<JsBoolean>
+
     fun remove(key: String): Promise<JsAny?>
 
     fun metered(): Boolean
@@ -42,6 +44,8 @@ internal actual object MediaFiles {
     }
 
     actual suspend fun source(key: String): String? = BrowserFiles.source(key).await()?.toString()
+
+    actual suspend fun exists(key: String): Boolean = BrowserFiles.exists(key).await().toBoolean()
 
     actual suspend fun remove(key: String) {
         BrowserFiles.remove(key).await()

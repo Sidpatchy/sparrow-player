@@ -54,6 +54,115 @@ class CachedPlaybackTest {
     }
 
     @Test
+    fun automaticCacheSurvivesQueueChangesAndAnOfflineColdStart() = runBlocking<Unit> {
+        val store = memoryStore()
+        val online = CoroutineScope(coroutineContext + SupervisorJob())
+        val reopened = CoroutineScope(coroutineContext + SupervisorJob())
+        var reachable = true
+        val http = playerServer { request, method ->
+            if (!reachable) throw HttpRequestTimeoutException(request)
+            if (method == "stream") {
+                assertEquals("mp3", request.url.parameters["format"])
+                assertEquals("192", request.url.parameters["maxBitRate"])
+                respond(byteArrayOf(1, 2, 3), headers = headersOf(HttpHeaders.ContentType, "audio/mpeg"))
+            } else null
+        }
+        val first = Track("first", "First", duration = 4_200)
+        val last = Track("last", "Last", duration = 4_200)
+        val missing = Track("missing", "Unavailable", duration = 300)
+        val radio = Track("reserve", "Radio", duration = 1_800)
+        val initial = PlayerController(online, http, RecordingAudio()) {}
+        val audio = RecordingAudio()
+        val restored = PlayerController(reopened, http, audio) {}
+        try {
+            initial.attachPersistence(store)
+            initial.music.configure(initial.music.preferences.copy(unmeteredOnly = false))
+            initial.login("https://${UUID.randomUUID()}.example", "listener", "test", true)
+            awaitSnapshot { initial.client != null && !initial.busy }
+            initial.play(listOf(first, last)).join()
+            initial.togglePlayback().join()
+            awaitSnapshot { initial.music.library.copies.keys.containsAll(listOf(first.id, last.id)) }
+            initial.play(listOf(radio)).join()
+            initial.togglePlayback().join()
+            awaitSnapshot { radio.id in initial.music.library.copies }
+            assertEquals(setOf(first.id, last.id, radio.id), initial.music.library.copies.keys)
+            assertTrue(initial.music.library.sets.isEmpty())
+            initial.music.saveRadioReserve(last.id, listOf(radio))
+            initial.music.configure(initial.music.preferences.copy(pauseTransfers = true))
+            val queue = listOf(first, missing, last)
+            initial.play(queue).join()
+            initial.seek(18_000).join()
+            initial.togglePlayback().join()
+            val identity = assertNotNull(store.connection())
+            awaitSnapshot { store.playback(identity)?.let { it.position == 18_000L && !it.playing } == true }
+            online.cancel()
+
+            reachable = false
+            restored.attachPersistence(store)
+            restored.restoreLastSession()
+            awaitSnapshot { restored.offline && restored.canResumeCachedQueue }
+            restored.resumeCachedQueue().join()
+            assertNotNull(audio.local)
+            assertEquals(18_000L, audio.loadedPosition)
+            audio.playback = AudioState(first.duration * 1_000L, ended = true)
+            awaitSnapshot { restored.current?.id == last.id && restored.playing }
+            assertEquals(queue, restored.queue)
+            audio.playback = AudioState(last.duration * 1_000L, ended = true)
+            awaitSnapshot { restored.current?.id == radio.id && restored.playing }
+            assertEquals(queue + radio, restored.queue)
+            assertNotNull(audio.local)
+        } finally {
+            online.cancel()
+            reopened.cancel()
+            restored.music.close(clear = true)
+            initial.music.close(clear = false)
+            http.close()
+        }
+    }
+
+    @Test
+    fun cacheHorizonMeasuresTimeAndUsesRadioOnlyForTheRemainingTarget() {
+        val first = Track("first", "First", duration = 3_600)
+        val second = Track("second", "Second", duration = 1_800)
+        val radio = Track("radio", "Radio", duration = 600)
+        assertEquals(listOf(first), cacheWindow(listOf(first, second), listOf(radio), 30))
+        assertEquals(listOf(first, second), cacheWindow(listOf(first, second), listOf(radio), 90))
+        assertEquals(listOf(first, second, radio), cacheWindow(listOf(first, second), listOf(first, radio), 120))
+        assertTrue(cacheWindow(listOf(first), listOf(radio), 0).isEmpty())
+    }
+
+    @Test
+    fun completedCopyReplacesAnUpcomingNetworkItem() = runBlocking<Unit> {
+        val http = playerServer { _, method ->
+            if (method == "stream") respond(byteArrayOf(1, 2, 3), headers = headersOf(HttpHeaders.ContentType, "audio/mpeg"))
+            else null
+        }
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val audio = object : RecordingAudio(), QueuedAudioEngine {
+            var prepared: PreparedAudio? = null
+            override fun prepareNext(next: PreparedAudio?) { prepared = next }
+        }
+        val c = PlayerController(scope, http, audio) {}
+        try {
+            c.attachPersistence(memoryStore())
+            c.music.configure(c.music.preferences.copy(unmeteredOnly = false))
+            c.login("https://${UUID.randomUUID()}.example", "listener", "test", true)
+            awaitSnapshot { c.client != null && !c.busy }
+            c.play(listOf(Track("first", "First", duration = 60), Track("next", "Next", duration = 60))).join()
+            assertNotNull(audio.prepared?.streamUrl)
+            audio.advanceThroughStartup(c)
+            awaitSnapshot { audio.prepared?.localSource != null }
+            assertEquals("next", audio.prepared?.track?.id)
+            assertNull(audio.prepared?.streamUrl)
+            assertEquals(1, audio.loads)
+        } finally {
+            scope.cancel()
+            c.music.close(clear = true)
+            http.close()
+        }
+    }
+
+    @Test
     fun nativeHandoffKeepsQueuePositionAndRespectsEditsAndSleepTimer() = runBlocking {
         val http = playerServer { _, _ -> null }
         val scope = CoroutineScope(coroutineContext + SupervisorJob())

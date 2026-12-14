@@ -121,6 +121,7 @@ globalThis.sparrowOffline = (() => {
       const response = await (await storage()).match(path(key));
       return response ? URL.createObjectURL(await response.blob()) : null;
     },
+    async exists(key) { return Boolean(await (await storage()).match(path(key))); },
     async remove(key) { await (await storage()).delete(path(key)); },
     metered() {
       const network = navigator.connection;

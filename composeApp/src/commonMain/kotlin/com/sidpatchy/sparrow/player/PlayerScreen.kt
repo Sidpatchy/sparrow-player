@@ -1999,7 +1999,7 @@ private fun NowPlaying(
     var queueVisible by remember(preferred) { mutableStateOf(preferred != NowPlayingLayout.Artwork) }
     var menuOpen by remember { mutableStateOf(false) }
     var lyricsVisible by remember { mutableStateOf(false) }
-    val inlineWaveform = remember(track.sparrowWaveform) { decodeWaveform(track) }
+    val inlineWaveform = c.cachedWaveform(track)
     val fetched by
         key(track.id, client) {
             produceState<com.sidpatchy.sparrow.extensions.Waveform?>(
@@ -2412,6 +2412,10 @@ private fun QueuePanel(
             MenuAction("Retry radio", Res.drawable.ic_play_arrow, message) { c.retryRadio() }
         }
         c.queueSyncMessage?.let { Text(it, Modifier.padding(horizontal = 15.dp), color = Muted) }
+        if (tab == 1 && c.offlineQueueMs > 0) {
+            Text("${offlineTime(c.offlineQueueMs)} ready offline",
+                Modifier.padding(horizontal = 15.dp, vertical = 4.dp), color = Muted, fontSize = 13.sp)
+        }
         Row(Modifier.fillMaxWidth().padding(horizontal = 15.dp)) {
             listOf("BACK TO", "UP NEXT", "RELATED").forEachIndexed { i, label ->
                 Column(

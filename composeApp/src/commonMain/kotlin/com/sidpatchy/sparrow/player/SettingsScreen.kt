@@ -335,7 +335,7 @@ internal fun Settings(c: PlayerController) {
                     QualityChoice("Remote", prefs.remotePlaybackQuality) {
                         c.music.configure(c.music.preferences.copy(remotePlaybackQuality = it))
                     }
-                    SettingsDescription("Queue caching uses the streaming quality." +
+                     SettingsDescription("Automatic caching uses the streaming quality." +
                         if (LocalIosPlayer.current) " iPhone and iPad use MP3 instead of Ogg Opus." else "")
                     SettingsDivider()
                     SettingsRow(

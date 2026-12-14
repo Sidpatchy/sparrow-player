@@ -49,9 +49,8 @@ internal data class DevicePreferences(
     val tabLabels: Boolean = false,
     val coverMotion: Boolean = true,
     val quality: DownloadQuality = DownloadQuality(),
-    val ahead: Int = 30,
-    val behind: Int = 30,
-    val cacheMiB: Int = 1024,
+    val upcomingMinutes: Int = 240,
+    val cacheMiB: Int = 2048,
     val pauseTransfers: Boolean = false,
     val unmeteredOnly: Boolean = true,
     val backgroundSaturation: Int = DefaultBackgroundSaturation,
@@ -112,7 +111,12 @@ internal data class DownloadSet(
 }
 
 @Serializable
-internal data class LocalCopy(val track: Track, val quality: DownloadQuality, val bytes: Long)
+internal data class LocalCopy(
+    val track: Track,
+    val quality: DownloadQuality,
+    val bytes: Long,
+    val lastUsed: Long = 0,
+)
 
 internal data class CachedSource(val path: String, val quality: DownloadQuality)
 
@@ -123,11 +127,16 @@ internal data class SavedMedia(
     val sets: List<DownloadSet> = emptyList(),
     val copies: Map<String, LocalCopy> = emptyMap(),
     val listens: List<LocalListen> = emptyList(),
+    val radioSeed: String? = null,
+    val radioReserve: List<Track> = emptyList(),
 ) {
     fun ready(set: DownloadSet) = set.tracks.filter { it.id in copies }
 
     val downloadedTracks
         get() = sets.flatMap(::ready).distinctBy { it.id }
+
+    val playableTracks get() = copies.values.sortedByDescending { it.lastUsed }.map { it.track }
+    val readyRadio get() = radioReserve.filter { it.id in copies }
 
     val downloadedAlbums
         get() = sets.mapNotNull { set ->
@@ -171,6 +180,8 @@ internal expect object MediaFiles {
     suspend fun fetch(key: String, client: OpenSubsonicClient, url: String): Long
 
     suspend fun source(key: String): String?
+
+    suspend fun exists(key: String): Boolean
 
     suspend fun remove(key: String)
 
@@ -223,6 +234,25 @@ internal class OfflineMusic(
         deferredUntil = null
         library = store?.media(identity) ?: SavedMedia()
         status = ""
+        val savedCopies = library.copies
+        if (savedCopies.isNotEmpty() && MediaFiles.available()) scope.launch {
+            val missing = savedCopies.filter { (id, copy) ->
+                if (owner != identity) return@launch
+                try {
+                    !MediaFiles.exists(key(identity, id, copy.quality))
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    false
+                }
+            }
+            if (owner == identity && missing.isNotEmpty()) {
+                update { media ->
+                    media.copy(copies = media.copies.filterNot { (id, copy) -> missing[id] == copy })
+                }
+                retry()
+            }
+        }
     }
 
     private suspend fun update(change: (SavedMedia) -> SavedMedia) {
@@ -317,6 +347,22 @@ internal class OfflineMusic(
         retry++
     }
 
+    fun markPlayed(trackId: String) {
+        val identity = owner ?: return
+        if (trackId !in library.copies) return
+        scope.launch {
+            if (owner != identity) return@launch
+            update { media ->
+                val copy = media.copies[trackId] ?: return@update media
+                media.copy(copies = media.copies + (trackId to copy.copy(lastUsed = Clock.System.now().toEpochMilliseconds())))
+            }
+        }
+    }
+
+    suspend fun saveRadioReserve(seed: String, tracks: List<Track>) {
+        update { it.copy(radioSeed = seed, radioReserve = tracks.distinctBy(Track::id)) }
+    }
+
     suspend fun listened(id: String, started: Long) {
         val listen = LocalListen(id, started)
         update { if (listen in it.listens) it else it.copy(listens = it.listens + listen) }
@@ -325,8 +371,7 @@ internal class OfflineMusic(
     private fun key(identity: SavedConnection, id: String, quality: DownloadQuality) =
         "${identity.server}\u001f${identity.username}\u001f$id\u001f${quality.format}:${quality.kbps}"
 
-    suspend fun source(track: Track, requested: DownloadQuality? = null): CachedSource? {
-        val identity = owner ?: return null
+    fun availableQuality(track: Track, requested: DownloadQuality? = null): DownloadQuality? {
         val copy = library.copies[track.id] ?: return null
         if (copy.quality != copy.quality.playableOnDevice(track, supportsOggOpus)) return null
         if (
@@ -335,8 +380,15 @@ internal class OfflineMusic(
                 (requested.format != copy.quality.format || copy.quality.kbps < requested.kbps)
         )
             return null
-        val path = MediaFiles.source(key(identity, track.id, copy.quality))
-        if (path != null) return CachedSource(path, copy.quality)
+        return copy.quality
+    }
+
+    suspend fun source(track: Track, requested: DownloadQuality? = null): CachedSource? {
+        val identity = owner ?: return null
+        val quality = availableQuality(track, requested) ?: return null
+        val copy = library.copies[track.id]
+        val path = MediaFiles.source(key(identity, track.id, quality))
+        if (path != null) return CachedSource(path, quality)
         if (owner == identity) {
             update { if (it.copies[track.id] == copy) it.copy(copies = it.copies - track.id) else it }
             retry()
@@ -346,7 +398,7 @@ internal class OfflineMusic(
 
     suspend fun artwork(id: String): ByteArray? {
         val identity = owner ?: return null
-        return store?.artwork(identity, id)
+        return store?.artwork(identity, id) ?: store?.browsingArtwork(identity, id, 320)?.bytes
     }
 
     var artworkGeneration by mutableIntStateOf(0)
@@ -427,16 +479,6 @@ internal class OfflineMusic(
         return result
     }
 
-    /** Snapshot the queue by occurrence, then deduplicate files by track ID. */
-    private fun window(queue: List<Track>, index: Int): List<Track> = buildList {
-        queue.getOrNull(index)?.let(::add)
-        for (distance in 1..maxOf(preferences.ahead, preferences.behind)) {
-            if (distance <= preferences.ahead) queue.getOrNull(index + distance)?.let(::add)
-            if (distance <= preferences.behind) queue.getOrNull(index - distance)?.let(::add)
-        }
-    }
-        .distinctBy { it.id }
-
     suspend fun reconcile(
         client: OpenSubsonicClient,
         queue: List<Track>,
@@ -449,6 +491,8 @@ internal class OfflineMusic(
         streaming: Boolean,
         managed: Boolean = false,
         songLyrics: Boolean = false,
+        waveforms: Boolean = false,
+        positionMs: Long = 0,
         isCurrentWindow: () -> Boolean,
     ) {
         val identity = owner ?: return
@@ -481,11 +525,9 @@ internal class OfflineMusic(
                 wanted[track.id] = track to if (encoded) quality.playableOnDevice(track, supportsOggOpus) else quality
             var left = prefs.cacheMiB * 1024L * 1024
             val currentId = queue.getOrNull(index)?.id
-            val nearby = if (prefs.cacheMiB == 0) emptyList()
-                else if (streaming) {
-                    (queue.asSequence().drop(index + 1).take(prefs.ahead).toList() + window(queue, index))
-                        .filter { it.id != currentId }.distinctBy { it.id } + listOfNotNull(queue.getOrNull(index))
-                } else window(queue, index)
+            val upcoming = queue.drop(index.coerceAtLeast(0))
+            val nearby = if (prefs.cacheMiB == 0 || prefs.upcomingMinutes <= 0) emptyList()
+                else cacheWindow(upcoming, library.radioReserve, prefs.upcomingMinutes, positionMs)
             for (track in nearby) {
                 if (track.id in wanted) continue
                 val quality = streamQuality.playableOnDevice(track, supportsOggOpus)
@@ -497,20 +539,8 @@ internal class OfflineMusic(
                     left -= bytes
                 }
             }
-            for ((id, copy) in library.copies) if (id !in wanted) {
-                if (!isCurrentWindow()) return
-                // While disconnected there is no way to refill the window when skipping back.
-                if (offline && prefs.cacheMiB > 0 && queue.any { it.id == id }) continue
-                update { latest ->
-                    if (
-                        latest.copies[id] != copy ||
-                            latest.sets.any { set -> set.tracks.any { it.id == id } }
-                    )
-                        latest
-                    else latest.copy(copies = latest.copies - id)
-                }
-                if (id !in library.copies) MediaFiles.remove(key(identity, id, copy.quality))
-            }
+            val cacheBudget = prefs.cacheMiB * 1024L * 1024
+            if (!offline || cacheBudget == 0L) makeCacheRoom(identity, cacheBudget, 0, emptySet(), wanted.keys, isCurrentWindow)
             if (offline) {
                 status = "Offline"
                 return
@@ -534,12 +564,11 @@ internal class OfflineMusic(
                 deferredUntil = null
             }
             val pinnedIds = pinned.mapTo(mutableSetOf()) { it.first.id }
-            var cacheBytes =
-                library.copies.filterKeys { it !in pinnedIds }.values.sumOf { it.bytes }
-            // The current stream already consumes bandwidth. Fill the upcoming queue first.
-            val candidates = (nearby.asSequence().map { it.id } + wanted.keys.asSequence()).distinct()
-            val transferOrder = if (streaming) candidates.filter { it != currentId } +
-                listOfNotNull(currentId).asSequence() else candidates
+            // Cover the next transition first, then make a cold restart on the current track possible.
+            val queueIds = nearby.map(Track::id)
+            val nextId = upcoming.getOrNull(1)?.id
+            val first = if (streaming) listOfNotNull(nextId, currentId) else emptyList()
+            val transferOrder = (first + queueIds + wanted.keys).distinct()
             for (id in transferOrder) {
                 if (!isCurrentWindow()) return
                 val (track, quality) = wanted[id] ?: continue
@@ -565,16 +594,20 @@ internal class OfflineMusic(
                     MediaFiles.fetch(fileKey, client, url)
                 }
                 retryDelayMs = 3_000L
-                if (
-                    id !in pinnedIds &&
-                        cacheBytes - (old?.bytes ?: 0) + size > prefs.cacheMiB * 1024L * 1024
-                ) {
-                    MediaFiles.remove(fileKey)
-                    continue
+                // A completed transfer is useful on the next queue too. Finish committing it
+                // even if the cursor moved while it was in flight.
+                withContext(NonCancellable) {
+                    val admitted = id in pinnedIds ||
+                        makeCacheRoom(identity, cacheBudget, (size - (old?.bytes ?: 0)).coerceAtLeast(0),
+                            setOf(id), wanted.keys) { owner == identity }
+                    if (!admitted || owner != identity) {
+                        MediaFiles.remove(fileKey)
+                    } else {
+                        val used = old?.lastUsed ?: Clock.System.now().toEpochMilliseconds()
+                        update { it.copy(copies = it.copies + (id to LocalCopy(track, quality, size, used))) }
+                        if (old != null) MediaFiles.remove(key(identity, id, old.quality))
+                    }
                 }
-                update { it.copy(copies = it.copies + (id to LocalCopy(track, quality, size))) }
-                if (old != null) MediaFiles.remove(key(identity, id, old.quality))
-                if (id !in pinnedIds) cacheBytes += size - (old?.bytes ?: 0)
             }
             for (cover in library.pinnedCovers) {
                 if (!isCurrentWindow()) return
@@ -594,8 +627,38 @@ internal class OfflineMusic(
                     // Artwork is optional; the downloaded audio is already usable.
                 }
             }
-            if (songLyrics && pinnedIds.isNotEmpty()) {
-                for (id in pinnedIds) {
+            val cachedTracks = nearby.mapNotNull { library.copies[it.id]?.track }
+            if (prefs.artworkCacheMiB > 0) for (cover in cachedTracks.mapNotNull(Track::coverArt).distinct()) {
+                if (!isCurrentWindow() || prefs.unmeteredOnly && MediaFiles.metered()) return
+                if (store?.browsingArtwork(identity, cover, 320) != null) continue
+                try {
+                    browsingArtwork(client, cover, 320)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // Offline artwork is optional. Completed audio remains available.
+                }
+            }
+            if (waveforms) for (track in cachedTracks) {
+                if (!isCurrentWindow() || prefs.unmeteredOnly && MediaFiles.metered()) return
+                if (track.sparrowWaveform != null) continue
+                try {
+                    val encoded = encodeWaveform(SparrowClient(client).waveform(track.id)) ?: continue
+                    update { media ->
+                        val copy = media.copies[track.id] ?: return@update media
+                        media.copy(copies = media.copies + (track.id to copy.copy(track = copy.track.copy(sparrowWaveform = encoded))))
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // An older server or an unanalyzed track can omit waveforms.
+                }
+            }
+            if (songLyrics) {
+                // Give the immediate queue priority without turning a large radio refill into
+                // a bulk lyrics lookup against online providers.
+                val lyricsIds = pinnedIds + cachedTracks.take(3).map(Track::id)
+                for (id in lyricsIds) {
                     if (!isCurrentWindow()) return
                     if (id !in library.copies) continue
                     try {
@@ -633,6 +696,35 @@ internal class OfflineMusic(
         }
     }
 
+    private suspend fun makeCacheRoom(
+        identity: SavedConnection,
+        budget: Long,
+        required: Long,
+        excluded: Set<String>,
+        protected: Set<String>,
+        stillCurrent: () -> Boolean,
+    ): Boolean {
+        val pinned = library.sets.flatMapTo(mutableSetOf()) { set -> set.tracks.map(Track::id) }
+        val cache = library.copies.values.filter { it.track.id !in pinned }
+        var excess = cache.sumOf(LocalCopy::bytes) + required - budget
+        if (excess <= 0) return true
+        val victims = cache.filter { it.track.id !in excluded && it.track.id !in protected }.sortedBy(LocalCopy::lastUsed)
+        if (required > 0 && victims.sumOf(LocalCopy::bytes) < excess) return false
+        for (copy in victims) {
+            if (!stillCurrent() || owner != identity) return false
+            val id = copy.track.id
+            update { latest ->
+                if (latest.copies[id] != copy || latest.sets.any { set -> set.tracks.any { it.id == id } }) latest
+                else latest.copy(copies = latest.copies - id)
+            }
+            if (id in library.copies) continue
+            MediaFiles.remove(key(identity, id, copy.quality))
+            excess -= copy.bytes
+            if (excess <= 0) return true
+        }
+        return false
+    }
+
     suspend fun close(clear: Boolean) {
         worker?.cancelAndJoin()
         val identity = owner
@@ -645,4 +737,17 @@ internal class OfflineMusic(
         library = SavedMedia()
         status = ""
     }
+}
+
+internal fun cacheWindow(queue: List<Track>, reserve: List<Track>, minutes: Int, positionMs: Long = 0): List<Track> {
+    var seconds = minutes.coerceAtLeast(0) * 60L
+    if (seconds == 0L) return emptyList()
+    val firstDuration = queue.firstOrNull()?.duration?.takeIf { it > 0 } ?: 0
+    seconds += (positionMs / 1_000).coerceIn(0, firstDuration.toLong())
+    val queued = queue.mapTo(mutableSetOf(), Track::id)
+    return (queue.asSequence() + reserve.asSequence().filter { it.id !in queued })
+        .takeWhile { seconds > 0 }
+        .onEach { seconds -= it.duration.takeIf { duration -> duration > 0 } ?: 180 }
+        .distinctBy(Track::id)
+        .toList()
 }

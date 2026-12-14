@@ -3,6 +3,13 @@ package com.sidpatchy.sparrow.player
 import com.sidpatchy.sparrow.extensions.Waveform
 import com.sidpatchy.sparrow.opensubsonic.Track
 import kotlin.io.encoding.Base64
+import kotlin.math.roundToInt
+
+internal fun encodeWaveform(wave: Waveform): String? {
+    if (wave.peak.size != 96 || wave.loudness.size != 512) return null
+    val levels = wave.peak + wave.loudness
+    return Base64.encode(ByteArray(levels.size) { (levels[it].coerceIn(0f, 1f) * 255).roundToInt().toByte() })
+}
 
 internal fun decodeWaveform(track: Track): Waveform? {
     val data = track.sparrowWaveform ?: return null

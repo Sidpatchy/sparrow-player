@@ -99,6 +99,10 @@ internal actual object MediaFiles {
     actual suspend fun source(key: String): String? =
         (directory / fileName(key)).takeIf(fs::exists)?.toString()
 
+    actual suspend fun exists(key: String): Boolean = withContext(Dispatchers.IO) {
+        fs.exists(directory / fileName(key))
+    }
+
     actual suspend fun remove(key: String) = fs.delete(directory / fileName(key))
 
     actual suspend fun metered(): Boolean = mobileNetworkMetered()
