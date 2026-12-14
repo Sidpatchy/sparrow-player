@@ -2,6 +2,8 @@ import SparrowPlayer
 import SwiftUI
 import AppIntents
 
+// xcross compiles the Swift host for iOS 15 even when the project targets 17.
+@available(iOS 16.0, *)
 enum InstantMix: String, AppEnum {
     case preferred, comfort, release
 
@@ -11,6 +13,7 @@ enum InstantMix: String, AppEnum {
     }
 }
 
+@available(iOS 16.0, *)
 struct PlayMixIntent: AppIntent {
     static var title: LocalizedStringResource { "Play a Sparrow mix" }
     static var openAppWhenRun: Bool { true }
@@ -23,6 +26,7 @@ struct PlayMixIntent: AppIntent {
     }
 }
 
+@available(iOS 16.0, *)
 struct SparrowShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(intent: PlayMixIntent(), phrases: [
