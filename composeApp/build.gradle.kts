@@ -76,7 +76,7 @@ val desktopNativeDependencies = listOf(
     "org.bytedeco:ffmpeg:8.1.2-1.5.14:$desktopNativePlatform",
     "org.bytedeco:javacpp:1.5.14:$desktopNativePlatform",
 )
-val macNativeLibraries by configurations.creating {
+val macNativeLibraries = configurations.create("macNativeLibraries") {
     isCanBeConsumed = false
     isTransitive = false
 }
@@ -84,7 +84,7 @@ if (macHost) {
     desktopNativeDependencies.forEach { dependencies.add(macNativeLibraries.name, it) }
 }
 
-val prepareMacLibraries by tasks.registering(Sync::class) {
+val prepareMacLibraries = tasks.register<Sync>("prepareMacLibraries") {
     into(layout.buildDirectory.dir("mac-app/resources"))
     into("macos") {
         from({ macNativeLibraries.map { zipTree(it) } }) {
@@ -96,7 +96,7 @@ val prepareMacLibraries by tasks.registering(Sync::class) {
 }
 
 val macIcon = layout.buildDirectory.file("mac-app/Sparrow.icns")
-val generateMacIcon by tasks.registering(Exec::class) {
+val generateMacIcon = tasks.register<Exec>("generateMacIcon") {
     val script = rootProject.file("macosApp/make-icon.sh")
     val artwork = rootProject.file("iosApp/Assets.xcassets/AppIcon.appiconset/Sparrow.png")
     inputs.files(script, artwork)
@@ -182,10 +182,12 @@ compose.desktop {
         mainClass = "com.sidpatchy.sparrow.player.MainKt"
         jvmArgs("--enable-native-access=ALL-UNNAMED")
         nativeDistributions {
-            includeAllModules = true
+            includeAllModules = !macHost
             packageName = "Sparrow"
             packageVersion = "0.1.0"
             if (macHost) {
+                // Temurin links from its installed runtime without JMODs and cannot include jdk.jlink itself.
+                modules("java.se", "jdk.charsets", "jdk.crypto.ec", "jdk.localedata", "jdk.unsupported", "jdk.zipfs")
                 appResourcesRootDir.set(layout.dir(prepareMacLibraries.map { it.destinationDir }))
             }
             macOS {
