@@ -222,6 +222,7 @@ npm test
 npm test -- firefox
 npm test -- webkit
 npm test -- webkit-login
+node player-startup.cjs
 node mix-start.cjs
 ```
 

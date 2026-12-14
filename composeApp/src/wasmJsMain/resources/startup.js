@@ -33,8 +33,10 @@
     panel.append(title, description, retry);
     document.body.append(panel);
   }
+  const playerRoot = new URL(".", document.baseURI).href;
   window.addEventListener("error", event => {
-    if (event.error || event.target?.tagName === "SCRIPT")
+    // A blocked analytics script added by a reverse proxy isn't a player failure.
+    if (event.error || (event.target?.tagName === "SCRIPT" && event.target.src.startsWith(playerRoot)))
       recover("The player stopped unexpectedly. Reload to reconnect.");
   }, true);
   window.addEventListener("webglcontextlost", () =>
