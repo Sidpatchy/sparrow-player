@@ -86,12 +86,10 @@ if (macHost) {
 
 val prepareMacLibraries = tasks.register<Sync>("prepareMacLibraries") {
     into(layout.buildDirectory.dir("mac-app/resources"))
-    into("macos") {
-        from({ macNativeLibraries.map { zipTree(it) } }) {
-            include("**/*.dylib")
-            eachFile { relativePath = org.gradle.api.file.RelativePath(true, name) }
-            includeEmptyDirs = false
-        }
+    from({ macNativeLibraries.map { zipTree(it) } }) {
+        include("**/*.dylib")
+        eachFile { relativePath = org.gradle.api.file.RelativePath(true, "macos", name) }
+        includeEmptyDirs = false
     }
 }
 
@@ -192,11 +190,16 @@ compose.desktop {
             }
             macOS {
                 bundleID = "com.sidpatchy.sparrow.player"
+                packageVersion = "1.0.0"
                 appCategory = "public.app-category.music"
                 minimumSystemVersion = "15.0"
                 packageBuildVersion = providers.environmentVariable("SPARROW_MAC_BUILD_NUMBER").orNull
                 infoPlist {
-                    extraKeysRawXml = "<key>ITSAppUsesNonExemptEncryption</key><false/>"
+                    extraKeysRawXml = """
+                        <key>ITSAppUsesNonExemptEncryption</key><false/>
+                        <key>NSLocalNetworkUsageDescription</key>
+                        <string>Connect to your Sparrow music server on the local network.</string>
+                    """.trimIndent()
                 }
                 if (macHost) iconFile.set(layout.file(generateMacIcon.map { macIcon.get().asFile }))
             }
