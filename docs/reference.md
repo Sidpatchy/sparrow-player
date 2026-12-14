@@ -78,9 +78,9 @@ or set a sleep boundary.
 ## Project layout
 
 Use JDK 25 and run Gradle from the `sparrow-player` repository root.
-The build includes `../sparrow-sdk` as a sibling Gradle build. That repository
-is currently private; the public player checkout alone cannot build the app.
-Tests that launch a real server also require access to `sparrow-server`.
+The Kotlin and Compose Multiplatform project includes the [Sparrow SDK](https://github.com/Sidpatchy/sparrow-sdk)
+as a sibling Gradle build at `../sparrow-sdk`. Browser tests that launch a
+real server also need a built [Sparrow Server](https://github.com/Sidpatchy/sparrow-server).
 
 - `composeApp/` is the Kotlin Multiplatform module. `composeApp/src/commonMain` contains the shared UI and controller; platform source sets provide Android, iOS, desktop and web implementations.
 - `androidApp/` is the Android application module. It packages `:composeApp` into an APK.
@@ -129,8 +129,7 @@ remembered sign-ins and integrates with system Now Playing and media keys.
 
 Pushes to `main` and manual runs on `main` sign and upload to macOS TestFlight when
 the signing inputs are configured. Uncheck **testflight** for a manual build
-without an upload. The workflow checks out the private SDK using the existing
-repository secret `SPARROW_SDK_DEPLOY_KEY`. It always produces the
+without an upload. The workflow checks out the SDK alongside the player and produces the
 `sparrow-macos-arm64-unsigned` artifact for eligible builds.
 
 To enable uploads, add the **macOS** platform to Sparrow's

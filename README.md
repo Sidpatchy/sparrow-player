@@ -5,7 +5,7 @@ An album-first music player for your own collection on **Android, iOS, macOS, Li
 > [!IMPORTANT]
 > **Development is heavily AI-assisted.** We use AI tools to write and revise substantial portions of Sparrow’s code, tests, and documentation. Your music recommendations run on Sparrow Server without an external AI service.
 
-![Sparrow’s wide Now Playing view with Bryan Scary’s “Quick Wendy, Wake the Sparrow!” from Birds, a seekable waveform, and the upcoming queue](docs/screenshots/birds.webp)
+![Sparrow’s default Now Playing view with the cover of Birds beside the waveform and playback controls for “Quick Wendy, Wake the Sparrow!”](docs/screenshots/birds.webp)
 
 ## What do you feel like hearing?
 
@@ -31,9 +31,16 @@ An album-first music player for your own collection on **Android, iOS, macOS, Li
 
 ## Running Sparrow
 
-Sparrow Player connects to a music server using [OpenSubsonic](https://opensubsonic.net/). Features such as personal mixes, album editions, and waveforms depend on Sparrow Server extensions. On a server hosting the web player, open `/player/` to sign in.
+Sparrow Player connects to a music server using [OpenSubsonic](https://opensubsonic.net/). [Sparrow Server](https://github.com/Sidpatchy/sparrow-server) adds album editions, waveforms, and personal mixes powered by [Sparrow Sonic](https://github.com/Sidpatchy/sparrow-sonic). If your server hosts the web player, open `/player/` to sign in.
 
-**Building from source:** This repository contains the Kotlin and Compose Multiplatform player. The build requires JDK 25 and a checkout of `sparrow-sdk` alongside `sparrow-player`. The SDK and Sparrow Server are currently private, so the public checkout alone won’t build the app.
+**Build from source** with JDK 25 and the [Sparrow SDK](https://github.com/Sidpatchy/sparrow-sdk) next to the player. To run the desktop app from a fresh checkout:
+
+```sh
+git clone https://github.com/Sidpatchy/sparrow-sdk.git
+git clone https://github.com/Sidpatchy/sparrow-player.git
+cd sparrow-player
+./gradlew :composeApp:run
+```
 
 [Project layout](docs/reference.md#project-layout) · [Android and iOS](docs/reference.md#android-and-ios) · [macOS](docs/reference.md#macos) · [Linux](docs/reference.md#linux) · [Web](docs/reference.md#web) · [Testing](docs/reference.md#verification)
 
