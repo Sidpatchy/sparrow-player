@@ -1,6 +1,6 @@
 #!/bin/bash
 set -euo pipefail
-umask 077
+umask 022
 
 app=$1
 package=$2
@@ -81,6 +81,13 @@ done < <(find "$app/Contents" -type f ! -path "$spawn_helper" -print0)
 "${sign[@]}" "$runtime"
 "${sign[@]}" --options runtime --entitlements "$work/app.plist" "$app"
 /usr/bin/codesign --verify --deep --strict "$app"
+
+# productbuild installs the bundle as root; other users must be able to read it.
+unreadable=$(find "$app" \( -type d ! -perm -005 -o -type f ! -perm -004 \) -print)
+if [[ -n "$unreadable" ]]; then
+    printf 'App bundle contains files or directories inaccessible to other users:\n%s\n' "$unreadable" >&2
+    exit 1
+fi
 
 /usr/bin/productbuild --sign "$installer_identity" --keychain "$keychain" \
     --component "$app" /Applications "$package"
