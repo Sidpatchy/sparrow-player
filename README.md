@@ -14,13 +14,12 @@ An album-first music player for your own collection on **Android, iOS, macOS, Li
 **When you just need music**, tap **Your Radio** on Home. For familiar favorites, try **Comfort**. For something more intense, try **Let It Out**. Give either mix a few examples to make it yours. **Return to previous queue** picks up where you left off, even mid-song.
 
 <p align="center">
-  <a href="docs/screenshots/ios-home.webp"><img src="docs/screenshots/ios-home.webp" width="23%" alt="iPhone Home with Your Radio, Comfort, Let It Out, and recent plays"></a>
-  <a href="docs/screenshots/ios-daffys-elixir.webp"><img src="docs/screenshots/ios-daffys-elixir.webp" width="23%" alt="Daffy’s Elixir on iPhone with the mini player floating over the track list"></a>
-  <a href="docs/screenshots/ios-the-shredding-tears.webp"><img src="docs/screenshots/ios-the-shredding-tears.webp" width="23%" alt="Now Playing on iPhone: Mrs. Gracy’s Revenge! from The Shredding Tears"></a>
-  <a href="docs/screenshots/ios-mad-valentines.webp"><img src="docs/screenshots/ios-mad-valentines.webp" width="23%" alt="Now Playing on iPhone: (It’s a) Gambler’s Whirl from Mad Valentines"></a>
+  <a href="docs/screenshots/ios-home.webp"><img src="docs/screenshots/ios-home.webp" width="32%" alt="iPhone Home with Your Radio, Comfort, Let It Out, and recent plays"></a>
+  <a href="docs/screenshots/ios-daffys-elixir.webp"><img src="docs/screenshots/ios-daffys-elixir.webp" width="32%" alt="Daffy’s Elixir on iPhone with the mini player floating over the track list"></a>
+  <a href="docs/screenshots/ios-mad-valentines.webp"><img src="docs/screenshots/ios-mad-valentines.webp" width="32%" alt="Now Playing on iPhone: (It’s a) Gambler’s Whirl from Mad Valentines"></a>
 </p>
 
-*Sparrow on iPhone.* Home, the track list for *Daffy’s Elixir*, and Now Playing with colors drawn from *The Shredding Tears* and *Mad Valentines*.
+*Sparrow on iPhone.* Home, the track list for *Daffy’s Elixir*, and Now Playing with colors drawn from *Mad Valentines*.
 
 <details>
 <summary>Mobile web player · Home, Daffy’s Elixir, and Flight of the Knife</summary>
