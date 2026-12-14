@@ -84,6 +84,33 @@ if (macHost) {
     desktopNativeDependencies.forEach { dependencies.add(macNativeLibraries.name, it) }
 }
 
+val macPlatformLibrary = layout.buildDirectory.file("mac-app/native/libSparrowMac.dylib")
+val compileMacPlatform = tasks.register<Exec>("compileMacPlatform") {
+    val source = rootProject.file("macosApp/SparrowMac.m")
+    val javaHome = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
+    val headers = javaHome.map { it.metadata.installationPath.dir("include") }
+    inputs.file(source)
+    inputs.dir(headers)
+    outputs.file(macPlatformLibrary)
+    onlyIf { macHost }
+    doFirst {
+        val library = macPlatformLibrary.get().asFile
+        library.parentFile.mkdirs()
+        commandLine(
+            "xcrun", "clang", "-dynamiclib", "-fobjc-arc", "-mmacosx-version-min=15.0",
+            "-I${headers.get().asFile}", "-I${headers.get().dir("darwin").asFile}",
+            "-framework", "AppKit", "-framework", "MediaPlayer", "-framework", "Security",
+            source.absolutePath, "-o", library.absolutePath,
+        )
+    }
+}
+if (macHost) {
+    tasks.withType<JavaExec>().matching { it.name == "run" }.configureEach {
+        dependsOn(compileMacPlatform)
+        systemProperty("sparrow.macos.library", macPlatformLibrary.get().asFile.absolutePath)
+    }
+}
+
 val prepareMacLibraries = tasks.register<Sync>("prepareMacLibraries") {
     into(layout.buildDirectory.dir("mac-app/resources"))
     from({ macNativeLibraries.map { zipTree(it) } }) {
@@ -91,6 +118,7 @@ val prepareMacLibraries = tasks.register<Sync>("prepareMacLibraries") {
         eachFile { relativePath = org.gradle.api.file.RelativePath(true, "macos", name) }
         includeEmptyDirs = false
     }
+    if (macHost) from(compileMacPlatform) { into("macos") }
 }
 
 val macIcon = layout.buildDirectory.file("mac-app/Sparrow.icns")

@@ -18,7 +18,8 @@ import kotlinx.coroutines.flow.collectLatest
 internal actual val supportsNowPlayingLayouts = true
 
 internal actual fun reducedMotion() =
-    java.awt.Toolkit.getDefaultToolkit().getDesktopProperty("gnome.Gtk/EnableAnimations") == false
+    if (macDesktop) MacPlatform.available && MacPlatform.reduceMotion()
+    else java.awt.Toolkit.getDefaultToolkit().getDesktopProperty("gnome.Gtk/EnableAnimations") == false
 
 fun main() = application {
     val scope = rememberCoroutineScope()
@@ -31,7 +32,7 @@ fun main() = application {
             .apply { attachPersistence(store) }
     }
     LaunchedEffect(controller) { controller.restoreLastSession() }
-    if (!macDesktop) SystemMediaSession(controller)
+    if (macDesktop) MacMediaSession(controller) else SystemMediaSession(controller)
     val state =
         rememberWindowState(
             placement =

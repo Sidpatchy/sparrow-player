@@ -94,6 +94,30 @@ class PlayerSwipeTest {
     }
 
     @Test
+    fun dockExpansionAndArtworkSkippingRecognizeOnlyTheirOwnAxes() {
+        var expansions = 0
+        var previous = 0
+        var next = 0
+        ImageComposeScene(320, 360) {
+            Column {
+                Box(Modifier.fillMaxWidth().height(240.dp)
+                    .then(swipeArtworkToSkip({ previous++ }, { next++ })))
+                Box(Modifier.fillMaxWidth().height(120.dp).then(swipeUpToExpand { expansions++ }))
+            }
+        }.use { scene ->
+            scene.render().close()
+            scene.swipe(Offset(220f, 80f), Offset(60f, 80f))
+            scene.swipe(Offset(60f, 80f), Offset(220f, 80f))
+            scene.swipe(Offset(180f, 70f), Offset(180f, 190f))
+            scene.swipe(Offset(220f, 310f), Offset(60f, 310f))
+            scene.swipe(Offset(180f, 345f), Offset(180f, 265f))
+            assertEquals(1, previous)
+            assertEquals(1, next)
+            assertEquals(1, expansions)
+        }
+    }
+
+    @Test
     fun dismissalContinuesFromLastDrawnPosition() {
         val expanded = mutableStateOf(true)
         val displacement = mutableFloatStateOf(0f)
@@ -176,7 +200,7 @@ class PlayerSwipeTest {
                 ImageComposeScene(320, 480) {
                     CompositionLocalProvider(
                         LocalIosPlayer provides true,
-                        LocalIosDock provides { modifier, _ ->
+                        LocalIosDock provides { modifier, _, _ ->
                             Box(modifier.height(iosTabHeight).background(Color.Black.copy(alpha = .2f)))
                         },
                     ) { PlayerScreen(controller, "") }
@@ -198,6 +222,22 @@ class PlayerSwipeTest {
                     assertTrue(textVisible(280, 385), "$page should leave its last rows above the dock")
                     assertTrue(!textVisible(401, 470), "$page should end with its content clear of the dock")
                 }
+            }
+
+            // The real Compose dock must stay interactive at desktop widths,
+            // even while the list content scrolls beneath its centered glass surface.
+            controller.navigate("Library")
+            withTimeout(5_000) { while (controller.busy) yield() }
+            ImageComposeScene(1000, 480) { PlayerScreen(controller, "") }.use { scene ->
+                scene.render().close()
+                scene.swipe(Offset(360f, 440f), Offset(760f, 440f))
+                withTimeout(5_000) { while (controller.busy) yield() }
+                assertEquals("Settings", controller.activeTab)
+                scene.render().close()
+                scene.sendPointerEvent(PointerEventType.Press, Offset(230f, 440f), type = PointerType.Touch)
+                scene.sendPointerEvent(PointerEventType.Release, Offset(230f, 440f), type = PointerType.Touch)
+                withTimeout(5_000) { while (controller.busy) yield() }
+                assertEquals("Home", controller.activeTab)
             }
         } finally {
             scope.cancel()

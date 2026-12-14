@@ -88,8 +88,8 @@ Run `./gradlew :composeApp:createDistributable` on a Mac with JDK 25 and the
 sibling `sparrow-sdk` checkout to build `composeApp/build/compose/binaries/main/app/Sparrow.app`.
 The GitHub **macOS** workflow tests the desktop player and packages an
 Apple Silicon build for **macOS 15 or later**. It verifies that FFmpeg can decode
-audio using the libraries inside the package. Remembered sign-in credentials on
-desktop currently require Linux Secret Service; they are not saved on macOS.
+audio using the libraries inside the package. The signed macOS app uses Keychain for
+remembered sign-ins and integrates with system Now Playing and media keys.
 
 Pushes to `main` and manual runs on `main` sign and upload to macOS TestFlight when
 the signing inputs are configured. Uncheck **testflight** for a manual build

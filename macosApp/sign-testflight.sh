@@ -38,9 +38,11 @@ work = Path(work)
 profile = plistlib.loads((work / "app-profile.plist").read_bytes())
 allowed = profile["Entitlements"]
 qualified = f"{team}.{app_id}"
+keychain_groups = allowed.get("keychain-access-groups", [])
 if (
     team not in profile["TeamIdentifier"]
     or allowed.get("com.apple.application-identifier") != qualified
+    or not (qualified in keychain_groups or f"{team}.*" in keychain_groups)
     or allowed.get("com.apple.security.get-task-allow")
     or allowed.get("get-task-allow")
     or profile.get("ProvisionedDevices")
@@ -53,6 +55,7 @@ if (
 app_entitlements = {
     "com.apple.application-identifier": qualified,
     "com.apple.developer.team-identifier": team,
+    "keychain-access-groups": [qualified],
     "com.apple.security.app-sandbox": True,
     "com.apple.security.cs.allow-jit": True,
     "com.apple.security.cs.allow-unsigned-executable-memory": True,

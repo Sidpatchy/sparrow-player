@@ -14,7 +14,7 @@ import org.jetbrains.skia.ImageFilter
 
 /** Clip the output of the backdrop filter, not its input. */
 @Composable
-internal actual fun sheetBackdrop(shape: RoundedCornerShape): Modifier {
+internal actual fun sheetBackdrop(shape: RoundedCornerShape, tint: Color?): Modifier {
     val sigma = with(LocalDensity.current) { 18.dp.toPx() }
     val blur = remember(sigma) { ImageFilter.makeBlur(sigma, sigma, FilterTileMode.CLAMP) }
     DisposableEffect(blur) { onDispose { blur.close() } }
@@ -34,7 +34,7 @@ internal actual fun sheetBackdrop(shape: RoundedCornerShape): Modifier {
                 val canvas = drawContext.canvas.skiaCanvas
                 canvas.saveLayer(layer)
                 canvas.restore()
-                drawRect(Color(0xBC151515))
+                drawRect(tint ?: Color(0xBC151515))
             }
         }
     }

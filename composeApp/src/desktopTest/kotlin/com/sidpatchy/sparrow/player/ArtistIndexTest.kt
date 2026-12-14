@@ -3,7 +3,6 @@ package com.sidpatchy.sparrow.player
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.ImageComposeScene
@@ -96,9 +95,7 @@ class ArtistIndexTest {
 
     private fun indexScene(height: Int, starts: IntArray, jumps: MutableList<Int>) = ImageComposeScene(320, height) {
         Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.CenterEnd) {
-            CompositionLocalProvider(LocalArtistIndexScrubbing provides true) {
-                ArtistIndex(0.dp, starts, jumps::add)
-            }
+            ArtistIndex(0.dp, starts, jumps::add)
         }
     }
 

@@ -7,6 +7,7 @@ work=$(mktemp -d)
 trap 'rm -r "$work"' EXIT
 test -f "$libraries/libjniavformat.dylib"
 test -f "$libraries/libjnijavacpp.dylib"
+test "$(lipo -archs "$libraries/libSparrowMac.dylib")" = "$(uname -m)"
 
 python3 - "$work/audio.wav" <<'PY'
 import sys
@@ -19,11 +20,17 @@ PY
 
 cat > "$work/CheckDecoder.java" <<'JAVA'
 import java.nio.file.Path;
+import com.sidpatchy.sparrow.player.MacPlatform;
 import org.bytedeco.javacpp.Loader;
 import org.bytedeco.javacv.FFmpegFrameGrabber;
 
 class CheckDecoder {
     public static void main(String[] args) throws Exception {
+        if (!MacPlatform.INSTANCE.getAvailable()) {
+            throw new IllegalStateException("Sparrow's bundled macOS integration library could not load");
+        }
+        MacPlatform.INSTANCE.reduceMotion();
+        System.out.println("Loaded Sparrow's macOS platform integration.");
         try (var decoder = new FFmpegFrameGrabber(args[0])) {
             decoder.start();
             if (decoder.getSampleRate() != 8000 || decoder.grabSamples() == null) {
@@ -41,6 +48,6 @@ class CheckDecoder {
 JAVA
 
 "$JAVA_HOME/bin/java" --enable-native-access=ALL-UNNAMED \
-    "-Djava.library.path=$libraries" -Dorg.bytedeco.javacpp.pathsFirst=true \
+    "-Dcompose.application.resources.dir=$libraries" "-Djava.library.path=$libraries" -Dorg.bytedeco.javacpp.pathsFirst=true \
     -Dorg.bytedeco.javacpp.cacheLibraries=false -Dorg.bytedeco.javacpp.canCreateSymbolicLink=false \
     -cp "$app/Contents/app/*" "$work/CheckDecoder.java" "$work/audio.wav" "$libraries"

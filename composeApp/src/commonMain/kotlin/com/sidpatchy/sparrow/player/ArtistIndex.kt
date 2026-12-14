@@ -7,9 +7,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.LocalTextStyle
-import androidx.compose.material3.Text
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -19,6 +17,7 @@ import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.input.pointer.isPrimaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -41,7 +40,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
-internal val LocalArtistIndexScrubbing = staticCompositionLocalOf { false }
 private val letters = "#ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 private val maxSlotHeight = 12.dp
 private val fanEasing = CubicBezierEasing(.30f, 0f, .32f, 1.10f)
@@ -58,25 +56,6 @@ internal fun artistSectionStarts(artists: List<Artist>, romanized: Boolean): Int
 
 @Composable
 internal fun ArtistIndex(dockInset: Dp, starts: IntArray, onJump: (Int) -> Unit) {
-    val rail = Modifier.fillMaxHeight().padding(top = 10.dp, bottom = dockInset + 10.dp)
-    if (LocalArtistIndexScrubbing.current) {
-        TouchArtistIndex(rail.width(28.dp), starts, onJump)
-    } else {
-        Column(
-            rail.width(20.dp),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            letters.forEachIndexed { slot, letter ->
-                Text(letter.toString(), fontSize = 10.sp, lineHeight = 11.sp, color = Muted,
-                    modifier = Modifier.clickable { starts[slot].takeIf { it >= 0 }?.let(onJump) })
-            }
-        }
-    }
-}
-
-@Composable
-private fun TouchArtistIndex(modifier: Modifier, starts: IntArray, onJump: (Int) -> Unit) {
     val scope = rememberCoroutineScope()
     val motion = remember { ArtistIndexMotion() }
     val jump by rememberUpdatedState(onJump)
@@ -88,10 +67,10 @@ private fun TouchArtistIndex(modifier: Modifier, starts: IntArray, onJump: (Int)
     val glyphs = remember(measurer, style) { letters.map { measurer.measure(it.toString(), style) } }
 
     Box(
-        modifier.pointerInput(starts) {
+        Modifier.fillMaxHeight().padding(top = 10.dp, bottom = dockInset + 10.dp).width(28.dp).pointerInput(starts) {
             awaitEachGesture {
                 val down = awaitFirstDown(pass = PointerEventPass.Initial)
-                if (down.type != PointerType.Touch) return@awaitEachGesture
+                if (down.type == PointerType.Mouse && !currentEvent.buttons.isPrimaryPressed) return@awaitEachGesture
                 val resting = RestingRail(size.height.toFloat(), maxSlotHeight.toPx())
                 if (resting.slotHeight <= 0f || down.position.y !in resting.top..resting.bottom)
                     return@awaitEachGesture

@@ -100,13 +100,19 @@ internal class DesktopPlayerStorage(
         }
 
     override suspend fun readCredential(connection: SavedConnection): String? =
-        keyring(listOf("lookup"), connection)?.takeIf { it.isNotEmpty() }
+        if (macDesktop) withContext(Dispatchers.IO) {
+            if (MacPlatform.available) MacPlatform.readCredential(macCredentialAccount(connection))?.decodeToString() else null
+        } else keyring(listOf("lookup"), connection)?.takeIf { it.isNotEmpty() }
 
     override suspend fun saveCredential(connection: SavedConnection, secret: String) {
-        keyring(listOf("store", "--label=Sparrow sign-in"), connection, secret)
+        if (macDesktop) withContext(Dispatchers.IO) {
+            if (MacPlatform.available) MacPlatform.saveCredential(macCredentialAccount(connection), secret.encodeToByteArray())
+        } else keyring(listOf("store", "--label=Sparrow sign-in"), connection, secret)
     }
 
     override suspend fun clearCredential(connection: SavedConnection) {
-        keyring(listOf("clear"), connection)
+        if (macDesktop) withContext(Dispatchers.IO) {
+            if (MacPlatform.available) MacPlatform.clearCredential(macCredentialAccount(connection))
+        } else keyring(listOf("clear"), connection)
     }
 }

@@ -125,7 +125,6 @@ fun main() {
             onDispose { window.removeEventListener("popstate", listener) }
         }
         CompositionLocalProvider(
-            LocalArtistIndexScrubbing provides isMobileBrowser,
             LocalDebugLogCopy provides { text ->
                 runCatching { window.navigator.clipboard.writeText(text).await() }.isSuccess
             },

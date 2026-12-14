@@ -9,18 +9,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.viewinterop.*
 import com.sidpatchy.sparrow.opensubsonic.Track
+import kotlinx.cinterop.ObjCAction
 import kotlinx.cinterop.useContents
 import platform.CoreGraphics.CGRectMake
+import platform.Foundation.NSSelectorFromString
 import platform.UIKit.*
 import platform.darwin.NSObject
-
-private val destinations = listOf(
-    "Home" to "house",
-    "Library" to "music.note.list",
-    "Search" to "magnifyingglass",
-    "Downloads" to "arrow.down.circle",
-    "Settings" to "gearshape",
-)
 
 private val dockInterop = UIKitInteropProperties(
     interactionMode = UIKitInteropInteractionMode.NonCooperative,
@@ -52,15 +46,15 @@ private fun button(name: String, action: () -> Unit) = UIButton.buttonWithType(U
 
 private class GlassTabs(labels: Boolean, width: Double, navigate: (String) -> Unit) :
     UITabBar(frame = CGRectMake(0.0, 0.0, width, iosTabHeight.value.toDouble())) {
-    private val tabs = destinations.mapIndexed { index, (name, symbol) ->
-        UITabBarItem(title = name.takeIf { labels }, image = UIImage.systemImageNamed(symbol), tag = index.toLong()).apply {
-            accessibilityLabel = name
+    private val tabs = PlayerTab.entries.mapIndexed { index, tab ->
+        UITabBarItem(title = tab.label.takeIf { labels }, image = UIImage.systemImageNamed(tab.sfSymbol), tag = index.toLong()).apply {
+            accessibilityLabel = tab.label
         }
     }
     // UIKit owns both the glass selection and its tracking gesture.
     private val selectionDelegate = object : NSObject(), UITabBarDelegateProtocol {
         override fun tabBar(tabBar: UITabBar, didSelectItem: UITabBarItem) {
-            navigate(destinations[didSelectItem.tag.toInt()].first)
+            navigate(PlayerTab.entries[didSelectItem.tag.toInt()].label)
         }
     }
 
@@ -76,14 +70,14 @@ private class GlassTabs(labels: Boolean, width: Double, navigate: (String) -> Un
         tabs.forEach { tab ->
             tab.enabled = !busy
         }
-        val selected = tabs.getOrNull(destinations.indexOfFirst { it.first == active })
+        val selected = tabs.getOrNull(PlayerTab.entries.indexOfFirst { it.label == active })
         if (selectedItem != selected && !busy) selectedItem = selected
     }
 }
 
 private data class MiniContent(val track: Track, val artist: String, val cover: UIImage?, val playing: Boolean)
 
-private class GlassMiniPlayer(c: PlayerController, effect: UIVisualEffect) : UIVisualEffectView(effect) {
+private class GlassMiniPlayer(private val c: PlayerController, effect: UIVisualEffect) : UIVisualEffectView(effect) {
     private val album = button("Open album") { c.current?.let(c::openTrackAlbum) }
     private val cover = UIImageView()
     private val placeholder = UIImage.systemImageNamed("music.note")
@@ -98,6 +92,7 @@ private class GlassMiniPlayer(c: PlayerController, effect: UIVisualEffect) : UIV
     private val progress = UIView()
     private var fraction = 0.0
     private var displayed: MiniContent? = null
+    var openTrackActions: () -> Unit = {}
 
     init {
         layer.cornerRadius = 24.0
@@ -136,6 +131,10 @@ private class GlassMiniPlayer(c: PlayerController, effect: UIVisualEffect) : UIV
             userInteractionEnabled = false
             pinInside(details, horizontal = 4.0, vertical = 7.0)
         }
+        details.addGestureRecognizer(UISwipeGestureRecognizer(this, NSSelectorFromString("expandPlayer")).apply {
+            direction = UISwipeGestureRecognizerDirectionUp
+        })
+        details.addGestureRecognizer(UILongPressGestureRecognizer(this, NSSelectorFromString("showTrackActions:")))
         previous.setImage(UIImage.systemImageNamed("backward.end.fill"), UIControlStateNormal)
         next.setImage(UIImage.systemImageNamed("forward.end.fill"), UIControlStateNormal)
         for (control in listOf(album, previous, playPause, next)) {
@@ -148,6 +147,16 @@ private class GlassMiniPlayer(c: PlayerController, effect: UIVisualEffect) : UIV
         UIStackView(arrangedSubviews = listOf(album, details, previous, playPause, next)).apply {
             pinInside(contentView, horizontal = iosMiniInset.value.toDouble())
         }
+    }
+
+    @ObjCAction
+    fun expandPlayer() {
+        c.expanded = true
+    }
+
+    @ObjCAction
+    fun showTrackActions(gesture: UILongPressGestureRecognizer) {
+        if (gesture.state == UIGestureRecognizerStateBegan) openTrackActions()
     }
 
     override fun layoutSubviews() {
@@ -185,7 +194,10 @@ private class GlassMiniPlayer(c: PlayerController, effect: UIVisualEffect) : UIV
 }
 
 @Composable
-internal fun IosDock(c: PlayerController, modifier: Modifier, appearance: DockAppearance, cover: UIImage?, material: () -> UIVisualEffect) {
+internal fun IosDock(
+    c: PlayerController, modifier: Modifier, appearance: DockAppearance, cover: UIImage?,
+    material: () -> UIVisualEffect, openTrackActions: () -> Unit,
+) {
     val properties = if (appearance.interactive) dockInterop else revealingInterop
     Column(modifier, verticalArrangement = Arrangement.spacedBy(iosDockSpacing)) {
         c.current?.let { track ->
@@ -200,7 +212,10 @@ internal fun IosDock(c: PlayerController, modifier: Modifier, appearance: DockAp
                     factory = { GlassMiniPlayer(c, material()) },
                     modifier = Modifier.fillMaxSize(),
                     properties = properties,
-                    update = { it.update(content, position.value, appearance) },
+                    update = {
+                        it.openTrackActions = openTrackActions
+                        it.update(content, position.value, appearance)
+                    },
                 )
             }
         }

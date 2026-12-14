@@ -17,7 +17,6 @@ internal fun MobileScreen(
     CompositionLocalProvider(
         LocalMobilePlayer provides true,
         LocalIosPlayer provides ios,
-        LocalArtistIndexScrubbing provides true,
     ) {
         val frame = if (ios) Modifier else Modifier.background(Color(0xff111111)).safeDrawingPadding().imePadding()
         Box(Modifier.fillMaxSize().then(frame)) {
@@ -27,7 +26,7 @@ internal fun MobileScreen(
 }
 
 @Composable
-internal actual fun sheetBackdrop(shape: RoundedCornerShape): Modifier =
-    Modifier.background(Color(0xff202020), shape)
+internal actual fun sheetBackdrop(shape: RoundedCornerShape, tint: Color?): Modifier =
+    Modifier.background(tint ?: Color(0xff202020), shape)
 
 @Composable internal actual fun BrowserPlaybackShortcut(controller: PlayerController) {}

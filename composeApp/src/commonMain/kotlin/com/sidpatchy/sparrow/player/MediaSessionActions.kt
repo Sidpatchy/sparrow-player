@@ -1,13 +1,19 @@
 package com.sidpatchy.sparrow.player
 
 import com.sidpatchy.sparrow.opensubsonic.Track
+import com.sidpatchy.sparrow.opensubsonic.OpenSubsonicClient
 import kotlinx.coroutines.CancellationException
 
 internal suspend fun systemArtwork(controller: PlayerController, track: Track): ByteArray? {
     val id = track.coverArt ?: return null
+    return systemArtwork(controller.music, controller.client, id, controller.offline)
+}
+
+internal suspend fun systemArtwork(
+    music: OfflineMusic, client: OpenSubsonicClient?, id: String, offline: Boolean, size: Int = 320,
+): ByteArray? {
     return try {
-        controller.music.artwork(id)
-            ?: if (!controller.offline) controller.client?.coverArt(id, 320) else null
+        music.artwork(id) ?: if (!offline) client?.coverArt(id, size) else null
     } catch (e: CancellationException) {
         throw e
     } catch (_: Exception) {

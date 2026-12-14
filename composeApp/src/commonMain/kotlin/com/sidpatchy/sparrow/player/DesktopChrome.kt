@@ -149,7 +149,7 @@ internal fun ContextSheet(
 }
 
 @Composable
-internal expect fun sheetBackdrop(shape: RoundedCornerShape): Modifier
+internal expect fun sheetBackdrop(shape: RoundedCornerShape, tint: Color? = null): Modifier
 
 /** Keep media menus in the same Compose surface and accessibility tree as the player. */
 @Composable
