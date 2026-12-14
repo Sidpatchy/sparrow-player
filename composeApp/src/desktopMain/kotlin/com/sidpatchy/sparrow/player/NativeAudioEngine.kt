@@ -1,6 +1,7 @@
 package com.sidpatchy.sparrow.player
 
 import com.sidpatchy.sparrow.opensubsonic.*
+import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.IntBuffer
@@ -15,6 +16,17 @@ import org.bytedeco.javacv.FFmpegFrameGrabber
 
 /** Decode neighboring files onto the same PCM line, so there is no device restart at a boundary. */
 internal class NativeAudioEngine : QueuedAudioEngine {
+    init {
+        val resources = System.getProperty("compose.application.resources.dir")
+        if (macDesktop && resources != null && File(resources, "libjniavformat.dylib").isFile) {
+            // TestFlight can load the signed dylibs in the bundle directly.
+            System.setProperty("java.library.path", resources + File.pathSeparator + System.getProperty("java.library.path"))
+            System.setProperty("org.bytedeco.javacpp.pathsFirst", "true")
+            System.setProperty("org.bytedeco.javacpp.cacheLibraries", "false")
+            System.setProperty("org.bytedeco.javacpp.canCreateSymbolicLink", "false")
+        }
+    }
+
     private data class Input(
         val client: OpenSubsonicClient,
         val track: Track,

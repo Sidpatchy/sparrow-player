@@ -9,9 +9,16 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+internal val macDesktop = System.getProperty("os.name").startsWith("Mac")
+internal val macApplicationSupport: Path
+    get() = Path.of(
+        System.getenv("HOME") ?: System.getProperty("user.home"),
+        "Library", "Application Support", "Sparrow",
+    )
+
 internal class DesktopPlayerStorage(
     private val directory: Path =
-        Path.of(
+        if (macDesktop) macApplicationSupport.resolve("state") else Path.of(
             System.getenv("XDG_STATE_HOME")?.takeIf { it.isNotBlank() }
                 ?: "${System.getProperty("user.home")}/.local/state",
             "sparrow-player",
@@ -70,8 +77,7 @@ internal class DesktopPlayerStorage(
         command: List<String>,
         connection: SavedConnection,
         secret: String? = null,
-    ): String? =
-        withContext(Dispatchers.IO) {
+    ): String? = if (macDesktop) null else withContext(Dispatchers.IO) {
             runCatching {
                 val process =
                     ProcessBuilder(listOf("secret-tool") + command + attributes(connection))

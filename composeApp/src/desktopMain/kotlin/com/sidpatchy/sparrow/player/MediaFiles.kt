@@ -17,7 +17,7 @@ internal actual object MediaFiles {
     actual fun available() = true
 
     private val directory =
-        Path.of(
+        if (macDesktop) macApplicationSupport.resolve("audio") else Path.of(
             System.getenv("XDG_DATA_HOME") ?: "${System.getProperty("user.home")}/.local/share",
             "sparrow-player",
             "audio",
@@ -90,8 +90,9 @@ internal actual object MediaFiles {
         withContext(Dispatchers.IO) { Files.deleteIfExists(file(key)) }
     }
 
-    actual suspend fun metered(): Boolean =
-        withContext(Dispatchers.IO) {
+    actual suspend fun metered(): Boolean {
+        if (macDesktop) return false
+        return withContext(Dispatchers.IO) {
             runCatching {
                     val device =
                         Files.readAllLines(Path.of("/proc/net/route"))
@@ -111,4 +112,5 @@ internal actual object MediaFiles {
                 }
                 .getOrDefault(false)
         }
+    }
 }

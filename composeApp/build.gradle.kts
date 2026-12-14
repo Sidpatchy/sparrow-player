@@ -68,6 +68,42 @@ group = "com.sidpatchy.sparrow"
 
 version = "0.1.0-SNAPSHOT"
 
+val macHost = System.getProperty("os.name").startsWith("Mac")
+val desktopNativePlatform = if (macHost) {
+    if (System.getProperty("os.arch") in setOf("aarch64", "arm64")) "macosx-arm64" else "macosx-x86_64"
+} else "linux-x86_64"
+val desktopNativeDependencies = listOf(
+    "org.bytedeco:ffmpeg:8.1.2-1.5.14:$desktopNativePlatform",
+    "org.bytedeco:javacpp:1.5.14:$desktopNativePlatform",
+)
+val macNativeLibraries by configurations.creating {
+    isCanBeConsumed = false
+    isTransitive = false
+}
+if (macHost) {
+    desktopNativeDependencies.forEach { dependencies.add(macNativeLibraries.name, it) }
+}
+
+val prepareMacLibraries by tasks.registering(Sync::class) {
+    into(layout.buildDirectory.dir("mac-app/resources"))
+    into("macos") {
+        from({ macNativeLibraries.map { zipTree(it) } }) {
+            include("**/*.dylib")
+            eachFile { relativePath = org.gradle.api.file.RelativePath(true, name) }
+            includeEmptyDirs = false
+        }
+    }
+}
+
+val macIcon = layout.buildDirectory.file("mac-app/Sparrow.icns")
+val generateMacIcon by tasks.registering(Exec::class) {
+    val script = rootProject.file("macosApp/make-icon.sh")
+    val artwork = rootProject.file("iosApp/Assets.xcassets/AppIcon.appiconset/Sparrow.png")
+    inputs.files(script, artwork)
+    outputs.file(macIcon)
+    commandLine("bash", script, artwork, macIcon.get().asFile)
+}
+
 kotlin {
     jvm("desktop")
     android {
@@ -131,8 +167,7 @@ kotlin {
             implementation("org.bytedeco:ffmpeg:8.1.2-1.5.14")
             implementation("com.github.hypfvieh:dbus-java-core:5.2.2")
             implementation("com.github.hypfvieh:dbus-java-transport-native-unixsocket:5.2.2")
-            runtimeOnly("org.bytedeco:ffmpeg:8.1.2-1.5.14:linux-x86_64")
-            runtimeOnly("org.bytedeco:javacpp:1.5.14:linux-x86_64")
+            if (!macHost) desktopNativeDependencies.forEach { runtimeOnly(it) }
         }
         wasmJsMain.dependencies { implementation("org.jetbrains.kotlinx:kotlinx-browser:0.6.1") }
     }
@@ -150,6 +185,19 @@ compose.desktop {
             includeAllModules = true
             packageName = "Sparrow"
             packageVersion = "0.1.0"
+            if (macHost) {
+                appResourcesRootDir.set(layout.dir(prepareMacLibraries.map { it.destinationDir }))
+            }
+            macOS {
+                bundleID = "com.sidpatchy.sparrow.player"
+                appCategory = "public.app-category.music"
+                minimumSystemVersion = "15.0"
+                packageBuildVersion = providers.environmentVariable("SPARROW_MAC_BUILD_NUMBER").orNull
+                infoPlist {
+                    extraKeysRawXml = "<key>ITSAppUsesNonExemptEncryption</key><false/>"
+                }
+                if (macHost) iconFile.set(layout.file(generateMacIcon.map { macIcon.get().asFile }))
+            }
         }
     }
 }

@@ -1,7 +1,7 @@
 # Sparrow Player
 
 An album-first Kotlin Multiplatform player with shared Compose Multiplatform and
-Material 3 screens for Android, iOS, Linux desktop and the browser. All server
+Material 3 screens for Android, iOS, macOS, Linux desktop and the browser. All server
 requests go through `sparrow-sdk`.
 
 The UI follows the supplied Plexamp reference layouts: bottom Home, Library,
@@ -79,19 +79,43 @@ queue management, seeking, sign-in and settings use the shared controller.
   To use Xcode on macOS with the same inputs, run `xcodegen generate` in `iosApp/`
   and open `Sparrow.xcodeproj`. The deployment target is iOS 17.
 
-The **iOS** GitHub Actions workflow builds for iPhone devices. Pull requests produce
-only the `sparrow-ios-unsigned` artifact. On pushes to `main`, a separate job signs
-that build and uploads it to TestFlight. Manual runs on `main` also upload by default;
-uncheck **testflight** for a build without an upload. The workflow checks out
-`Sidpatchy/sparrow-sdk` alongside the player using a read-only deploy key on the
-SDK repository. Its private key is the `SPARROW_SDK_DEPLOY_KEY` Actions secret
-in the player repository.
+iOS TestFlight currently runs in Jenkins. The dormant **iOS** GitHub workflow is
+retained for the optional `xtool` framework build.
 
-For TestFlight, register `com.sidpatchy.sparrow.player` in App Store Connect.
-Configure the `testflight` GitHub environment with variables `APPLE_TEAM_ID`,
-`ASC_KEY_ID`, `ASC_ISSUER_ID`, and secrets `ASC_PRIVATE_KEY` (the `.p8` text),
-`IOS_DISTRIBUTION_P12`, `IOS_DISTRIBUTION_PASSWORD`, and `IOS_PROVISIONING_PROFILE`
-(the `.p12` and App Store distribution profile are base64 encoded).
+## macOS
+
+Run `./gradlew :composeApp:createDistributable` on a Mac with JDK 25 and the
+sibling `sparrow-sdk` checkout to build `composeApp/build/compose/binaries/main/app/Sparrow.app`.
+The GitHub **macOS** workflow tests the desktop player and packages an
+Apple Silicon build for **macOS 15 or later**. It verifies that FFmpeg can decode
+audio using the libraries inside the package. Remembered sign-in credentials on
+desktop currently require Linux Secret Service; they are not saved on macOS.
+
+Pushes to `main` and manual runs on `main` sign and upload to macOS TestFlight when
+the signing inputs are configured. Uncheck **testflight** for a manual build
+without an upload. The workflow checks out the private SDK using the existing
+repository secret `SPARROW_SDK_DEPLOY_KEY`. It always produces the
+`sparrow-macos-arm64-unsigned` artifact for eligible builds.
+
+To enable uploads, add the **macOS** platform to Sparrow's
+`com.sidpatchy.sparrow.player` record in App Store Connect and fill in its
+TestFlight test information. Create two **Mac App Store** distribution profiles
+in Apple Developer, one for `com.sidpatchy.sparrow.player` and another for the
+bundled JVM, `com.oracle.java.com.sidpatchy.sparrow.player`. Both must authorize
+the imported Mac App Distribution certificate. Use the existing `testflight`
+GitHub environment, which already carries `APPLE_TEAM_ID`, `ASC_ISSUER_ID`,
+`ASC_KEY_ID`, and `ASC_PRIVATE_KEY`. Add these environment secrets:
+
+| Secret | Value |
+| --- | --- |
+| `MACOS_DISTRIBUTION_P12` / `MACOS_DISTRIBUTION_PASSWORD` | Base64-encoded Mac App Distribution `.p12` and its password |
+| `MACOS_INSTALLER_P12` / `MACOS_INSTALLER_PASSWORD` | Base64-encoded Mac Installer Distribution `.p12` and its password |
+| `MACOS_PROVISIONING_PROFILE` | Base64-encoded profile for Sparrow |
+| `MACOS_RUNTIME_PROVISIONING_PROFILE` | Base64-encoded profile for the JVM |
+
+Optionally set `MACOS_TESTFLIGHT_GROUPS` in that environment to the exact group
+names, comma- or newline-separated. Otherwise, manage tester access in
+App Store Connect. The signed installer is also available from the workflow run.
 
 ## Linux
 
