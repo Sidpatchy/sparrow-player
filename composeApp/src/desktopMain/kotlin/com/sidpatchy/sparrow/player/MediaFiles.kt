@@ -8,7 +8,6 @@ import io.ktor.client.statement.*
 import io.ktor.http.*
 import io.ktor.utils.io.*
 import java.nio.file.*
-import java.nio.file.attribute.PosixFilePermissions
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.*
@@ -30,10 +29,7 @@ internal actual object MediaFiles {
 
     actual suspend fun fetch(key: String, client: OpenSubsonicClient, url: String): Long =
         withContext(Dispatchers.IO) {
-            Files.createDirectories(
-                directory,
-                PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")),
-            )
+            Files.createDirectories(directory, *directory.privatePermissions("rwx------"))
             val temp = Files.createTempFile(directory, "transfer-", ".part")
             try {
                 withTransferProgress { progress ->

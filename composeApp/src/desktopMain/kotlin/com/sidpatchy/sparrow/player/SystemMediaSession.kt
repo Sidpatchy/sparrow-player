@@ -5,7 +5,6 @@ import com.sidpatchy.sparrow.opensubsonic.Track
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.attribute.PosixFilePermissions
 import kotlinx.coroutines.*
 import org.freedesktop.dbus.DBusPath
 import org.freedesktop.dbus.TypeRef
@@ -231,10 +230,7 @@ internal suspend fun withMprisArtwork(
         val url = try {
             withContext(Dispatchers.IO) {
                 val jpeg = bytes.size > 2 && bytes[0] == 0xff.toByte() && bytes[1] == 0xd8.toByte()
-                Files.createDirectories(
-                    directory,
-                    PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")),
-                )
+                Files.createDirectories(directory, *directory.privatePermissions("rwx------"))
                 val output = Files.createTempFile(directory, "sparrow-mpris-", if (jpeg) ".jpg" else ".png")
                 file = output
                 Files.write(output, bytes).toUri().toString()

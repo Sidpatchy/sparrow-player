@@ -68,10 +68,13 @@ group = "com.sidpatchy.sparrow"
 
 version = "0.1.0-SNAPSHOT"
 
-val macHost = System.getProperty("os.name").startsWith("Mac")
-val desktopNativePlatform = if (macHost) {
-    if (System.getProperty("os.arch") in setOf("aarch64", "arm64")) "macosx-arm64" else "macosx-x86_64"
-} else "linux-x86_64"
+val hostOs = System.getProperty("os.name")
+val macHost = hostOs.startsWith("Mac")
+val desktopNativePlatform = when {
+    macHost -> if (System.getProperty("os.arch") in setOf("aarch64", "arm64")) "macosx-arm64" else "macosx-x86_64"
+    hostOs.startsWith("Windows") -> "windows-x86_64"
+    else -> "linux-x86_64"
+}
 val desktopNativeDependencies = listOf(
     "org.bytedeco:ffmpeg:8.1.2-1.5.14:$desktopNativePlatform",
     "org.bytedeco:javacpp:1.5.14:$desktopNativePlatform",

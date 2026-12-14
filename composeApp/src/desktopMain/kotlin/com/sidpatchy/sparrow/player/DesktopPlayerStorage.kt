@@ -3,6 +3,7 @@ package com.sidpatchy.sparrow.player
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.FileAttribute
 import java.nio.file.attribute.PosixFilePermissions
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
@@ -15,6 +16,12 @@ internal val macApplicationSupport: Path
         System.getenv("HOME") ?: System.getProperty("user.home"),
         "Library", "Application Support", "Sparrow",
     )
+
+// Windows inherits permissions from the user's profile instead of using POSIX modes.
+internal fun Path.privatePermissions(mode: String): Array<FileAttribute<*>> =
+    if ("posix" in fileSystem.supportedFileAttributeViews())
+        arrayOf(PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString(mode)))
+    else emptyArray()
 
 internal class DesktopPlayerStorage(
     private val directory: Path =
@@ -33,16 +40,13 @@ internal class DesktopPlayerStorage(
         file(key).takeIf { Files.isRegularFile(it) }?.let { Files.readString(it) }
 
     override fun write(key: String, value: String) {
-        Files.createDirectories(
-            directory,
-            PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")),
-        )
+        Files.createDirectories(directory, *directory.privatePermissions("rwx------"))
         val temp =
             Files.createTempFile(
                 directory,
                 "state-",
                 ".tmp",
-                PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")),
+                *directory.privatePermissions("rw-------"),
             )
         try {
             Files.writeString(temp, value)
