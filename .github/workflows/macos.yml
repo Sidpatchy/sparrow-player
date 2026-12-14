@@ -43,7 +43,13 @@ jobs:
         run: |
           set -euo pipefail
           test "$(uname -m)" = arm64
-          ./gradlew -Pkotlin.incremental=false :composeApp:desktopTest :composeApp:createDistributable
+          if ! ./gradlew -Pkotlin.incremental=false :composeApp:desktopTest :composeApp:createDistributable; then
+            shopt -s nullglob
+            for log in composeApp/build/compose/logs/{createRuntimeImage,createDistributable}/*.txt; do
+              tail -n 40 "$log"
+            done
+            exit 1
+          fi
           app=composeApp/build/compose/binaries/main/app/Sparrow.app
           test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$app/Contents/Info.plist")" = "$SPARROW_MAC_BUILD_NUMBER"
           test "$(lipo -archs "$app/Contents/MacOS/Sparrow")" = arm64
