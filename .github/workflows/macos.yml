@@ -147,4 +147,5 @@ jobs:
           api-key-id: ${{ vars.ASC_KEY_ID }}
           api-private-key: ${{ secrets.ASC_PRIVATE_KEY }}
           uses-non-exempt-encryption: 'false'
+          wait-for-processing: ${{ vars.MACOS_TESTFLIGHT_GROUPS != '' }}
           groups: ${{ vars.MACOS_TESTFLIGHT_GROUPS }}

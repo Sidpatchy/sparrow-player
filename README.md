@@ -98,8 +98,8 @@ repository secret `SPARROW_SDK_DEPLOY_KEY`. It always produces the
 `sparrow-macos-arm64-unsigned` artifact for eligible builds.
 
 To enable uploads, add the **macOS** platform to Sparrow's
-`com.sidpatchy.sparrow.player` record in App Store Connect and fill in its
-TestFlight test information. Create a **Mac App Store** distribution profile
+`com.sidpatchy.sparrow.player` record in App Store Connect. Create a
+**Mac App Store** distribution profile
 for `com.sidpatchy.sparrow.player` in Apple Developer that authorizes the
 imported Apple Distribution or Mac App Distribution certificate. Use the existing `testflight`
 GitHub environment, which already carries `APPLE_TEAM_ID`, `ASC_ISSUER_ID`,
@@ -112,8 +112,10 @@ GitHub environment, which already carries `APPLE_TEAM_ID`, `ASC_ISSUER_ID`,
 | `MACOS_PROVISIONING_PROFILE` | Base64-encoded profile for Sparrow |
 
 Optionally set `MACOS_TESTFLIGHT_GROUPS` in that environment to the exact group
-names, comma- or newline-separated. Otherwise, manage tester access in
-App Store Connect. The signed installer is also available from the workflow run.
+names, comma- or newline-separated, and fill in TestFlight Test Information in
+App Store Connect. With no groups configured, the workflow uploads the build and
+App Store Connect manages processing and tester access. The signed installer is
+also available from the workflow run.
 
 ## Linux
 
