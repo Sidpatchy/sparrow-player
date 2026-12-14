@@ -45,11 +45,11 @@ class PlayerController(
     var overview by mutableStateOf<LibraryOverview?>(null)
         private set
 
-    var mixes by mutableStateOf(listOf<Album>())
+    internal var home by mutableStateOf(SavedHome())
         private set
-
-    var recentPlays by mutableStateOf(listOf<RecentPlay>())
+    internal var recentlyAdded by mutableStateOf(emptyList<Album>())
         private set
+    private var listeningCollection by mutableStateOf<ListeningCollection?>(null)
 
     var tracks by mutableStateOf(listOf<Track>())
         private set
@@ -80,6 +80,14 @@ class PlayerController(
     private var playNextThrough by mutableStateOf<Int?>(null)
     internal val queueRadioAvailable
         get() = !offline && "sparrowSonicDiscovery" in capabilities
+    internal val stationFeedbackAvailable get() = "sparrowRadioPresets" in capabilities
+    internal val radioPresets
+        get() = when {
+            offline -> RadioStation.Presets
+            stationFeedbackAvailable -> RadioStation.Presets
+            "sparrowCustomRadio" in capabilities -> listOf(RadioStation.Explore)
+            else -> emptyList()
+        }
     internal val offlineQueueMs: Long
         get() {
             if (queueFinished) return 0
@@ -96,11 +104,33 @@ class PlayerController(
 
     internal var radioActive by mutableStateOf(false)
         private set
-    private var radioBatch: SonicRadioBatch? = null
+    private var radioBatch by mutableStateOf<SonicRadioBatch?>(null)
+    private var station by mutableStateOf<RadioStation?>(null)
+    private var stationReasons by mutableStateOf<Map<String, String>>(emptyMap())
+    internal val currentStation get() = station?.takeIf { continuationStart == null || inQueueContinuation }
+    internal fun recommendationReason(track: Track): String? = when (stationReasons[track.id]) {
+        "recentRotation" -> "You've played this track recently."
+        "longUnheard" -> "You played this track before, but it hasn't appeared in your history in at least six months."
+        "rarelyPlayed" -> "This track rarely appears in your listening history."
+        else -> null
+    }
+
+    private fun rememberStationReasons(batch: SonicRadioBatch?) {
+        if (batch == null || batch.reason.isEmpty()) return
+        stationReasons = (stationReasons + batch.reason.associate { it.trackId to it.kind })
+            .entries.toList().takeLast(100).associate { it.key to it.value }
+    }
+    internal var startingStation by mutableStateOf<RadioStation?>(null)
+        private set
+    internal var stationStartIssue by mutableStateOf<String?>(null)
+        private set
+    private var stationRequest: Job? = null
+    private data class RadioUndo(val queue: List<Track>, val checkpoint: SavedPlayback, val session: String)
+    private var radioUndo by mutableStateOf<RadioUndo?>(null)
+    internal val canUndoRadio get() = radioUndo?.session == listeningSession
     private var radioFetch: Job? = null
     private var waitingForRadio = false
-    private data class Refill(val observations: List<SonicPlayedTrack>, val count: Int)
-    private var pendingRefill: Refill? = null
+    private var pendingRefill by mutableStateOf<SavedRadioRefill?>(null)
     internal var radioIssue by mutableStateOf<String?>(null)
         private set
     private val heard = mutableListOf<SonicPlayedTrack>()
@@ -471,6 +501,10 @@ class PlayerController(
                     }
                 }
         }
+        scope.launch {
+            snapshotFlow { listeningCollection?.let { Triple(it, index, position / 30_000) } }
+                .collect { if (it != null && loaded) rememberCollection() }
+        }
     }
 
     private fun navigationSnapshot() =
@@ -504,6 +538,13 @@ class PlayerController(
             continuationStart = continuationStart,
             continuationKind = continuationKind,
             playNextThrough = playNextThrough,
+            station = station,
+            stationId = radioBatch?.stationId,
+            stationRevision = radioBatch?.revision,
+            stationReasons = stationReasons,
+            radioRefill = pendingRefill,
+            stationHeard = stationHeard.toList(),
+            collection = listeningCollection,
         )
 
     internal fun persistNow() {
@@ -511,6 +552,7 @@ class PlayerController(
         val store = sessionStore ?: return
         if (!restoring) store.saveNavigation(identity, navigationSnapshot(), offline)
         val exact = if (playing) playbackClock.projectedPosition().toLong() else position
+        rememberCollection(exact)
         store.savePlayback(
             identity,
             queue,
@@ -888,10 +930,12 @@ class PlayerController(
             if (
                 saved != null &&
                     activeSession == null &&
-                    !sessionStore?.media(saved)?.copies.isNullOrEmpty()
+                    (!sessionStore?.media(saved)?.copies.isNullOrEmpty() ||
+                        sessionStore?.home(saved)?.plays?.isNotEmpty() == true)
             ) {
                 offline = true
                 music.open(saved)
+                home = sessionStore?.home(saved) ?: SavedHome()
                 client =
                     endpointClient(
                         saved.server,
@@ -900,8 +944,8 @@ class PlayerController(
                 profile = User(saved.username)
                 capabilities = if (saved.tasteProfile) setOf("sparrowTasteProfile") else emptySet()
                 listeningHistory = if (saved.tasteProfile) ListeningHistory(saved, sessionStore) else null
-                activeTab = "Library"
-                showPage("Library")
+                activeTab = "Home"
+                showPage("Home")
                 restoreLocalSession(saved, PlayQueue())
                 activeSession = saved
                 restoring = false
@@ -1108,6 +1152,7 @@ class PlayerController(
     }
 
     private suspend fun requireSignIn() = playbackLock.withLock {
+        cancelStationStart()
         finishListening("stop")
         flushListening()
         listeningHistory = null
@@ -1273,11 +1318,13 @@ class PlayerController(
                 listeningHistory = if (identity.tasteProfile) ListeningHistory(identity, sessionStore) else null
             }
             music.open(identity)
+            if (!reconnecting) home = sessionStore?.home(identity) ?: SavedHome()
             offline = false
             profile = user
             capabilities = extensions
             sourceSettings = source
             albums = recent
+            recentlyAdded = recent
             selectedAlbum = null
             selectedArtist = null
             selectedGroup = null
@@ -1308,8 +1355,6 @@ class PlayerController(
                 (navigation.history + navigation.screen).any { it.page == "Home" }
             if (needsHome) refreshHome(connection)
             else {
-                mixes = emptyList()
-                recentPlays = emptyList()
                 overview = null
             }
             if (reconnecting) navigation?.let { restoreNavigation(it) }
@@ -1453,6 +1498,16 @@ class PlayerController(
                 continuationStart = checkpoint.continuationStart?.takeIf { it in queue.indices }
                 continuationKind = checkpoint.continuationKind.takeIf { continuationStart != null }
                 playNextThrough = checkpoint.playNextThrough?.takeIf { it > index && it in queue.indices }
+                listeningCollection = checkpoint.collection
+                station = checkpoint.station
+                stationReasons = checkpoint.stationReasons
+                radioBatch = checkpoint.stationId?.let { id ->
+                    checkpoint.stationRevision?.let { revision -> SonicRadioBatch(id, revision, emptyList()) }
+                }
+                radioActive = station != null
+                pendingRefill = checkpoint.radioRefill
+                stationHeard.clear()
+                stationHeard.addAll(checkpoint.stationHeard)
                 dirty = true
                 updatePlaybackClock()
             }
@@ -1509,11 +1564,11 @@ class PlayerController(
         history.clear()
         if (restored.isEmpty()) {
             applyScreen(home)
-            activeTab = if (offline) "Library" else "Home"
+            activeTab = "Home"
         } else {
             applyScreen(restored.last())
             history.addAll(restored.dropLast(1))
-            activeTab = if (offline && saved.tab == "Home") "Library" else saved.tab
+            activeTab = saved.tab
         }
         expanded = saved.expanded && current != null
     }
@@ -1537,20 +1592,17 @@ class PlayerController(
     }
 
     private suspend fun refreshHome(conn: OpenSubsonicClient) = coroutineScope {
-        val frequent = async { conn.albums("frequent", 15) }
         if ("sparrowExperience" in capabilities) {
             val sparrow = SparrowClient(conn)
-            val plays = async { sparrow.recentPlays() }
+            val plays = async { sparrow.recentPlays(100) }
             val counts = async { sparrow.libraryOverview() }
-            mixes = (frequent.await().ifEmpty { albums }).distinctBy { it.artistId ?: it.artist }.take(8)
-            recentPlays = plays.await()
+            mergeRecentPlays(plays.await())
             overview = counts.await()
         } else {
             val artistsRequest = async { conn.artists() }
             val playlistsRequest = async { conn.playlists() }
             val genresRequest = async { conn.genres() }
             val status = async { conn.scanStatus() }
-            mixes = (frequent.await().ifEmpty { albums }).distinctBy { it.artistId ?: it.artist }.take(8)
             artists = artistsRequest.await()
             playlists = playlistsRequest.await()
             genres = genresRequest.await()
@@ -1563,6 +1615,34 @@ class PlayerController(
                     playlists.size,
                 )
         }
+    }
+
+    private fun updateHome(change: (SavedHome) -> SavedHome) {
+        val identity = activeSession ?: savedConnection ?: return
+        val updated = change(home)
+        if (updated == home) return
+        home = updated
+        sessionStore?.saveHome(identity, updated)
+    }
+
+    private fun mergeRecentPlays(plays: List<RecentPlay>, context: Pair<Long, String>? = null) = updateHome { saved ->
+        val recent = (plays + saved.plays)
+            .distinctBy { Triple(it.playedAt, it.title ?: it.track?.title, it.artist ?: it.track?.artist) }
+            .sortedByDescending(RecentPlay::playedAt)
+            .take(100).map { it.copy(track = it.track?.copy(sparrowWaveform = null)) }
+        val times = recent.mapTo(mutableSetOf(), RecentPlay::playedAt)
+        val contexts = if (context == null) saved.playContexts else saved.playContexts + context
+        saved.copy(plays = recent, playContexts = contexts.filterKeys { it in times })
+    }
+
+    private fun rememberCollection(at: Long = position, completed: Boolean = false) {
+        val collection = listeningCollection ?: return
+        val track = current ?: return
+        if (queueFinished) return
+        val entry = if (completed) CollectionResume(collection, queue.first().id, 0, 0, queue.map(Track::id), completed = true)
+            else CollectionResume(collection, track.id, index, at, queue.map(Track::id))
+        updateHome { it.copy(collections = (listOf(entry) +
+            it.collections.filterNot { saved -> saved.collection.key == collection.key }).take(8)) }
     }
 
     fun navigate(target: String) = task {
@@ -1616,6 +1696,8 @@ class PlayerController(
                     target in playerSettingsPages ||
                     target in
                         setOf(
+                            "Home",
+                            "Recent Plays",
                             "Library",
                             "Albums",
                             "Artists",
@@ -1632,9 +1714,11 @@ class PlayerController(
         } else {
             when (target) {
                 "Home" -> {
-                    albums = conn.albums()
+                    recentlyAdded = conn.albums()
+                    albums = recentlyAdded
                     refreshHome(conn)
                 }
+                "Recent Plays" -> if ("sparrowExperience" in capabilities) mergeRecentPlays(SparrowClient(conn).recentPlays(100))
                 "Tracks" -> tracks = conn.tracks()
                 "Favourites" -> tracks = conn.starredTracks().filter { it.ratingValue >= 4 }
                 "Compilations" ->
@@ -1847,7 +1931,7 @@ class PlayerController(
         expanded = false
     }
 
-    internal fun openPlayingArtist(track: Track) = task {
+    internal fun openPlayingArtist(track: Track, fromPlayer: Boolean = true) = task {
         val conn = requireNotNull(client)
         val id =
             track.artistId
@@ -1861,7 +1945,7 @@ class PlayerController(
                     it.name == track.artist
                 }
                 ?: throw IllegalStateException("Artist unavailable")
-        val previous = screen().copy(returnToPlayer = true)
+        val previous = screen().copy(returnToPlayer = fromPlayer)
         showArtist(artist, detailsLoaded = id != null)
         history.add(previous)
         expanded = false
@@ -2026,20 +2110,6 @@ class PlayerController(
         music.updateRating(rated)
     }
 
-    fun playMix(album: Album) = task {
-        val conn = requireNotNull(client)
-        val songs = resolvedAlbum(conn, album).song
-        val similar =
-            if (songs.isNotEmpty() && "sonicSimilarity" in capabilities) {
-                try {
-                    conn.similarTracks(songs.first().id)
-                } catch (e: SubsonicException) {
-                    emptyList()
-                }
-            } else emptyList()
-        play((songs + similar).distinctBy { it.id })
-    }
-
     fun playAlbums(items: List<Album>, random: Boolean = false, enqueue: Boolean = false) = task {
         val conn = requireNotNull(client)
         val songs = (if (random) items.shuffled() else items).chunked(4).flatMap { batch ->
@@ -2085,10 +2155,15 @@ class PlayerController(
         if (playNext || index == queue.lastIndex) discardPreparedTrack()
         if (queue.isEmpty()) resetQueueContinuation()
         val wasLoading = loadingContinuation != null
+        val wasWaiting = waitingForRadio
         cancelQueueContinuation()
-        if (continuationStart == null) stopRadio()
-        val insertion = if (playNext && queue.isNotEmpty()) index + 1 else queue.size
-        if (playNext) {
+        val stationInsertion = radioActive && queue.isNotEmpty()
+        val insertion = when {
+            playNext && queue.isNotEmpty() -> index + 1
+            stationInsertion -> (playNextThrough ?: index) + 1
+            else -> queue.size
+        }
+        if (playNext || stationInsertion) {
             val previous = playNextThrough?.takeIf { it >= insertion } ?: (insertion - 1)
             playNextThrough = previous + tracks.size
         }
@@ -2099,29 +2174,72 @@ class PlayerController(
         queue = queue.take(insertion) + tracks + queue.drop(insertion)
         queueFinished = false
         queueEndMessage = null
-        if (wasLoading && !sleepPreventsContinuation && repeatMode == 0) {
+        if ((wasLoading || wasWaiting) && !sleepPreventsContinuation && repeatMode == 0) {
+            waitingForRadio = false
             index++
             position = 0
-            playSelectedEntry(keepPaused = false)
+            playSelectedEntry(keepPaused = wasWaiting && !playing)
         }
         requestQueueSave()
     }
 
-    fun play(tracks: List<Track>, start: Int = 0, shuffled: Boolean = false) = playback {
+    fun play(tracks: List<Track>, start: Int = 0, shuffled: Boolean = false) =
+        playEntries(tracks, start, shuffled)
+
+    internal fun playAlbum(album: Album, start: Int = 0, shuffled: Boolean = false) =
+        playEntries(if (shuffled) album.song.shuffled() else album.song, start, shuffled, ListeningCollection.album(album))
+
+    internal fun playPlaylist(playlist: Playlist, start: Int = 0, shuffled: Boolean = false) =
+        playEntries(if (shuffled) playlist.entry.shuffled() else playlist.entry, start, shuffled,
+            ListeningCollection.playlist(playlist))
+
+    private fun playEntries(
+        tracks: List<Track>, start: Int, shuffled: Boolean = false,
+        collection: ListeningCollection? = null, at: Long = 0,
+    ) = playback {
         if (tracks.isEmpty()) return@playback
+        cancelStationStart()
+        rememberCollection()
         finishTrack("skip")
         stopRadio()
         resetQueueContinuation()
+        listeningCollection = collection
         listeningSession = Uuid.random().toString()
         shuffledQueue = shuffled
         heardEntries.clear()
         queue = tracks.toList()
         index = start.coerceIn(queue.indices)
-        position = 0
+        position = at
         startCurrent(source = if (shuffled) "shuffle" else "manual")
+        rememberCollection()
+    }
+
+    internal fun resumeCollection(resume: CollectionResume) = task {
+        val collection = resume.collection
+        if (collection == listeningCollection && !queueFinished) {
+            if (!playing) togglePlayback()
+            return@task
+        }
+        val conn = requireNotNull(client)
+        val tracks = when {
+            offline -> resume.trackIds.mapNotNull { music.library.copies[it]?.track }
+            collection.key.startsWith("album:") -> conn.album(collection.key.substringAfter(':')).song
+            else -> conn.playlist(collection.key.substringAfter(':')).entry
+        }
+        val byId = tracks.associateBy(Track::id)
+        val ordered = resume.trackIds.mapNotNull(byId::get)
+        val target = ordered.indices.firstOrNull { it == resume.index && ordered[it].id == resume.trackId }
+            ?: ordered.indexOfFirst { it.id == resume.trackId }.takeIf { it >= 0 }
+        if (target != null) playEntries(ordered, target, collection = collection, at = resume.position)
+        else if (offline) {
+            val remaining = resume.trackIds.drop(resume.index).mapNotNull(byId::get)
+            if (remaining.isNotEmpty()) playEntries(remaining, 0, collection = collection)
+        } else if (ordered.isNotEmpty()) playEntries(ordered, 0, collection = collection)
     }
 
     internal fun clearPlayQueue() = playback {
+        cancelStationStart()
+        rememberCollection()
         finishTrack("stop")
         stopRadio()
         resetQueueContinuation()
@@ -2157,6 +2275,32 @@ class PlayerController(
         }
     }
 
+    internal fun canMoveRadioEntry(target: Int, distance: Int): Boolean {
+        val destination = target + distance
+        val endOfManual = playNextThrough ?: index
+        return destination > index && destination in queue.indices &&
+            (target <= endOfManual) == (destination <= endOfManual)
+    }
+
+    internal fun editRadioQueue(entries: List<Track>, target: Int, move: Int? = null) = playback {
+        if (queue !== entries || target <= index || target !in queue.indices || !radioActive) return@playback
+        if (move != null && !canMoveRadioEntry(target, move)) return@playback
+        val endOfManual = playNextThrough ?: index
+        discardPreparedTrack()
+        queue = queue.toMutableList().apply {
+            val track = removeAt(target)
+            if (move != null) add(target + move, track)
+        }
+        if (move == null) {
+            if (target <= endOfManual) playNextThrough = (endOfManual - 1).takeIf { it > index }
+            continuationStart = continuationStart?.let {
+                (if (target < it) it - 1 else it).takeIf { start -> start in queue.indices }
+            }
+        }
+        heardEntries.keys.removeAll { it >= minOf(target, target + (move ?: 0)) }
+        requestQueueSave()
+    }
+
     private suspend fun finishTrack(action: String, finalState: AudioState? = null) {
         if (finalState == null) sampleListening() else listeningPass?.sample(finalState)
         finishListening(action)
@@ -2185,13 +2329,18 @@ class PlayerController(
         radioIssue = null
         radioActive = false
         radioBatch = null
+        station = null
+        stationReasons = emptyMap()
         stationHeard.clear()
     }
 
     internal fun endRadio() = playback {
+        cancelStationStart()
+        cancelQueueContinuation()
         queueFinished = queueFinished || waitingForRadio
         stopRadio()
         queueEndAction = QueueEndAction.Stop
+        requestQueueSave()
     }
 
     private fun cancelQueueContinuation() {
@@ -2209,6 +2358,8 @@ class PlayerController(
         continuationStart = null
         continuationKind = null
         playNextThrough = null
+        listeningCollection = null
+        radioUndo = null
     }
 
     internal fun setQueueEndAction(action: QueueEndAction) = playback {
@@ -2229,7 +2380,7 @@ class PlayerController(
     private suspend fun loadQueueContinuation(action: QueueEndAction) {
         if (action == QueueEndAction.Stop || continuationFetch != null) return
         val connection = client ?: return
-        if (action == QueueEndAction.Radio && (offline || music.library.radioSeed == current?.id)) {
+        if (action == QueueEndAction.Radio && (offline || music.library.radioSeed == current?.id || radioActive)) {
             if (continueWithCachedRadio()) return
         }
         if (offline && action == QueueEndAction.Radio) {
@@ -2243,6 +2394,7 @@ class PlayerController(
         val finishedAt = index
         val lastTrack = current ?: return
         val heardInQueue = queueListening
+        val continuingStation = station
         val recentTracks = queue.takeLast(30).map { it.id }.toSet()
         val wasOffline = offline
         val emptyMessage = when (action) {
@@ -2259,12 +2411,14 @@ class PlayerController(
                 withTimeoutOrNull(12_000) {
                     if (action == QueueEndAction.Radio) {
                         val heardIds = heardInQueue.map { it.id }.toSet()
-                        val batch = SonicClient(connection).startRadio(
+                        val batch = if (continuingStation != null && continuingStation.key != RadioStation.Queue.key) {
+                            fetchStation(connection, continuingStation, heardInQueue, count = 18)
+                        } else SonicClient(connection).startRadio(
                             Uuid.random().toString(), played = heardInQueue, count = 18,
                         )
                         batch.entry.filter {
                             it.id != lastTrack.id && it.id !in heardIds &&
-                                (lastTrack.albumId == null || it.albumId != lastTrack.albumId)
+                                (continuingStation != null || lastTrack.albumId == null || it.albumId != lastTrack.albumId)
                         }.also { station = batch.copy(entry = it) }
                     } else {
                         val available = if (wasOffline) music.library.playableTracks.shuffled()
@@ -2299,6 +2453,10 @@ class PlayerController(
                 stopRadio()
                 radioBatch = station
                 radioActive = station != null
+                this@PlayerController.station =
+                    (continuingStation ?: RadioStation.Queue.copy(trackId = lastTrack.id, cover = lastTrack.coverArt))
+                        .takeIf { radioActive }
+                rememberStationReasons(station)
                 if (continuationKind != action || continuationStart == null) continuationStart = queue.size
                 continuationKind = action
                 queue = queue + entries
@@ -2312,24 +2470,41 @@ class PlayerController(
     }
 
     private suspend fun continueWithCachedRadio(): Boolean {
+        val library = music.library
+        val active = station
+        val reserveMatches = if (active == null || active.key == RadioStation.Queue.key) library.radioReserveStation == null ||
+            active?.matches(library.radioReserveStation) == true else active.matches(library.radioReserveStation)
         val queued = queue.mapTo(mutableSetOf(), Track::id)
-        val reserved = music.library.readyRadio.filter { it.id !in queued }
-        val ready = if (reserved.isNotEmpty() || !offline) reserved
-            else cacheWindow(emptyList(), music.library.playableTracks.filter { it.id !in queued }, music.preferences.upcomingMinutes)
+        val reserved = if (reserveMatches) library.readyRadio.filter { it.id !in queued && canPlayFromCache(it) }
+            else emptyList()
+        val alternatives = if (!offline || reserved.isNotEmpty()) emptyList() else
+            library.playableTracks.filter { it.id !in queued && canPlayFromCache(it) && it.ratingValue != 1 }
+        val ready = reserved.ifEmpty { cacheWindow(emptyList(), alternatives, music.preferences.upcomingMinutes) }
         if (ready.isEmpty()) return false
-        continuationStart = queue.size
+        if (continuationStart == null && active == null) continuationStart = queue.size
         continuationKind = QueueEndAction.Radio
         index = queue.size
         queue = queue + ready
         position = 0
-        radioActive = false
+        station = active ?: RadioStation.Queue.copy(trackId = library.radioSeed, cover = current?.coverArt)
+        radioActive = true
         shuffle = false
         shuffledQueue = false
         startCurrent(source = "radio")
         return true
     }
 
-    internal fun playCachedRadio() = play(music.library.readyRadio)
+    private fun RadioStation.matches(other: RadioStation?) =
+        other != null && key == other.key && variety == other.variety && artistGap == other.artistGap &&
+            preset == other.preset && referenceTrackIds == other.referenceTrackIds
+
+    internal fun cachedStationTracks(requested: RadioStation): List<Track> {
+        val library = music.library
+        return if (requested.matches(library.radioReserveStation)) library.readyRadio.filter(::canPlayFromCache)
+        else if (requested.key == RadioStation.Personal.key) {
+            (library.readyRadio + library.playableTracks).distinctBy(Track::id).filter(::canPlayFromCache)
+        } else emptyList()
+    }
 
     internal fun shuffleCachedMusic() = play(music.library.playableTracks.shuffled(), shuffled = true)
 
@@ -2344,30 +2519,198 @@ class PlayerController(
         }
     }
 
-    internal fun radioHistory() = heard.toList()
+    private fun cancelStationStart() {
+        stationRequest?.cancel()
+        stationRequest = null
+        startingStation = null
+        stationStartIssue = null
+    }
+
+    internal fun startStation(
+        requested: RadioStation = RadioStation.Personal,
+        keepCurrent: Boolean = false,
+        steer: Boolean = false,
+        feedback: Int? = null,
+    ) {
+        val connection = client ?: return
+        val owner = activeSession ?: return
+        val origin = listeningSession
+        val originalStation = station
+        val anchor = current?.id.takeIf { keepCurrent }
+        val useCache = offline || !queueRadioAvailable
+        val onlineRequest = if (requested.key == RadioStation.Queue.key)
+            requested.copy(trackId = requested.trackId ?: current?.id) else requested
+        val observations = heard.toList()
+        cancelStationStart()
+        startingStation = requested
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            val requestJob = currentCoroutineContext().job
+            var disconnected = false
+            try {
+                val batch = try {
+                    if (useCache) null else withTimeoutOrNull(15.seconds) {
+                        fetchStation(connection, onlineRequest, observations, count = 6,
+                            feedbackTrack = anchor.takeIf { feedback != null }, feedback = feedback)
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    disconnected = unreachable(failure)
+                    null
+                }
+                playback {
+                    if (activeSession != owner || client !== connection || listeningSession != origin ||
+                        stationRequest !== requestJob || steer && station != originalStation ||
+                        keepCurrent && current?.id != anchor) {
+                        return@playback
+                    }
+                    val cached = if (useCache || offline || disconnected) cachedStationTracks(requested) else emptyList()
+                    if (batch?.entry.isNullOrEmpty() && cached.isEmpty()) {
+                        stationStartIssue = if (useCache) "No music from this station is ready offline."
+                            else "Couldn't start radio. Try again."
+                    } else {
+                        if (disconnected && !offline) enterOffline()
+                        val readyBatch = batch?.takeUnless { offline }
+                        val entries = readyBatch?.entry?.takeIf { it.isNotEmpty() } ?: cached
+                        applyStation(readyBatch, entries, onlineRequest, anchor, steer, cachedOnly = useCache)
+                    }
+                }.join()
+            } finally {
+                if (stationRequest === requestJob) {
+                    stationRequest = null
+                    startingStation = null
+                }
+            }
+        }
+        stationRequest = job
+        job.start()
+    }
+
+    private suspend fun fetchStation(
+        connection: OpenSubsonicClient, requested: RadioStation, played: List<SonicPlayedTrack>, count: Int,
+        feedbackTrack: String? = null, feedback: Int? = null,
+    ): SonicRadioBatch {
+        val api = SonicClient(connection)
+        val requestId = Uuid.random().toString()
+        return when {
+            stationFeedbackAvailable && (requested.preset != null || feedbackTrack != null || requested.referenceTrackIds.size > 1) ->
+                api.startTunedRadio(requestId, requested.trackId, requested.artistId, requested.variety.ordinal,
+                    requested.artistGap, played, count, requested.preset, feedbackTrack, feedback, requested.referenceTrackIds)
+            "sparrowCustomRadio" in capabilities ->
+                api.startCustomRadio(requestId, requested.trackId, requested.artistId, requested.variety.ordinal,
+                requested.artistGap, played, count)
+            else -> api.startRadio(requestId, requested.trackId, played, count)
+        }
+    }
+
+    internal fun saveStation(requested: RadioStation, name: String) {
+        val saved = requested.copy(customName = name.trim().take(80).ifBlank { null })
+        updateHome { it.copy(savedStations = (listOf(saved) + it.savedStations.filterNot { it.key == saved.key }).take(24)) }
+        if (station?.key == saved.key) station = saved
+    }
+
+    internal fun removeSavedStation(requested: RadioStation) =
+        updateHome { it.copy(savedStations = it.savedStations.filterNot { saved -> saved.key == requested.key }) }
 
     internal fun playStation(connection: OpenSubsonicClient, batch: SonicRadioBatch, playingSeed: String?) = playback {
         if (client !== connection || offline || batch.entry.isEmpty()) return@playback
+        applyStation(batch, batch.entry, RadioStation.Personal, playingSeed, steer = false)
+    }
+
+    private suspend fun applyStation(
+        batch: SonicRadioBatch?, entries: List<Track>, requested: RadioStation, playingSeed: String?, steer: Boolean,
+        cachedOnly: Boolean = false,
+    ) {
+        val keepSeed = playingSeed != null && current?.id == playingSeed && loaded && !queueFinished
+        val keepThrough = if (keepSeed) {
+            if (steer) maxOf(index, playNextThrough ?: index) else index
+        } else -1
+        val prefix = queue.take(keepThrough + 1)
+        val alreadyQueued = prefix.drop(index).mapTo(mutableSetOf(), Track::id)
+        val recommendations = entries.filter { it.id !in alreadyQueued }
+        if (recommendations.isEmpty()) {
+            stationStartIssue = "No different tracks found for this station."
+            return
+        }
+        val previous = RadioUndo(queue, playbackSnapshot(), listeningSession)
+        val undoBeforeTuning = radioUndo
         discardPreparedTrack()
-        val keepSeed = playingSeed != null && current?.id == playingSeed && loaded
+        if (!steer) rememberCollection()
         if (!keepSeed) finishTrack("skip")
         stopRadio()
         resetQueueContinuation()
+        if (steer) {
+            radioUndo = undoBeforeTuning
+            playNextThrough = previous.checkpoint.playNextThrough
+            repeatMode = previous.checkpoint.repeat
+        } else repeatMode = 0
         shuffle = false
         shuffledQueue = false
-        repeatMode = 0
+        station = requested
         radioBatch = batch
+        rememberStationReasons(batch)
         radioActive = true
-        listeningSession = Uuid.random().toString()
+        if (!steer) {
+            listeningSession = Uuid.random().toString()
+            if (previous.queue.isNotEmpty()) {
+                val undo = previous.copy(session = listeningSession)
+                radioUndo = undo
+                scope.launch {
+                    delay(12.seconds)
+                    if (radioUndo === undo) radioUndo = null
+                }
+            }
+        }
+        queueEndAction = QueueEndAction.Radio
         if (keepSeed) heardEntries.keys.removeAll { it > index } else heardEntries.clear()
+        queue = prefix + recommendations
+        updateHome { it.copy(stations = (listOf(requested) + it.stations.filterNot { old -> old.key == requested.key }).take(8)) }
         if (!keepSeed) {
-            queue = batch.entry
             index = 0
             position = 0
-            startCurrent()
-        } else {
-            // Replace the upcoming queue only; keep the currently loaded audio uninterrupted.
-            queue = queue.take(index + 1) + batch.entry
+            startCurrent(cachedOnly = cachedOnly)
+        }
+        requestQueueSave()
+    }
+
+    internal fun undoRadio() = playback {
+        val undo = radioUndo?.takeIf { canUndoRadio } ?: return@playback
+        val saved = undo.checkpoint
+        val keepSeed = loaded && current?.id == undo.queue.getOrNull(saved.index)?.id
+        cancelStationStart()
+        discardPreparedTrack()
+        if (!keepSeed) finishTrack("stop")
+        stopRadio()
+        resetQueueContinuation()
+        queue = undo.queue
+        index = saved.index
+        shuffle = saved.shuffle
+        repeatMode = saved.repeat
+        queueEndAction = saved.queueEndAction ?: music.preferences.queueEndAction
+        queueFinished = saved.queueFinished
+        queueListening = saved.queueListening
+        continuationStart = saved.continuationStart
+        continuationKind = saved.continuationKind
+        playNextThrough = saved.playNextThrough
+        listeningCollection = saved.collection
+        station = saved.station
+        stationReasons = saved.stationReasons
+        radioBatch = saved.stationId?.let { id -> saved.stationRevision?.let { SonicRadioBatch(id, it) } }
+        radioActive = station != null
+        pendingRefill = saved.radioRefill
+        stationHeard.addAll(saved.stationHeard)
+        if (!keepSeed) {
+            position = saved.position
+            listenedMs = saved.listenedMs
+            submitted = saved.submitted
+            playStarted = saved.playStarted
+            resumePending = playStarted > 0 && !saved.queueFinished
+            if (saved.playing && !saved.queueFinished) startCurrent(resume = resumePending) else {
+                audio.stop()
+                loaded = false
+                playing = false
+                updatePlaybackClock(false)
+            }
         }
         requestQueueSave()
     }
@@ -2378,7 +2721,7 @@ class PlayerController(
     }
 
     private suspend fun fetchRadio(
-        connection: OpenSubsonicClient, batch: SonicRadioBatch, refill: Refill,
+        connection: OpenSubsonicClient, batch: SonicRadioBatch, refill: SavedRadioRefill,
     ): SonicRadioBatch? {
         var backoff = 1
         while (radioBatch === batch && client === connection && !offline) {
@@ -2392,8 +2735,22 @@ class PlayerController(
                 val transient = unreachable(failure) || failure is HttpRequestTimeoutException ||
                     failure is HttpFailure && (failure.status == 408 || failure.status == 429 || failure.status in 500..599)
                 if (!transient) {
-                    radioIssue = "Could not load more radio tracks. ${safeError(failure)}"
+                    radioIssue = "Couldn't load more radio tracks."
                     return null
+                }
+                if (waitingForRadio && playing && unreachable(failure) && music.library.copies.isNotEmpty()) {
+                    playback {
+                        if (radioBatch === batch && client === connection && waitingForRadio && playing) {
+                            waitingForRadio = false
+                            enterOffline()
+                            if (!sleepPreventsContinuation && continueWithCachedRadio()) return@playback
+                            playing = false
+                            queueFinished = true
+                            queueEndMessage = "No more radio tracks are ready offline."
+                            requestQueueSave()
+                        }
+                    }.join()
+                    if (offline) return null
                 }
                 delay(backoff.seconds)
                 if (!playing) return null // Resuming playback reuses the frozen refill.
@@ -2412,10 +2769,13 @@ class PlayerController(
             val meanSeconds = batch.entry.map { it.duration.takeIf { seconds -> seconds > 0 } ?: 180 }
                 .average().toInt().coerceAtLeast(1)
             val room = (6 - (queue.lastIndex - index)).coerceIn(1, 6)
-            Refill(stationHeard.toList(), (1 + 480 / meanSeconds).coerceIn(2, 6).coerceAtMost(room))
+            SavedRadioRefill(stationHeard.toList(), (1 + 480 / meanSeconds).coerceIn(2, 6).coerceAtMost(room))
         }.also {
-            pendingRefill = it
-            stationHeard.clear()
+            if (pendingRefill == null) {
+                pendingRefill = it
+                stationHeard.clear()
+                activeSession?.let { owner -> sessionStore?.savePlayback(owner, queue, playbackSnapshot()) }
+            }
         }
         radioFetch = scope.launch {
             val next = fetchRadio(connection, batch, refill) ?: return@launch
@@ -2432,6 +2792,7 @@ class PlayerController(
                 } else {
                     queue = queue + next.entry
                     radioBatch = next
+                    rememberStationReasons(next)
                     pendingRefill = null
                     if (waitingForRadio) {
                         waitingForRadio = false
@@ -2450,7 +2811,7 @@ class PlayerController(
         }
     }
 
-    private suspend fun startCurrent(resume: Boolean = false, source: String = queueSource) {
+    private suspend fun startCurrent(resume: Boolean = false, source: String = queueSource, cachedOnly: Boolean = false) {
         cancelQueueContinuation()
         queueFinished = false
         queueEndMessage = null
@@ -2468,7 +2829,7 @@ class PlayerController(
         audio.volume(volume)
         val previous = requireNotNull(client)
         try {
-            if (offline) {
+            if (offline || cachedOnly) {
                 if (!loadOfflineCurrent()) return
             } else loadCurrent(track)
         } catch (e: CancellationException) {
@@ -2865,7 +3226,14 @@ class PlayerController(
 
     internal val canSkipNext: Boolean
         get() = current != null && (index < queue.lastIndex || repeatMode == 1 ||
-            radioActive && repeatMode == 0 && !offline)
+            radioActive && repeatMode == 0 && (queueRadioAvailable || hasUnplayedCache()))
+
+    private fun hasUnplayedCache(): Boolean {
+        val queued = queue.mapTo(mutableSetOf(), Track::id)
+        return music.library.copies.values.any {
+            it.track.id !in queued && it.track.ratingValue != 1 && canPlayFromCache(it.track)
+        }
+    }
     internal val canSkipPrevious: Boolean
         get() = current != null && (index > 0 || repeatMode == 1)
 
@@ -2934,7 +3302,8 @@ class PlayerController(
                                 index == queue.lastIndex)))
         if (!automatic && !canSkipNext) return
         finishTrack(if (automatic) "complete" else "skip")
-        if (radioActive && index == queue.lastIndex && repeatMode == 0 && !offline) {
+        if (radioBatch != null && index == queue.lastIndex && repeatMode == 0 && !offline) {
+            if (!stopAfter && !keepPaused && continueWithCachedRadio()) return
             if (!waitingForRadio) {
                 audio.stop()
                 loaded = false
@@ -2955,7 +3324,9 @@ class PlayerController(
             moveToFollowingTrack(target, randomized)
             position = 0
             if (!stopAfter) playSelectedEntry(keepPaused)
-        } else if (automatic) {
+        } else if (automatic || radioActive && !keepPaused) {
+            rememberCollection(completed = true)
+            listeningCollection = null
             position = 0
             queueFinished = true
             if (!stopAfter) {
@@ -3089,8 +3460,8 @@ class PlayerController(
         val saved = navigationSnapshot()
         offline = true
         tabStacks.clear()
-        showPage("Library")
-        activeTab = "Library"
+        showPage("Home")
+        activeTab = "Home"
         history.clear()
         restoreNavigation(saved)
     }
@@ -3113,34 +3484,41 @@ class PlayerController(
     init {
         scope.launch {
             snapshotFlow {
-                val seed = if (radioActive) queue.firstOrNull() else queue.lastOrNull()
+                val activeStation = station
+                val seed = activeStation?.trackId ?: if (radioActive) queue.firstOrNull()?.id else queue.lastOrNull()?.id
                 val minutes = music.preferences.upcomingMinutes
                 val remaining = queue.asSequence().drop(index.coerceAtLeast(0))
                     .sumOf { it.duration.takeIf { seconds -> seconds > 0 } ?: 180 }
                 val missing = (minutes * 60L - remaining + position / 1_000).coerceAtLeast(0)
+                val library = music.library
+                val matched = if (activeStation == null) library.radioReserveStation == null
+                    else activeStation.matches(library.radioReserveStation)
+                val reserveIsLow = if (matched && library.radioSeed == seed) {
+                    val queued = queue.mapTo(mutableSetOf(), Track::id)
+                    library.radioReserve.filterNot { it.id in queued }.sumOf { it.duration.toLong().coerceAtLeast(0) } <
+                        minOf(missing, 20 * 60L)
+                } else true
                 if (seed != null && playing && queueRadioAvailable && !deferTransfers && !restoring &&
                     profile?.downloadRole == true && !music.preferences.pauseTransfers &&
                     music.preferences.cacheMiB > 0 && repeatMode == 0 &&
-                    queueEndAction == QueueEndAction.Radio && missing > 0 &&
-                    music.library.radioSeed != seed.id
-                ) client?.let { Triple(it, seed.id, minutes) } else null
+                    queueEndAction == QueueEndAction.Radio && missing > 0 && reserveIsLow
+                ) client?.let { Triple(it, seed, activeStation) } else null
             }.collectLatest { request ->
                 if (request == null) return@collectLatest
-                val (connection, seed, minutes) = request
+                val (connection, seed, activeStation) = request
                 delay(5.seconds)
                 if (music.preferences.unmeteredOnly && MediaFiles.metered()) return@collectLatest
-                val requestId = Uuid.random().toString()
+                val minutes = music.preferences.upcomingMinutes
                 try {
                     val queued = queue.mapTo(mutableSetOf(), Track::id)
                     val reserve = withTimeoutOrNull(15.seconds) {
-                        SonicClient(connection).startRadio(
-                            requestId, seedId = seed, played = queueListening,
-                            count = (minutes / 3 + 10).coerceIn(12, 180),
-                        ).entry.filter { it.id !in queued }
+                        fetchStation(connection, activeStation ?: RadioStation.Queue.copy(trackId = seed),
+                            queueListening, count = (minutes / 3 + 10).coerceIn(12, 180))
+                            .entry.filter { it.id !in queued }
                     }.orEmpty()
-                    val currentSeed = if (radioActive) queue.firstOrNull() else queue.lastOrNull()
-                    if (reserve.isNotEmpty() && client === connection && currentSeed?.id == seed) {
-                        music.saveRadioReserve(seed, cacheWindow(emptyList(), reserve, minutes))
+                    val currentSeed = station?.trackId ?: if (radioActive) queue.firstOrNull()?.id else queue.lastOrNull()?.id
+                    if (reserve.isNotEmpty() && client === connection && currentSeed == seed && station == activeStation) {
+                        music.saveRadioReserve(seed, cacheWindow(emptyList(), reserve, minutes), activeStation)
                     }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
@@ -3292,30 +3670,18 @@ class PlayerController(
                             ) {
                                 submitted = true
                                 val connection = client
-                                val started = playStarted
-                                scope.launch {
-                                    try {
+                                 val started = playStarted
+                                 val playContext = currentStation?.name ?: listeningCollection?.title
+                                 scope.launch {
+                                     try {
+                                        if (client !== connection) return@launch
+                                        mergeRecentPlays(listOf(RecentPlay(started, track.title, track.artist, track.album,
+                                            track, track.sparrowRomanizedArtist)), playContext?.let { started to it })
                                         if (offline) {
                                             music.listened(track.id, started)
                                             return@launch
                                         }
                                         connection?.scrobble(track.id, started)
-                                        if (
-                                            client == connection &&
-                                                "sparrowExperience" in capabilities
-                                        )
-                                            recentPlays =
-                                                (listOf(
-                                                        RecentPlay(
-                                                            started,
-                                                            track.title,
-                                                            track.artist,
-                                                            track.album,
-                                                            track,
-                                                        )
-                                                    ) + recentPlays)
-                                                    .sortedByDescending { it.playedAt }
-                                                    .take(20)
                                     } catch (cancelled: CancellationException) {
                                         throw cancelled
                                     } catch (failure: Exception) {
@@ -3496,6 +3862,7 @@ class PlayerController(
         waveformCache.clear()
         work?.cancelAndJoin()
         playbackLock.withLock {
+            cancelStationStart()
             finishTrack("stop")
             withTimeoutOrNull(2000) { flushListening() }
             val session = client?.takeIf {
@@ -3570,8 +3937,8 @@ class PlayerController(
                     moreAlbums = false
                     history.clear()
                     tabStacks.clear()
-                    mixes = emptyList()
-                    recentPlays = emptyList()
+                    home = SavedHome()
+                    recentlyAdded = emptyList()
                     overview = null
                     tracks = emptyList()
                     genres = emptyList()
@@ -3591,8 +3958,8 @@ class PlayerController(
         try {
             work?.cancelAndJoin()
             playbackLock.withLock {
+                cancelStationStart()
                 cancelQueueContinuation()
-                stopRadio()
                 finishTrack("stop")
                 withTimeoutOrNull(2000) { flushListening() }
                 if (loaded) {
@@ -3611,6 +3978,7 @@ class PlayerController(
                 // Closing is not signing out. Capture the live position before stopping
                 // the engine, and keep the local state and keyring entry for relaunch.
                 persistNow()
+                stopRadio()
                 try {
                     save()
                 } finally {

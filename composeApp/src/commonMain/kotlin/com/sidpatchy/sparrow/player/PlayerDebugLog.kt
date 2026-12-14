@@ -179,7 +179,7 @@ internal class PlayerDebugLog {
     fun navigation(page: String) {
         val screen = when (page) {
             "Home", "Library", "Albums", "Album", "Artist", "Artists", "Playlist", "Playlists",
-            "Tracks", "Favourites", "Search", "Downloads", "Settings", "Account", "Source",
+            "Tracks", "Favourites", "Search", "Downloads", "Settings", "Account", "Source", "Recent Plays",
             "Playback", "Appearance", "Downloads & Cache", "About", "Debug log", "Server",
             "Compilations", "Soundtracks", "Album Genres", "Artist Genres", "Import from Plex" -> page
             in chartPages, in playerSettingsPages, in serverSettingsPages -> page

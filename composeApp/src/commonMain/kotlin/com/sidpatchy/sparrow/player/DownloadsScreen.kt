@@ -330,11 +330,6 @@ internal fun DownloadsPage(c: PlayerController) {
                     if (c.offlineQueueMs > 0) "${offlineTime(c.offlineQueueMs)} of your queue ready" else "Continue with the next cached track",
                 ) { c.resumeCachedQueue() }
             }
-            if (media.readyRadio.isNotEmpty()) {
-                MenuAction("Offline Radio", Res.drawable.ic_play_arrow, "Based on your recent listening") {
-                    c.playCachedRadio()
-                }
-            }
             MenuAction("Shuffle cached music", Res.drawable.ic_shuffle, "${media.copies.size} tracks on this device") {
                 c.shuffleCachedMusic()
             }

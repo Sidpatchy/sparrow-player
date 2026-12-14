@@ -2,6 +2,7 @@ package com.sidpatchy.sparrow.player
 
 import com.sidpatchy.sparrow.extensions.SonicListeningEvent
 import com.sidpatchy.sparrow.extensions.SonicPlayedTrack
+import com.sidpatchy.sparrow.extensions.RecentPlay
 import com.sidpatchy.sparrow.opensubsonic.LyricsList
 import com.sidpatchy.sparrow.opensubsonic.Track
 import kotlin.io.encoding.Base64
@@ -74,6 +75,25 @@ internal data class SavedPlayback(
     val continuationStart: Int? = null,
     val continuationKind: QueueEndAction? = null,
     val playNextThrough: Int? = null,
+    val station: RadioStation? = null,
+    val stationId: String? = null,
+    val stationRevision: Long? = null,
+    val stationReasons: Map<String, String> = emptyMap(),
+    val radioRefill: SavedRadioRefill? = null,
+    val stationHeard: List<SonicPlayedTrack> = emptyList(),
+    val collection: ListeningCollection? = null,
+)
+
+@Serializable
+internal data class SavedRadioRefill(val observations: List<SonicPlayedTrack>, val count: Int)
+
+@Serializable
+internal data class SavedHome(
+    val plays: List<RecentPlay> = emptyList(),
+    val playContexts: Map<Long, String> = emptyMap(),
+    val stations: List<RadioStation> = emptyList(),
+    val savedStations: List<RadioStation> = emptyList(),
+    val collections: List<CollectionResume> = emptyList(),
 )
 
 @Serializable
@@ -136,6 +156,16 @@ internal class PlayerSessionStore(private val storage: PlayerStorage) {
         .isSuccess
 
     fun connection(): SavedConnection? = read("connection")
+
+    private fun homeKey(identity: SavedConnection) = key(identity, "home:${identity.serverId}")
+
+    fun home(identity: SavedConnection): SavedHome = runCatching {
+        storage.readShared(homeKey(identity))?.let { json.decodeFromString<SavedHome>(it) }
+    }.getOrNull() ?: SavedHome()
+
+    fun saveHome(identity: SavedConnection, home: SavedHome) {
+        runCatching { storage.writeShared(homeKey(identity), json.encodeToString(home)) }
+    }
 
     fun debugLog() = storage.read("debugLog")
 
@@ -412,6 +442,7 @@ internal class PlayerSessionStore(private val storage: PlayerStorage) {
             }
         }
         for (part in listOf("consent", "outbox")) runCatching { storage.remove(diagnosticKey(connection, part)) }
+        runCatching { storage.remove(homeKey(connection)) }
         runCatching { storage.remove("connection") }
         for (part in listOf("navigation", "offlineNavigation", "queue", "playback")) runCatching {
             storage.remove(key(connection, part))

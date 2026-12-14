@@ -55,7 +55,6 @@ import com.sidpatchy.sparrow.opensubsonic.*
 import com.sidpatchy.sparrow.sparrow_player.generated.resources.*
 import kotlin.math.abs
 import kotlin.math.roundToLong
-import kotlin.time.Clock
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.Mutex
@@ -679,9 +678,9 @@ private fun Header(c: PlayerController) {
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-            if (c.page == "Home")
+            if (c.page == "Home" && c.offline)
                 Text(
-                    "on ${c.client?.baseUrl?.substringAfter("://")?.substringBefore('/')}",
+                    "Offline",
                     fontSize = 12.sp,
                     color = Muted,
                 )
@@ -804,11 +803,17 @@ private fun BrowsePage(c: PlayerController, client: OpenSubsonicClient) {
         c.selectedPlaylist != null ->
             c.selectedPlaylist?.let { list ->
                 Column {
-                    DownloadButton(c, "playlist:${list.id}", list.name, list.entry)
-                    TrackList(c, client, list.entry)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        DownloadButton(c, "playlist:${list.id}", list.name, list.entry)
+                        if (c.queueRadioAvailable) RadioStation.fromCollection(ListeningCollection.playlist(list), list.entry)?.let { station ->
+                            TextButton(onClick = { c.startStation(station) }) { Text("Playlist radio") }
+                        }
+                    }
+                    TrackList(c, client, list.entry, playlist = list)
                 }
             }
-        c.page == "Home" -> Home(c, client)
+        c.page == "Home" -> HomeScreen(c, client)
+        c.page == "Recent Plays" -> RecentPlaysScreen(c, client)
         c.page == "Library" -> Library(c)
         c.page == "Artists" -> Artists(c, client)
         c.page == "Playlists" ->
@@ -857,150 +862,6 @@ private fun Section(title: String, action: (() -> Unit)? = null) {
             Symbol(Res.drawable.ic_chevron_right, title, Modifier.size(18.dp), tint = Muted)
     }
     HorizontalDivider(Modifier.padding(horizontal = 15.dp), color = Color.White.copy(alpha = .14f))
-}
-
-@Composable
-private fun Home(c: PlayerController, client: OpenSubsonicClient) {
-    var radioOpen by remember { mutableStateOf(false) }
-    if (radioOpen) RadioSheet(c, client, null) { radioOpen = false }
-    LazyColumn(Modifier.fillMaxSize(), state = remember { LazyListState() }, contentPadding = browseContentPadding()) {
-        if ("sparrowSonicDiscovery" in c.capabilities && !c.offline) {
-            item {
-                Entry("Radio", "Build a station and preview the next tracks", { radioOpen = true })
-            }
-        }
-        item { Section("MIXES FOR YOU") }
-        item {
-            if (c.mixes.isEmpty())
-                Text("Play music to discover mixes.", Modifier.padding(15.dp), color = Muted)
-            else
-                LazyRow(
-                    state = remember { LazyListState() },
-                    contentPadding = PaddingValues(15.dp, 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(15.dp),
-                ) {
-                    items(c.mixes) { album ->
-                        Column(Modifier.width(230.dp).clickable { c.playMix(album) }) {
-                            Box(
-                                Modifier.height(144.dp)
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(4.dp))
-                            ) {
-                                Art(client, album.coverArt, Modifier.fillMaxSize())
-                                Box(
-                                    Modifier.fillMaxSize()
-                                        .background(
-                                            Brush.verticalGradient(
-                                                listOf(
-                                                    Color.Transparent,
-                                                    Color.Black.copy(alpha = .73f),
-                                                )
-                                            )
-                                        )
-                                )
-                                Text(
-                                    "${album.displayArtist} Mix",
-                                    fontSize = 17.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.align(Alignment.BottomStart).padding(12.dp),
-                                )
-                            }
-                            Text(
-                                "${album.displayArtist}, ${album.name}",
-                                fontSize = 14.sp,
-                                color = TextPrimary.copy(alpha = .86f),
-                                modifier = Modifier.fillMaxWidth().padding(top = 7.dp),
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                }
-        }
-        item {
-            Spacer(Modifier.height(16.dp))
-            Section("RECENT PLAYS")
-        }
-        if (c.recentPlays.isEmpty())
-            item {
-                Text(
-                    "Your listening history will appear here.",
-                    Modifier.padding(15.dp),
-                    color = Muted,
-                )
-            }
-        items(c.recentPlays) { play ->
-            val track = play.track
-            Row(
-                Modifier.fillMaxWidth()
-                    .clickable(enabled = track != null) { track?.let { c.play(listOf(it)) } }
-                    .heightIn(min = 59.dp)
-                    .padding(horizontal = 15.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                Art(
-                    client,
-                    track?.coverArt,
-                    Modifier.size(46.dp).clip(RoundedCornerShape(3.dp)),
-                )
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        play.title ?: track?.title ?: "Unknown track",
-                        fontSize = 16.sp,
-                        lineHeight = 19.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        (if (LocalRomanizedArtists.current) play.sparrowRomanizedArtist else null)
-                            ?: play.artist ?: track?.displayArtist.orEmpty(),
-                        fontSize = 14.sp,
-                        lineHeight = 17.sp,
-                        color = Muted,
-                        maxLines = 1,
-                    )
-                    Text(
-                        relativeTime(play.playedAt),
-                        fontSize = 13.sp,
-                        lineHeight = 15.sp,
-                        color = Muted.copy(alpha = .7f),
-                    )
-                }
-                if (track != null)
-                    Control(Res.drawable.ic_play_arrow, "Play ${track.title}") {
-                        c.play(listOf(track))
-                    }
-            }
-        }
-        item {
-            Spacer(Modifier.height(12.dp))
-            Section("RECENTLY ADDED")
-        }
-        item {
-            LazyRow(
-                state = remember { LazyListState() },
-                contentPadding = PaddingValues(15.dp, 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(15.dp),
-            ) {
-                items(c.albums.distinctBy { it.sparrowAlbumGroupId ?: it.id }) { album ->
-                    AlbumTile(c, client, album, Modifier.width(150.dp))
-                }
-            }
-        }
-    }
-}
-
-private fun relativeTime(time: Long): String {
-    val minutes = ((Clock.System.now().toEpochMilliseconds() - time) / 60000).coerceAtLeast(0)
-    return when {
-        minutes < 1 -> "Just now"
-        minutes < 60 -> "$minutes min ago"
-        minutes < 1440 -> "${minutes/60} hr ago"
-        else -> "${minutes/1440} days ago"
-    }
 }
 
 @Composable
@@ -1185,7 +1046,7 @@ private fun Albums(c: PlayerController, client: OpenSubsonicClient) {
 }
 
 @Composable
-private fun AlbumTile(
+internal fun AlbumTile(
     c: PlayerController,
     client: OpenSubsonicClient,
     album: Album,
@@ -1307,7 +1168,7 @@ private fun ArtistDetail(c: PlayerController, client: OpenSubsonicClient, artist
                         Control(Res.drawable.ic_playlist_add, "Add artist to queue") {
                             c.playArtists(listOf(artist), enqueue = true)
                         }
-                        if (c.canEditMetadata)
+                        if (c.canEditMetadata || c.queueRadioAvailable && "sparrowCustomRadio" in c.capabilities)
                             Control(Res.drawable.ic_more_vert, "Artist actions") {
                                 artistMenu = true
                             }
@@ -1363,13 +1224,20 @@ private fun ArtistDetail(c: PlayerController, client: OpenSubsonicClient, artist
     if (artistMenu) {
         val target = MetadataTarget("artist", artist.id, artist.displayName, coverArt = artist.coverArt)
         ContextSheet(artist.displayName, { artistMenu = false }) {
-            MenuAction("Edit artist", Res.drawable.ic_settings, next = true) {
-                artistMenu = false
-                c.metadataTarget = target
-            }
-            MenuAction("Change portrait", Res.drawable.ic_person, next = true) {
-                artistMenu = false
-                c.metadataTarget = target.copy(page = MetadataPage.Artwork)
+            if (c.queueRadioAvailable && "sparrowCustomRadio" in c.capabilities)
+                MenuAction("Artist radio", Res.drawable.ic_play_arrow) {
+                    artistMenu = false
+                    c.startStation(RadioStation.fromArtist(artist))
+                }
+            if (c.canEditMetadata) {
+                MenuAction("Edit artist", Res.drawable.ic_settings, next = true) {
+                    artistMenu = false
+                    c.metadataTarget = target
+                }
+                MenuAction("Change portrait", Res.drawable.ic_person, next = true) {
+                    artistMenu = false
+                    c.metadataTarget = target.copy(page = MetadataPage.Artwork)
+                }
             }
             if (c.canFixMetadataMatch)
                 MenuAction("Fix match", Res.drawable.ic_search, next = true) {
@@ -1433,7 +1301,7 @@ private fun AlbumDetail(c: PlayerController, client: OpenSubsonicClient, album: 
                                 hitSize = 50.dp,
                                 iconSize = 34.dp,
                             ) {
-                                c.play(album.song)
+                                c.playAlbum(album)
                             }
                         }
                         Row {
@@ -1442,7 +1310,7 @@ private fun AlbumDetail(c: PlayerController, client: OpenSubsonicClient, album: 
                                 "Shuffle album",
                                 enabled = album.song.isNotEmpty(),
                             ) {
-                                c.play(album.song.shuffled(), shuffled = true)
+                                c.playAlbum(album, shuffled = true)
                             }
                             Control(Res.drawable.ic_more_vert, "Album actions") {
                                 menuOpen = true
@@ -1499,7 +1367,7 @@ private fun AlbumDetail(c: PlayerController, client: OpenSubsonicClient, album: 
                     current = c.current?.id == track.id,
                     playing = c.playing,
                 ) {
-                    c.play(album.song, i)
+                    c.playAlbum(album, i)
                 }
             }
         }
@@ -1534,11 +1402,17 @@ private fun AlbumActions(c: PlayerController, album: Album, dismiss: () -> Unit)
         } else {
             MenuAction("Play", Res.drawable.ic_play_arrow, enabled = hasTracks) {
                 dismiss()
-                c.play(album.song)
+                c.playAlbum(album)
             }
             MenuAction("Shuffle", Res.drawable.ic_shuffle, enabled = hasTracks) {
                 dismiss()
-                c.play(album.song.shuffled(), shuffled = true)
+                c.playAlbum(album, shuffled = true)
+            }
+            if (c.queueRadioAvailable) RadioStation.fromCollection(ListeningCollection.album(album), album.song)?.let { station ->
+                MenuAction("Album radio", Res.drawable.ic_play_arrow) {
+                    dismiss()
+                    c.startStation(station)
+                }
             }
             MenuAction("Add to Queue", Res.drawable.ic_playlist_add, enabled = hasTracks) {
                 dismiss()
@@ -1597,13 +1471,16 @@ private fun AlbumActions(c: PlayerController, album: Album, dismiss: () -> Unit)
 }
 
 @Composable
-private fun TrackList(c: PlayerController, client: OpenSubsonicClient, tracks: List<Track>) {
+private fun TrackList(c: PlayerController, client: OpenSubsonicClient, tracks: List<Track>, playlist: Playlist? = null) {
+    val play: (Int) -> Unit = { if (playlist != null) c.playPlaylist(playlist, it) else c.play(tracks, it) }
     Column {
-        Toolbar(c, { c.play(tracks) }, { c.play(tracks.shuffled(), shuffled = true) }, { c.append(tracks) })
+        Toolbar(c, { play(0) }, {
+            if (playlist != null) c.playPlaylist(playlist, shuffled = true) else c.play(tracks.shuffled(), shuffled = true)
+        }, { c.append(tracks) })
         LazyColumn(state = remember { LazyListState() }, contentPadding = browseContentPadding()) {
             if (c.page == "Favourites" && tracks.isEmpty())
                 item { Text("Tracks rated four or five stars appear here.", Modifier.padding(15.dp), color = Muted) }
-            items(tracks.size) { i -> TrackRow(c, client, tracks[i]) { c.play(tracks, i) } }
+            items(tracks.size) { i -> TrackRow(c, client, tracks[i]) { play(i) } }
             if (!c.offline && c.page == "Tracks" && c.moreTracks) {
                 item {
                     TextButton(c::loadMoreTracks, enabled = !c.busy, modifier = Modifier.fillMaxWidth()) {
@@ -1622,6 +1499,7 @@ private fun TrackRow(
     t: Track,
     showAvailability: Boolean = false,
     allowPlayNext: Boolean = true,
+    queueIndex: Int? = null,
     onClick: () -> Unit,
 ) {
     val time = duration(t.duration * 1000L)
@@ -1679,7 +1557,8 @@ private fun TrackRow(
                 )
             }
         }
-        if (allowPlayNext || c.canEditMetadata) TrackActionsButton(c, t, allowPlayNext = allowPlayNext)
+        if (allowPlayNext || c.canEditMetadata || queueIndex != null)
+            TrackActionsButton(c, t, allowPlayNext = allowPlayNext, queueIndex = queueIndex)
     }
 }
 
@@ -1759,16 +1638,56 @@ private fun AlbumTrackRow(
 }
 
 @Composable
-private fun TrackActionsButton(
+internal fun TrackActionsButton(
     c: PlayerController, track: Track, album: Album? = null, allowPlayNext: Boolean = true,
+    showNavigation: Boolean = false, queueIndex: Int? = null,
 ) {
     var open by remember(track.id) { mutableStateOf(false) }
+    var playlistsOpen by remember(track.id) { mutableStateOf(false) }
     Control(Res.drawable.ic_more_vert, "Track actions: ${track.title}", hitSize = 36.dp) { open = true }
+    if (playlistsOpen) c.client?.let { client ->
+        ContextSheet("Add to Playlist", { playlistsOpen = false }) {
+            PlaylistChoices(c, client, listOf(track)) { playlistsOpen = false }
+        }
+    }
     if (open) ContextSheet(track.title, { open = false }) {
         if (allowPlayNext) {
             MenuAction("Play next", Res.drawable.ic_playlist_add) {
                 open = false
                 c.playNext(track)
+            }
+        }
+        if (c.queueRadioAvailable) MenuAction("Track radio", Res.drawable.ic_play_arrow) {
+            open = false
+            c.startStation(RadioStation.fromTrack(track))
+        }
+        if (showNavigation && !c.offline) {
+            MenuAction("Add to playlist…", Res.drawable.ic_playlist_add, next = true) {
+                open = false
+                playlistsOpen = true
+            }
+            if (track.albumId != null) MenuAction("Go to album", Res.drawable.ic_album, track.album) {
+                open = false
+                c.openTrackAlbum(track)
+            }
+            if (track.artist.isNotBlank()) MenuAction("Go to artist", Res.drawable.ic_person, track.displayArtist) {
+                open = false
+                c.openPlayingArtist(track, fromPlayer = false)
+            }
+        }
+        if (queueIndex != null) {
+            val queue = c.queue
+            MenuAction("Move earlier", null, enabled = c.canMoveRadioEntry(queueIndex, -1)) {
+                open = false
+                c.editRadioQueue(queue, queueIndex, -1)
+            }
+            MenuAction("Move later", null, enabled = c.canMoveRadioEntry(queueIndex, 1)) {
+                open = false
+                c.editRadioQueue(queue, queueIndex, 1)
+            }
+            MenuAction("Remove from queue", Res.drawable.ic_close) {
+                open = false
+                c.editRadioQueue(queue, queueIndex)
             }
         }
         if (c.canEditMetadata) TrackMetadataActions(c, track, album) { open = false }
@@ -2303,7 +2222,7 @@ private fun PlayerPanel(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Spacer(Modifier.height(1.dp))
+                    if (c.currentStation != null) StationLabel(c) else Spacer(Modifier.height(1.dp))
                     Box(Modifier.widthIn(max = 500.dp).fillMaxWidth()) {
                         PlaybackControls(
                             c,
@@ -2332,11 +2251,12 @@ private fun PlayerPanel(
                 } else if (iosPortrait) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Box(Modifier.size(28.dp, 4.dp).background(Muted.copy(alpha = .48f), CircleShape))
-                        Spacer(Modifier.height(12.dp))
+                        if (c.currentStation != null) StationLabel(c) else Spacer(Modifier.height(12.dp))
                         posterContent()
                     }
                 } else {
-                    Spacer(Modifier.height(if (width < 300.dp) 0.dp else 10.dp))
+                    if (c.currentStation != null) StationLabel(c)
+                    else Spacer(Modifier.height(if (width < 300.dp) 0.dp else 10.dp))
                     posterContent()
                 }
                 Box(Modifier.widthIn(max = 500.dp).fillMaxWidth()) {
@@ -2393,9 +2313,10 @@ private fun QueuePanel(
     scrollTracks: Boolean = true,
 ) {
     var tab by c::queueTab
+    var showFullQueue by remember(c.currentStation?.key) { mutableStateOf(false) }
     val related by
-        produceState<Result<List<Track>>?>(null, client, track.id, tab) {
-            if (tab == 2) {
+        produceState<Result<List<Track>>?>(null, client, track.id, tab, c.offline) {
+            if (tab == 2 && !c.offline) {
                 value = null
                 value =
                     try {
@@ -2407,10 +2328,14 @@ private fun QueuePanel(
                     }
             }
         }
+    val station = c.currentStation
+    val hasUpcoming = c.index < c.queue.lastIndex
     Column(modifier.padding(vertical = 8.dp)) {
-        c.radioIssue?.let { message ->
+        c.radioIssue?.takeUnless { hasUpcoming }?.let { message ->
             MenuAction("Retry radio", Res.drawable.ic_play_arrow, message) { c.retryRadio() }
         }
+        if (c.canUndoRadio) TextButton(onClick = { c.undoRadio() }) { Text("Undo radio") }
+        if (tab == 1 && station != null) StationLabel(c, Modifier.padding(horizontal = 8.dp))
         c.queueSyncMessage?.let { Text(it, Modifier.padding(horizontal = 15.dp), color = Muted) }
         if (tab == 1 && c.offlineQueueMs > 0) {
             Text("${offlineTime(c.offlineQueueMs)} ready offline",
@@ -2439,7 +2364,9 @@ private fun QueuePanel(
         val indices =
             when (tab) {
                 0 -> (0 until c.index).toList()
-                1 -> (c.index + 1 until c.queue.size).toList()
+                1 -> (c.index + 1 until c.queue.size).let {
+                    if (station != null && !showFullQueue) it.take(5) else it.toList()
+                }
                 else -> emptyList()
             }
     val suggestions = related?.getOrNull().orEmpty()
@@ -2448,7 +2375,7 @@ private fun QueuePanel(
             QueueEndAction.Shuffle -> "Library shuffle"
             else -> null
         }
-        if (tab == 2 && related == null) {
+        if (tab == 2 && related == null && !c.offline) {
             Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(Modifier.size(24.dp))
             }
@@ -2464,7 +2391,7 @@ private fun QueuePanel(
                                 else -> c.queueEndMessage ?: if (c.queueFinished) "Queue finished"
                                     else "This is the last track in the queue."
                             }
-                            else -> if (related?.isFailure == true) "Related tracks are unavailable."
+                            else -> if (related?.isFailure == true || c.offline) "Related tracks are unavailable."
                                 else "No related tracks found."
                         },
                         color = Muted,
@@ -2498,12 +2425,28 @@ private fun QueuePanel(
                     }
                     items(indices, key = { it }) { i ->
                         if (i == start && continuationLabel != null) Section(continuationLabel)
-                        TrackRow(c, client, c.queue[i], showAvailability = true, allowPlayNext = false) {
+                        TrackRow(c, client, c.queue[i], showAvailability = true, allowPlayNext = false,
+                            queueIndex = i.takeIf { tab == 1 && station != null }) {
                             c.jumpToQueue(i)
+                        }
+                    }
+                    if (tab == 1 && station != null && c.queue.lastIndex - c.index > 5) item {
+                        TextButton(onClick = { showFullQueue = !showFullQueue }) {
+                            Text(if (showFullQueue) "Show less" else "Show full queue")
                         }
                     }
                 }
             }
+        if (tab == 1 && station != null && hasUpcoming) {
+            val status = when {
+                c.repeatMode != 0 -> "Repeat is on"
+                c.sleepBoundary.isNotEmpty() || c.sleepDeadline > 0 -> "Sleep timer is on"
+                c.offline -> "Playing from this device"
+                else -> "Radio continues"
+            }
+            Text(status,
+                Modifier.padding(horizontal = 15.dp, vertical = 6.dp), color = Muted, fontSize = 13.sp)
+        }
         if (tab == 1 && (!c.radioActive || c.continuationStart != null)) {
             HorizontalDivider(color = Color.White.copy(alpha = .13f))
             Choice(
@@ -2512,7 +2455,8 @@ private fun QueuePanel(
                 QueueEndAction.entries.map { it.label },
                 detail = when {
                     c.repeatMode != 0 -> "Repeat is on"
-                    c.queueEndAction == QueueEndAction.Radio && !c.queueRadioAvailable -> "Radio unavailable"
+                    c.queueEndAction == QueueEndAction.Radio && !c.queueRadioAvailable &&
+                        c.cachedStationTracks(RadioStation.Personal).isEmpty() -> "Radio unavailable"
                     else -> "This queue only"
                 },
             ) { c.setQueueEndAction(QueueEndAction.entries[it]) }

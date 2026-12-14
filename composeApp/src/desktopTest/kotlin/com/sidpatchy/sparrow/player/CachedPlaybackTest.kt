@@ -444,6 +444,80 @@ class CachedPlaybackTest {
     }
 
     @Test
+    fun oneTapTrackRadioKeepsTheCurrentAudioAndAllowsUndo() = runBlocking<Unit> {
+        val request = CompletableDeferred<String?>()
+        val http = playerServer(sonic = true) { call, method ->
+            if (method != "startSparrowRadio") return@playerServer null
+            val form = call.body.toByteArray().decodeToString().parseUrlEncodedParameters()
+            request.complete(form["seedId"])
+            respond("""{"subsonic-response":{"status":"ok","sonicRadio":{"stationId":"first","revision":1,
+                "entry":[{"id":"recommendation","title":"Radio track","duration":180}]}}}""")
+        }
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val audio = RecordingAudio()
+        val c = PlayerController(scope, http, audio) {}
+        val store = memoryStore()
+        val first = Track("playing", "Playing", duration = 180)
+        val second = Track("album-next", "Album Next", duration = 180)
+        try {
+            c.attachPersistence(store)
+            c.login("https://music.example", "listener", "test", true)
+            awaitSnapshot { !c.busy }
+            c.play(listOf(first, second)).join()
+            c.seek(12_000).join()
+            c.startStation(RadioStation.fromTrack(first), keepCurrent = true)
+            awaitSnapshot { c.currentStation?.trackId == first.id && c.startingStation == null }
+            assertEquals(first.id, request.await())
+            assertEquals(first.id, c.current?.id)
+            assertEquals(12_000L, c.position)
+            assertEquals(1, audio.loads)
+            assertEquals(listOf(first.id, "recommendation"), c.queue.map(Track::id))
+            assertTrue(c.canUndoRadio)
+            val manual = Track("manual", "Manual", duration = 180)
+            c.playNext(manual).join()
+            assertEquals(listOf(first.id, manual.id, "recommendation"), c.queue.map(Track::id))
+            assertTrue(c.radioActive)
+            c.saveStation(assertNotNull(c.currentStation), "Evening music")
+            assertEquals("Evening music", store.home(assertNotNull(store.connection())).savedStations.single().name)
+            c.undoRadio().join()
+            assertNull(c.currentStation)
+            assertEquals(listOf(first, second), c.queue)
+            assertEquals(1, audio.loads)
+            assertEquals(12_000L, c.position)
+        } finally {
+            scope.cancel()
+            http.close()
+        }
+    }
+
+    @Test
+    fun homeAndRecentPlaysRemainVisibleOnAnOfflineColdStart() = runBlocking<Unit> {
+        val store = memoryStore()
+        val identity = SavedConnection("https://music.example", "listener", serverId = "one")
+        val old = com.sidpatchy.sparrow.extensions.RecentPlay(45_000, "Historical play")
+        store.rememberConnection(identity)
+        store.saveHome(identity, SavedHome(plays = listOf(old)))
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val http = playerServer { request, _ -> throw HttpRequestTimeoutException(request) }
+        val c = PlayerController(scope, http, RecordingAudio()) {}
+        try {
+            c.attachPersistence(store)
+            c.restoreLastSession()
+            awaitSnapshot { !c.busy && c.offline }
+            assertEquals("Home", c.activeTab)
+            assertEquals("Home", c.page)
+            assertEquals(listOf(old), c.home.plays)
+            assertTrue(store.home(identity.copy(serverId = "different")).plays.isEmpty())
+            c.navigate("Recent Plays")
+            awaitSnapshot { !c.busy && c.page == "Recent Plays" }
+            assertEquals(listOf(old), c.home.plays)
+        } finally {
+            scope.cancel()
+            http.close()
+        }
+    }
+
+    @Test
     fun radioContinuationDoesNotBlockTransportAndRetriesTheSameBatch() = runBlocking<Unit> {
         val started = CompletableDeferred<Unit>()
         val fail = CompletableDeferred<Unit>()

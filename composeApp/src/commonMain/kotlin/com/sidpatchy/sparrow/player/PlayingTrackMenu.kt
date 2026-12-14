@@ -29,8 +29,9 @@ internal fun PlayingTrackMenu(
     showQueue: () -> Unit,
 ) {
     var page by remember { mutableStateOf("track") }
-    if (page == "radio") {
-        RadioSheet(c, client, track, dismiss)
+    val station = c.currentStation
+    if (page == "radio" && station != null) {
+        RadioTuning(c, station, dismiss)
         return
     }
     var entries by remember { mutableStateOf(emptyList<Track>()) }
@@ -124,14 +125,15 @@ internal fun PlayingTrackMenu(
                         toggleLyrics()
                         dismiss()
                     }
-                if ("sparrowSonicDiscovery" in c.capabilities && !c.offline) {
-                    MenuAction("Track radio", Res.drawable.ic_play_arrow, "Preview a station from this track", next = true) { page = "radio" }
-                    if (c.radioActive)
-                        MenuAction("Stop radio continuation", Res.drawable.ic_settings) {
-                            dismiss()
-                            c.endRadio()
-                        }
+                if (c.queueRadioAvailable) {
+                    MenuAction("Play more like this", Res.drawable.ic_play_arrow) {
+                        dismiss()
+                        c.startStation(RadioStation.fromTrack(track), keepCurrent = true)
+                    }
                 }
+                if (station != null) MenuAction(station.name, Res.drawable.ic_tune, "Tune radio", next = true) { page = "radio" }
+                if (c.recommendationReason(track) != null)
+                    MenuAction("Why this song?", Res.drawable.ic_help, next = true) { page = "why" }
                 if (c.canEditMetadata) TrackMetadataActions(c, track, dismiss = dismiss)
                 DownloadButton(c, "track:${track.id}", track.title, listOf(track), inMenu = true)
                 MenuAction("Add to Playlist…", Res.drawable.ic_playlist_add, next = true) {
@@ -232,45 +234,15 @@ internal fun PlayingTrackMenu(
                         page = "track"
                     }
             }
+            "why" -> c.recommendationReason(track)?.let {
+                Text(it, Modifier.padding(15.dp), color = Muted)
+            }
             "playlists" -> {
-                val lists by
-                    produceState<Result<List<Playlist>>?>(null, client) {
-                        value =
-                            try {
-                                Result.success(client.playlists())
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                Result.failure(e)
-                            }
-                    }
                 MenuAction("New Playlist…", Res.drawable.ic_playlist_add, next = true) {
                     name = ""
                     page = "create"
                 }
-                val result = lists
-                if (result == null)
-                    CircularProgressIndicator(
-                        Modifier.align(Alignment.CenterHorizontally).padding(12.dp).size(24.dp)
-                    )
-                else if (result.isFailure)
-                    Text("Unable to load playlists", Modifier.padding(15.dp), color = Muted)
-                else
-                    result
-                        .getOrThrow()
-                        .filter {
-                            !it.readonly && (it.owner == null || it.owner == c.profile?.username)
-                        }
-                        .forEach { list ->
-                            MenuAction(
-                                list.name,
-                                Res.drawable.ic_queue_music,
-                                "${list.songCount} tracks",
-                                enabled = !c.busy,
-                            ) {
-                                c.savePlaylist("", entries, list.id, dismiss)
-                            }
-                        }
+                PlaylistChoices(c, client, entries, dismiss)
             }
             "create",
             "saveQueue" -> {
@@ -310,5 +282,31 @@ internal fun PlayingTrackMenu(
                 )
             }
         }
+    }
+}
+
+@Composable
+internal fun PlaylistChoices(c: PlayerController, client: OpenSubsonicClient, tracks: List<Track>, done: () -> Unit) {
+    val lists by produceState<Result<List<Playlist>>?>(null, client) {
+        value = try {
+            Result.success(client.playlists())
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            Result.failure(failure)
+        }
+    }
+    val result = lists
+    when {
+        result == null -> Box(Modifier.fillMaxWidth().padding(12.dp), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator(Modifier.size(24.dp))
+        }
+        result.isFailure -> Text("Unable to load playlists", Modifier.padding(15.dp), color = Muted)
+        else -> result.getOrThrow().filter { !it.readonly && (it.owner == null || it.owner == c.profile?.username) }
+            .forEach { list ->
+                MenuAction(list.name, Res.drawable.ic_queue_music, "${list.songCount} tracks", enabled = !c.busy) {
+                    c.savePlaylist("", tracks, list.id, done)
+                }
+            }
     }
 }

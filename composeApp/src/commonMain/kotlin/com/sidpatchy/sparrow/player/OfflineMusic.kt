@@ -66,6 +66,8 @@ internal data class DevicePreferences(
     val ratingStyle: RatingStyle = RatingStyle.Stars,
     val queueEndAction: QueueEndAction = QueueEndAction.Radio,
     val adaptiveFades: Boolean = false,
+    val homeSections: List<HomeSection> = HomeSection.entries.toList(),
+    val hiddenHomeSections: Set<HomeSection> = emptySet(),
 )
 
 @Serializable
@@ -129,6 +131,7 @@ internal data class SavedMedia(
     val listens: List<LocalListen> = emptyList(),
     val radioSeed: String? = null,
     val radioReserve: List<Track> = emptyList(),
+    val radioReserveStation: RadioStation? = null,
 ) {
     fun ready(set: DownloadSet) = set.tracks.filter { it.id in copies }
 
@@ -359,8 +362,10 @@ internal class OfflineMusic(
         }
     }
 
-    suspend fun saveRadioReserve(seed: String, tracks: List<Track>) {
-        update { it.copy(radioSeed = seed, radioReserve = tracks.distinctBy(Track::id)) }
+    suspend fun saveRadioReserve(seed: String, tracks: List<Track>, station: RadioStation? = null) {
+        update {
+            it.copy(radioSeed = seed, radioReserve = tracks.distinctBy(Track::id), radioReserveStation = station)
+        }
     }
 
     suspend fun listened(id: String, started: Long) {

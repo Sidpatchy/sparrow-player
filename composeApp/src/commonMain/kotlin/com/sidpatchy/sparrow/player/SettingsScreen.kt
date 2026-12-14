@@ -799,6 +799,22 @@ private fun AppearanceSettings(c: PlayerController) {
             c.music.configure(c.music.preferences.copy(tabLabels = it))
         }
     }
+    AppearanceSection("Home") {
+        val sections = (prefs.homeSections + HomeSection.entries).distinct()
+        sections.forEachIndexed { index, section ->
+            AppearanceToggle(section.label, "Show on Home", section !in prefs.hiddenHomeSections) {
+                val current = c.music.preferences
+                c.music.configure(current.copy(hiddenHomeSections = if (it) current.hiddenHomeSections - section
+                    else current.hiddenHomeSections + section))
+            }
+            if (index > 0) {
+                TextButton(onClick = {
+                    val reordered = sections.toMutableList().apply { add(index - 1, removeAt(index)) }
+                    c.music.configure(c.music.preferences.copy(homeSections = reordered))
+                }) { Text("Move ${section.label} up") }
+            }
+        }
+    }
     AppearanceSection("Ratings") {
         val styles = RatingStyle.entries
         Choice("Rating style on this device", prefs.ratingStyle.label, styles.map { it.label },
