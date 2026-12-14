@@ -14,7 +14,6 @@ permissions:
 
 jobs:
   build:
-    # The SDK is private. Don't provide its deploy key to a fork.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: macos-26
     timeout-minutes: 25
@@ -28,7 +27,6 @@ jobs:
           repository: Sidpatchy/sparrow-sdk
           ref: main
           path: sparrow-sdk
-          ssh-key: ${{ secrets.SPARROW_SDK_DEPLOY_KEY }}
           persist-credentials: false
       - uses: actions/setup-java@v4
         with:

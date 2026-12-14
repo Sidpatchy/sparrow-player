@@ -28,7 +28,6 @@ jobs:
           repository: Sidpatchy/sparrow-sdk
           ref: main
           path: sparrow-sdk
-          ssh-key: ${{ secrets.SPARROW_SDK_DEPLOY_KEY }}
           persist-credentials: false
       - uses: actions/setup-java@v4
         with:
