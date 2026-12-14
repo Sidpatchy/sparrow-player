@@ -47,6 +47,18 @@ internal actual fun BrowserPlaybackShortcut(controller: PlayerController) {
                 val target = event.target as? Element
                 val editing = target?.closest("input, textarea, [contenteditable=true]") != null
                 if (
+                    event.key == "Escape" &&
+                        event.type == "keydown" &&
+                        controller.expanded &&
+                        !controller.shortcutBlocked &&
+                        !controller.dialogOpen &&
+                        !event.isComposing
+                ) {
+                    event.preventDefault()
+                    event.stopPropagation()
+                    controller.expanded = false
+                }
+                if (
                     event.key == " " &&
                         !event.isComposing &&
                         !editing &&
