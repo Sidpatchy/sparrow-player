@@ -490,7 +490,7 @@ fun PlayerScreen(
                                             } else Box(dimensions.width(Modifier.align(Alignment.BottomCenter))) {
                                                 Art(connection, current.coverArt,
                                                     Modifier.padding(start = dimensions.coverStart, bottom = dimensions.coverBottom)
-                                                        .then(dockCoverEndpoint(visibility, expanded, dimensions.cover)))
+                                                        .then(dockCoverEndpoint(visibility, expanded, dimensions.cover, dimensions.coverShape)))
                                             }
                                         }
                                         // Keep the strip below the dock visible without starting item taps.
@@ -608,10 +608,11 @@ private fun SharedTransitionScope.dockCoverEndpoint(
     visibility: AnimatedVisibilityScope,
     expanded: Boolean,
     coverSize: Dp,
+    coverShape: RoundedCornerShape = RoundedCornerShape(5.dp),
 ): Modifier =
     Modifier.sharedElement(rememberSharedContentState("playing-cover"), visibility)
         .size(coverSize)
-        .clip(RoundedCornerShape(5.dp))
+        .clip(coverShape)
         .drawWithContent {
             if (expanded || isTransitionActive ||
                 visibility.transition.currentState != visibility.transition.targetState)

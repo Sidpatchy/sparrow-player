@@ -29,4 +29,8 @@ internal fun MobileScreen(
 internal actual fun sheetBackdrop(shape: RoundedCornerShape, tint: Color?): Modifier =
     Modifier.background(tint ?: Color(0xff202020), shape)
 
+@Composable
+internal actual fun dockBackdrop(shape: RoundedCornerShape, opacity: Float): Modifier =
+    Modifier.background(Color(0xFF17171C).copy(alpha = .86f * opacity), shape)
+
 @Composable internal actual fun BrowserPlaybackShortcut(controller: PlayerController) {}

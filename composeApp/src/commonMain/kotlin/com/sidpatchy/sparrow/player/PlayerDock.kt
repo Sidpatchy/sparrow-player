@@ -22,6 +22,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -59,10 +61,13 @@ internal class DockDimensions(compact: Boolean) {
     val bottom = if (compact) 4.dp else 12.dp
     val spacing = if (compact) 4.dp else 6.dp
     val tabs = if (compact) 44.dp else 56.dp
-    val player = if (compact) 44.dp else 56.dp
-    val cover = 36.dp
+    val player = if (compact) 44.dp else 64.dp
+    val cover = if (compact) 34.dp else 44.dp
+    val coverShape = RoundedCornerShape(if (compact) 7.dp else 10.dp)
     val coverHit = 44.dp
-    val contentInset = 4.dp
+    val playerStart = if (compact) 7.dp else 14.dp
+    val playerEnd = if (compact) 5.dp else 10.dp
+    val titleStart = if (compact) 8.dp else 12.dp
 
     fun height(hasTrack: Boolean) = bottom + tabs + if (hasTrack) spacing + player else 0.dp
 
@@ -70,8 +75,11 @@ internal class DockDimensions(compact: Boolean) {
         modifier.widthIn(max = 704.dp).fillMaxWidth().padding(horizontal = 12.dp)
 
     val coverBottom: Dp get() = bottom + tabs + spacing + (player - cover) / 2
-    val coverStart: Dp get() = contentInset + (coverHit - cover) / 2
+    val coverStart: Dp get() = playerStart + (coverHit - cover) / 2
 }
+
+@Composable
+internal expect fun dockBackdrop(shape: RoundedCornerShape, opacity: Float): Modifier
 
 @Composable
 internal fun FloatingPlayerDock(
@@ -83,11 +91,8 @@ internal fun FloatingPlayerDock(
     modifier: Modifier,
     openTrackActions: () -> Unit,
 ) {
-    val dockModifier = if (appearance.opacity < 1f)
-        modifier.graphicsLayer { alpha = appearance.opacity }
-    else modifier
     Column(
-        dimensions.width(dockModifier).padding(bottom = dimensions.bottom)
+        dimensions.width(modifier).padding(bottom = dimensions.bottom)
             .then(if (appearance.interactive) Modifier else Modifier.clearAndSetSemantics {}),
         verticalArrangement = Arrangement.spacedBy(dimensions.spacing),
     ) {
@@ -99,13 +104,26 @@ internal fun FloatingPlayerDock(
 @Composable
 private fun dockSurface(height: Dp, appearance: DockAppearance): Modifier {
     val shape = RoundedCornerShape(height / 2)
+    val opacity = appearance.opacity
     val accent = LocalPalette.current.accent
-    val tint = Color(0xD9191919)
-    val backdrop = if (appearance.opacity >= 1f) sheetBackdrop(shape, tint) else Modifier.background(tint)
-    return Modifier.fillMaxWidth().height(height).clip(shape)
-        .then(backdrop)
-        .background(Brush.verticalGradient(listOf(accent.copy(alpha = .12f), Color.Transparent)))
-        .border(1.dp, Color.White.copy(alpha = .16f), shape)
+    val reflection = Brush.verticalGradient(
+        0f to Color.White.copy(alpha = .13f * opacity),
+        .24f to accent.copy(alpha = .055f * opacity),
+        .72f to Color.Transparent,
+        1f to Color.White.copy(alpha = .04f * opacity),
+    )
+    val rim = Brush.linearGradient(
+        0f to Color.White.copy(alpha = .48f * opacity),
+        .32f to Color.White.copy(alpha = .22f * opacity),
+        .68f to Color.White.copy(alpha = .095f * opacity),
+        1f to Color.White.copy(alpha = .30f * opacity),
+    )
+    return Modifier.fillMaxWidth().height(height)
+        .shadow(9.dp * opacity, shape, clip = false)
+        .then(dockBackdrop(shape, opacity))
+        .clip(shape)
+        .background(reflection)
+        .border(1.dp, rim, shape)
 }
 
 @Composable
@@ -125,13 +143,20 @@ private fun DockMiniPlayer(
         Canvas(Modifier.matchParentSize()) {
             val duration = track.duration * 1000L
             val progress = if (duration > 0) (elapsed.value / duration).toFloat().coerceIn(0f, 1f) else 0f
-            val fill = size.width * progress
-            val left = if (rightToLeft) size.width - fill else 0f
-            drawRect(accent.copy(alpha = .18f), Offset(left, 0f), Size(fill, size.height))
-            drawRect(accent.copy(alpha = .55f), Offset(left, size.height - 2.dp.toPx()), Size(fill, 2.dp.toPx()))
+            if (progress > 0f) {
+                val inset = 20.dp.toPx()
+                val fill = (size.width - 2 * inset).coerceAtLeast(0f) * progress
+                val left = if (rightToLeft) size.width - inset - fill else inset
+                val top = size.height - 5.dp.toPx()
+                drawRoundRect(accent.copy(alpha = .18f * appearance.opacity),
+                    Offset(left, top - 1.dp.toPx()), Size(fill, 3.5.dp.toPx()), CornerRadius(2.dp.toPx()))
+                drawRoundRect(accent.copy(alpha = .93f * appearance.opacity),
+                    Offset(left, top), Size(fill, 1.5.dp.toPx()), CornerRadius(1.dp.toPx()))
+            }
         }
         Row(
-            Modifier.fillMaxSize().padding(horizontal = dimensions.contentInset),
+            Modifier.fillMaxSize().graphicsLayer { alpha = appearance.opacity }
+                .padding(start = dimensions.playerStart, end = dimensions.playerEnd),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
@@ -144,18 +169,18 @@ private fun DockMiniPlayer(
                 contentAlignment = Alignment.Center,
             ) {
                 if (appearance.showCover) Art(client, track.coverArt,
-                    Modifier.size(dimensions.cover).clip(RoundedCornerShape(5.dp)))
+                    Modifier.size(dimensions.cover).clip(dimensions.coverShape))
             }
             Column(
                 Modifier.weight(1f).fillMaxHeight()
                     .then(if (appearance.interactive) swipeUpToExpand(expand) else Modifier)
                     .trackActionClick(expand, openTrackActions, appearance.interactive, "Open Now Playing")
-                    .padding(start = 6.dp, end = 4.dp),
+                    .padding(start = dimensions.titleStart, end = 4.dp),
                 verticalArrangement = Arrangement.Center,
             ) {
                 Text(track.title, fontSize = 14.sp, lineHeight = 17.sp, fontWeight = FontWeight.Bold,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(track.displayArtist, color = Muted, fontSize = 12.sp, lineHeight = 15.sp,
+                Text(track.displayArtist, color = TextPrimary.copy(alpha = .88f), fontSize = 12.sp, lineHeight = 15.sp,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Control(Res.drawable.ic_skip_previous, "Previous", appearance.interactive, hitSize = 44.dp, onClick = c::previous)
@@ -252,14 +277,23 @@ private fun DockNavigation(c: PlayerController, height: Dp, appearance: DockAppe
             if (reduceMotion || preview >= 0) snap() else tween(180),
         )
         if (highlighted >= 0) {
+            val accent = LocalPalette.current.accent
+            val shape = RoundedCornerShape(50)
             Box(Modifier.offset(x = position).width(tabWidth).fillMaxHeight()
-                .padding(horizontal = 2.dp)
-                .background(LocalPalette.current.accent.copy(alpha = .24f), RoundedCornerShape(32.dp)))
+                .padding(horizontal = 2.dp, vertical = 1.dp)
+                .graphicsLayer { alpha = appearance.opacity }
+                .shadow(3.dp, shape, clip = false)
+                .background(Brush.verticalGradient(listOf(
+                    Color.White.copy(alpha = .22f), accent.copy(alpha = .15f),
+                )), shape)
+                .border(1.dp, Brush.verticalGradient(listOf(
+                    Color.White.copy(alpha = .46f), Color.White.copy(alpha = .06f),
+                )), shape))
         }
         val showLabels = c.music.preferences.tabLabels && height >= 52.dp && tabWidth >= 46.dp
-        Row(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxSize().graphicsLayer { alpha = appearance.opacity }) {
             tabs.forEachIndexed { index, tab ->
-                val tint = if (highlighted == index) TextPrimary else TextPrimary.copy(alpha = .68f)
+                val tint = if (highlighted == index) TextPrimary else TextPrimary.copy(alpha = .84f)
                 Column(
                     Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(32.dp))
                         .selectable(selected = selected == index, enabled = enabled, role = Role.Tab) {

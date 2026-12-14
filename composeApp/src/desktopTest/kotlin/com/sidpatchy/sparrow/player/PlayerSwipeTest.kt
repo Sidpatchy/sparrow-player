@@ -11,6 +11,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Slider
 import androidx.compose.runtime.CompositionLocalProvider
@@ -20,6 +21,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toComposeImageBitmap
@@ -114,6 +116,31 @@ class PlayerSwipeTest {
             assertEquals(1, previous)
             assertEquals(1, next)
             assertEquals(1, expansions)
+        }
+    }
+
+    @Test
+    fun dockGlassSamplesTheContentBehindItAndFadesWithoutAnOpaqueFlash() {
+        val backdrop = mutableStateOf(Color.Red)
+        val opacity = mutableFloatStateOf(1f)
+        val capsule = RoundedCornerShape(50)
+        ImageComposeScene(420, 180) {
+            Box(Modifier.fillMaxSize().background(Color.Black)) {
+                Box(Modifier.offset(70.dp, 28.dp).size(280.dp, 120.dp).background(backdrop.value))
+                Box(Modifier.offset(80.dp, 58.dp).size(260.dp, 64.dp)
+                    .shadow(9.dp, capsule, clip = false).then(dockBackdrop(capsule, opacity.floatValue)))
+            }
+        }.use { scene ->
+            fun sample(x: Int, y: Int): Color = scene.render().use { it.toComposeImageBitmap().toPixelMap()[x, y] }
+            sample(200, 90) // Allow the first layout to update the filter's dimensions.
+            val red = sample(200, 90)
+            assertTrue(red.red in .30f.. .60f && red.blue < .16f, "Expected tinted red glass: $red")
+            assertTrue(sample(83, 61).red > .65f, "The backdrop should only be drawn inside the capsule")
+            backdrop.value = Color.Blue
+            val blue = sample(200, 90)
+            assertTrue(blue.blue in .30f.. .63f && blue.red < .16f, "Expected live blue glass: $blue")
+            opacity.floatValue = .35f
+            assertTrue(sample(200, 90).blue > blue.blue + .20f, "Fading glass should reveal the live backdrop")
         }
     }
 
