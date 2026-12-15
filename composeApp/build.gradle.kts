@@ -70,9 +70,10 @@ version = "0.1.0-SNAPSHOT"
 
 val hostOs = System.getProperty("os.name")
 val macHost = hostOs.startsWith("Mac")
+val windowsHost = hostOs.startsWith("Windows")
 val desktopNativePlatform = when {
     macHost -> if (System.getProperty("os.arch") in setOf("aarch64", "arm64")) "macosx-arm64" else "macosx-x86_64"
-    hostOs.startsWith("Windows") -> "windows-x86_64"
+    windowsHost -> "windows-x86_64"
     else -> "linux-x86_64"
 }
 val desktopNativeDependencies = listOf(
@@ -211,12 +212,15 @@ compose.desktop {
         mainClass = "com.sidpatchy.sparrow.player.MainKt"
         jvmArgs("--enable-native-access=ALL-UNNAMED")
         nativeDistributions {
-            includeAllModules = !macHost
+            includeAllModules = !macHost && !windowsHost
             packageName = "Sparrow"
             packageVersion = "0.1.0"
-            if (macHost) {
-                // Temurin links from its installed runtime without JMODs and cannot include jdk.jlink itself.
+            if (macHost || windowsHost) {
+                // JDKs without packaged modules can link the application runtime, but cannot include jdk.jlink itself.
                 modules("java.se", "jdk.charsets", "jdk.crypto.ec", "jdk.localedata", "jdk.unsupported", "jdk.zipfs")
+            }
+            if (windowsHost) modules("jdk.crypto.mscapi")
+            if (macHost) {
                 appResourcesRootDir.set(layout.dir(prepareMacLibraries.map { it.destinationDir }))
             }
             macOS {
