@@ -2,6 +2,8 @@
 
 An album-first music player for your own collection on **Android, iOS, macOS, Linux, and the web**.
 
+**[Join the public TestFlight beta](https://testflight.apple.com/join/yJ8eqBtE)**
+
 > [!IMPORTANT]
 > **Development is heavily AI-assisted.** We use AI tools to write and revise substantial portions of Sparrow’s code, tests, and documentation. Your music recommendations run on Sparrow Server without an external AI service.
 
