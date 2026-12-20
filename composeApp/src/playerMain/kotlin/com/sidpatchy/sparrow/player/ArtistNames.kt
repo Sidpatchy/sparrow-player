@@ -25,3 +25,6 @@ internal val Track.displayArtist: String
 
 internal val Album.displayArtist: String
     @Composable get() = displayArtist(LocalRomanizedArtists.current)
+
+internal val Album.displayVersion: String?
+    get() = version?.takeUnless { it.isBlank() || it.equals(name, ignoreCase = true) }

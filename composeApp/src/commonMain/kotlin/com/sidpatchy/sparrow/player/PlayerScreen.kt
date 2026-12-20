@@ -1068,13 +1068,7 @@ private fun AlbumDetail(c: PlayerController, client: OpenSubsonicClient, album: 
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            listOfNotNull(
-                                    album.year?.toString(),
-                                    album.version?.takeUnless {
-                                        it.isBlank() || it.equals(album.name, ignoreCase = true)
-                                    },
-                                )
-                                .joinToString(" · "),
+                            listOfNotNull(album.year?.toString(), album.displayVersion).joinToString(" · "),
                             color = Muted,
                             fontSize = 15.sp,
                             maxLines = 2,

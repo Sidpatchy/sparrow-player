@@ -25,6 +25,36 @@ class PlayerSessionTest {
     }
 
     @Test
+    fun theaterHasItsOwnNavigationButSharesPlaybackAndSignOut() = runBlocking {
+        val storage = MemoryStorage()
+        val desktop = PlayerSessionStore(storage)
+        val theater = PlayerSessionStore(storage, theater = true)
+        val listener = SavedConnection("https://music.example", "alice", "apiKey")
+        val window = SavedWindow(1120f, 768f, 100f, 150f, "Maximized")
+        desktop.rememberConnection(listener)
+        desktop.saveWindow(window)
+        desktop.saveNavigation(listener, SavedNavigation("Settings", ScreenBookmark("Server")))
+        desktop.saveNavigation(listener, SavedNavigation("Downloads"), offline = true)
+        assertNull(theater.navigation(listener))
+        assertNull(theater.navigation(listener, offline = true))
+
+        theater.saveNavigation(listener, SavedNavigation("Search", search = "Theater"))
+        theater.saveNavigation(listener, SavedNavigation("Library"), offline = true)
+        theater.savePlayback(listener, listOf(Track("song", "Song")), SavedPlayback(position = 12_000))
+        assertEquals("Settings", desktop.navigation(listener)?.tab)
+        assertEquals("Downloads", desktop.navigation(listener, offline = true)?.tab)
+        assertEquals("Theater", theater.navigation(listener)?.search)
+        assertEquals("Library", theater.navigation(listener, offline = true)?.tab)
+        assertEquals(12_000L, desktop.playback(listener)?.position)
+        assertEquals("song", desktop.queue(listener)?.tracks?.single()?.id)
+        desktop.forget(listener)
+        assertNull(theater.connection())
+        assertNull(theater.navigation(listener))
+        assertNull(theater.navigation(listener, offline = true))
+        assertEquals(window, desktop.window())
+    }
+
+    @Test
     fun browsingArtworkSurvivesRestartAndEvictsWithoutTouchingPinnedArtwork() = runBlocking {
         val storage = MemoryStorage()
         val identity = SavedConnection("https://music.example", "alice")
