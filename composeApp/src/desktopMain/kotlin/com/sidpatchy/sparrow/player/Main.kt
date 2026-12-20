@@ -25,8 +25,9 @@ internal actual fun reducedMotion() =
     else java.awt.Toolkit.getDefaultToolkit().getDesktopProperty("gnome.Gtk/EnableAnimations") == false
 
 fun main(args: Array<String>) = application {
+    val theater = "--theater" in args
     val scope = rememberCoroutineScope()
-    val store = remember { PlayerSessionStore(DesktopPlayerStorage()) }
+    val store = remember { PlayerSessionStore(DesktopPlayerStorage(), theater) }
     val savedWindow = remember { store.window() ?: SavedWindow() }
     val controller = remember {
         PlayerController(scope, desktopHttpClient(), NativeAudioEngine()) { url ->
@@ -58,7 +59,8 @@ fun main(args: Array<String>) = application {
     val state =
         rememberWindowState(
             placement =
-                runCatching { WindowPlacement.valueOf(savedWindow.placement) }
+                if (theater) WindowPlacement.Fullscreen
+                else runCatching { WindowPlacement.valueOf(savedWindow.placement) }
                     .getOrDefault(WindowPlacement.Floating),
             position =
                 if (savedWindow.x != null && savedWindow.y != null)
@@ -80,7 +82,7 @@ fun main(args: Array<String>) = application {
             state.placement.name,
         )
     }
-    LaunchedEffect(state) {
+    if (!theater) LaunchedEffect(state) {
         snapshotFlow { geometry() }
             .collectLatest {
                 delay(150)
@@ -93,7 +95,7 @@ fun main(args: Array<String>) = application {
             closing = true
             scope.launch {
                 try {
-                    store.saveWindow(geometry())
+                    if (!theater) store.saveWindow(geometry())
                     controller.persistNow()
                     withTimeout(5000) { controller.shutdown() }
                 } finally {
@@ -102,14 +104,18 @@ fun main(args: Array<String>) = application {
             }
         }
     }
-    val systemTitleBar = controller.music.preferences.systemTitleBar
+    val systemTitleBar = !theater && controller.music.preferences.systemTitleBar
     key(systemTitleBar) {
         Window(
             onCloseRequest = closeWindow,
-            title = "Sparrow",
+            title = if (theater) "Sparrow Theater" else "Sparrow",
             state = state,
             undecorated = !systemTitleBar,
         ) {
+            if (theater) {
+                TheaterScreen(controller, exit = closeWindow)
+                return@Window
+            }
             DisposableEffect(window, controller) {
                 val focus = KeyboardFocusManager.getCurrentKeyboardFocusManager()
                 val dispatcher = KeyEventDispatcher { event ->
