@@ -4,7 +4,7 @@
 
 - **Listening:** [Radio and history](#listening-and-radio) · [Instant playback and shortcuts](#instant-playback) · [Synchronized lyrics](#synchronized-lyrics) · [Downloads and caching](#downloads-and-caching)
 - **Settings:** [Diagnostics](#diagnostics) · [Connection and appearance](#connection-and-appearance) · [Accounts and library management](#accounts-and-library-management)
-- **Development:** [Prerequisites](#project-layout) · [Android and iOS](#android-and-ios) · [macOS](#macos) · [Linux](#linux) · [Web](#web) · [Browser tests](#browser-regression-tests) · [Playback tests](#verification)
+- **Development:** [Prerequisites](#project-layout) · [Sparrow Theater](#sparrow-theater) · [Apple TV](#apple-tv) · [Android and iOS](#android-and-ios) · [macOS](#macos) · [Linux](#linux) · [Web](#web) · [Browser tests](#browser-regression-tests) · [Playback tests](#verification)
 
 ## Listening and radio
 
@@ -82,10 +82,83 @@ The Kotlin and Compose Multiplatform project includes the [Sparrow SDK](https://
 as a sibling Gradle build at `../sparrow-sdk`. Browser tests that launch a
 real server also need a built [Sparrow Server](https://github.com/Sidpatchy/sparrow-server).
 
-- `composeApp/` is the Kotlin Multiplatform module. `composeApp/src/commonMain` contains the shared UI and controller; platform source sets provide Android, iOS, desktop and web implementations.
-- `androidApp/` is the Android application module. It packages `:composeApp` into an APK.
+- `composeApp/src/playerMain` contains the shared controller, session store, playback and radio logic, Home shelf selection, artwork, typography and lyrics renderer. Both Gradle builds compile these sources.
+- `composeApp/src/commonMain` contains the phone, tablet, desktop and web interface and the Compose resources used by both interfaces.
+- `composeApp/src/theaterMain` contains the TV screens, navigation and remote focus handling for desktop, Android TV and Apple TV. It is excluded from iOS and browser compilations.
+- `composeApp/src/applePlaybackMain` shares AVQueuePlayer, system media controls, Keychain access and session lifecycle between iOS and tvOS. `mobileStorageMain` provides file storage for Android and both Apple targets.
+- `androidApp/` packages `:composeApp` into a single phone, tablet and TV APK.
 - `iosApp/` is the Swift host for the `SparrowPlayer` framework, with XcodeGen and xtool project files.
+- `tvosApp/` is the separate Kotlin/Native build and Swift host for `SparrowTheater`.
 - `gradle/libs.versions.toml` pins Kotlin, Compose Multiplatform and Android Gradle plugin versions. Run Gradle commands from the repository root.
+
+## Sparrow Theater
+
+Theater is an experimental full-screen interface for an existing music server.
+On Android TV or Google TV, follow the [Android installation steps](#android-and-ios).
+The Leanback launcher opens the same activity and Media3 playback service as
+the mobile app. Sparrow checks the device’s TV features and UI mode at launch.
+
+On a home theater PC, pass `--theater` to the desktop executable. From source:
+
+```sh
+./gradlew :composeApp:run --args=--theater
+```
+
+Theater shares the desktop account, preferences, saved music, queue and playback
+position. It keeps its own browsing history and leaves the regular window’s
+size and position alone. Quit one interface before switching to the other.
+Signing out clears the account and its saved music for both interfaces.
+
+Enter the server address, including `http://` for a local HTTP server. If the
+server uses Authentik, choose **Sign in with Authentik** and open the displayed
+address on a phone or computer. Enter the code shown on the TV. You can also
+choose **Password** or **API key**.
+
+| Action | Remote | Keyboard |
+| --- | --- | --- |
+| Browse shelves and grids | Direction buttons | Arrow keys |
+| Choose an item | Select | Enter |
+| Enter text | Select a field to open the system keyboard | Type in the focused field |
+| Play or pause | Play/Pause | Space outside a text field |
+| Seek | Focus the time bar and press Left or Right | Left or Right on the time bar |
+| Go back | Back or Menu | Escape |
+
+Move up to the tabs and choose **Home**, **Library**, **Search**, **Now Playing**
+or **Settings**. On the time bar each press moves ten seconds. In **Lyrics**,
+select a timed line to jump to it. Open **Queue** to play a different entry or
+end radio. **Undo radio** restores the previous queue when one is available.
+At the root, Back returns control to the TV system; Escape closes the desktop app.
+
+Use the regular player for library administration, metadata editing and download
+management. Android TV and Apple TV stream audio without offline downloads or
+Smart Cache. The web player keeps its regular interface.
+
+### Apple TV
+
+Use an Apple Silicon Mac with Xcode 26 or later, a tvOS simulator runtime,
+XcodeGen, JDK 25 and a sibling `sparrow-sdk` checkout with the tvOS targets.
+The deployment target is tvOS 17. From the player repository root:
+
+```sh
+bash tvosApp/prepare.sh
+open tvosApp/SparrowTheater.xcodeproj
+```
+
+Select the **SparrowTV** scheme and an Apple TV simulator. For a device build,
+choose a signing team and an available bundle identifier. Run the preparation
+script again after changing Kotlin sources or shared resources. It builds the
+ARM64 device and simulator framework, copies the fonts and drawables, and
+generates the Xcode project. The manual **Apple TV simulator** GitHub Actions
+workflow builds both slices and uses the simulator remote to check sign-in
+without a server or signing credentials. Test Siri Remote swipes on hardware.
+
+The isolated Gradle build uses the [net+ Compose tvOS port](https://github.com/jj-netplus/compose-tvos).
+Only `tvosApp` applies its settings plugin. Compose handles remote input and
+focus; a UIKit overlay draws the top tabs with Liquid Glass on tvOS 26 and a
+blur on earlier versions. iOS keeps its native `UITabBar`, glass mini-player
+and edge gesture. tvOS stores credentials in Keychain and keeps the connection
+and preferences in user defaults. The system can purge cached artwork and
+local queue snapshots.
 
 ## Android and iOS
 
@@ -376,6 +449,23 @@ again after a reload. If a credential is unavailable or expired, signing into
 the same account restores its saved context.
 
 ## Verification
+
+The desktop suite renders Theater with a simulated remote. It covers sign-in,
+search, focus and scroll restoration, pagination retries, editions, playback,
+radio undo, repeated queue entries, lyric seeking and sign-out. To run those
+tests and compile both Apple TV targets without linking an app:
+
+```sh
+./gradlew :composeApp:desktopTest --tests '*TheaterTest*'
+./gradlew -p tvosApp compileKotlinTvosArm64 compileKotlinTvosSimulatorArm64
+```
+
+On an Android TV emulator, install the debug APK and launch it through Leanback:
+
+```sh
+./gradlew :androidApp:installDebug
+adb shell monkey -p com.sidpatchy.sparrow.player -c android.intent.category.LEANBACK_LAUNCHER 1
+```
 
 Set `SPARROW_MIX_FIXTURE` to a local multi-second FLAC file to include native
 mix startup timing in `:composeApp:desktopTest`. It measures the interval from

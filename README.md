@@ -43,6 +43,18 @@ An album-first music player for your own collection on **Android, iOS, macOS, Li
 
 [Listening and shortcuts](docs/reference.md#instant-playback) · [Downloads and caching](docs/reference.md#downloads-and-caching) · [Listening history](docs/reference.md#listening-and-radio) · [Opt-in diagnostics](docs/reference.md#diagnostics)
 
+## Sparrow Theater (experimental)
+
+Browse album covers, start a mix, and follow synchronized lyrics from the couch. Use the remote’s direction buttons to move, Select to play, and Back to return to the same spot on a shelf.
+
+![Sparrow Theater on Android TV with playback controls beside synchronized lyrics](docs/screenshots/theater-lyrics.webp)
+
+- **Android TV and Google TV:** Install the regular Android APK and open Sparrow from the TV launcher.
+- **Home theater PC:** Start the desktop app with `--theater`, or run `./gradlew :composeApp:run --args=--theater`. Arrow keys, Enter, Space, and Escape work from a keyboard.
+- **Apple TV:** Build the [experimental tvOS app](docs/reference.md#apple-tv) on a Mac. It has a separate app target from the iPhone and iPad beta.
+
+[Theater controls, sign-in, and limitations](docs/reference.md#sparrow-theater)
+
 ## Running Sparrow
 
 Sparrow Player connects to a music server using [OpenSubsonic](https://opensubsonic.net/). [Sparrow Server](https://github.com/Sidpatchy/sparrow-server) adds album editions, waveforms, and personal mixes powered by [Sparrow Sonic](https://github.com/Sidpatchy/sparrow-sonic). If your server hosts the web player, open `/player/` to sign in.
