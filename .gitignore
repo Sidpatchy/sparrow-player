@@ -9,3 +9,5 @@ iosApp/.build/
 iosApp/.swiftpm/
 iosApp/Sparrow.xcodeproj/
 iosApp/xtool/
+tvosApp/Frameworks/
+tvosApp/SparrowTheater.xcodeproj/

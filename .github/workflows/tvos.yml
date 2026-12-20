@@ -1,0 +1,56 @@
+name: Apple TV simulator
+on: workflow_dispatch
+permissions:
+  contents: read
+
+jobs:
+  simulator:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: sparrow-player
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Sidpatchy/sparrow-sdk
+          ref: main
+          path: sparrow-sdk
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+          architecture: arm64
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Select an Apple TV simulator
+        run: |
+          set -euo pipefail
+          runtime() {
+            xcrun simctl list runtimes -j | jq -r '[.runtimes[] | select(.isAvailable and (.identifier | contains(".tvOS-")))] | last | .identifier // empty'
+          }
+          if [ -z "$(runtime)" ]; then
+            xcodebuild -downloadPlatform tvOS
+          fi
+          model=$(xcrun simctl list devicetypes -j | jq -er '[.devicetypes[] | select(.name | startswith("Apple TV 4K"))] | last | .identifier')
+          id=$(xcrun simctl create SparrowTV "$model" "$(runtime)")
+          echo "TV_ID=$id" >> "$GITHUB_ENV"
+      - name: Build the tvOS device and simulator framework
+        working-directory: sparrow-player
+        run: |
+          command -v xcodegen || brew install xcodegen
+          bash tvosApp/prepare.sh
+      - name: Launch and navigate with the simulator remote
+        working-directory: sparrow-player/tvosApp
+        run: |
+          xcodebuild test -project SparrowTheater.xcodeproj -scheme SparrowTV \
+            -configuration Debug -destination "platform=tvOS Simulator,id=$TV_ID" \
+            -resultBundlePath "$RUNNER_TEMP/Theater.xcresult"
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: tvos-test-results
+          path: ${{ runner.temp }}/Theater.xcresult
+          if-no-files-found: ignore
+          retention-days: 7

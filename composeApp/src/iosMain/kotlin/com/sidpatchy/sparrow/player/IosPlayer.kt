@@ -5,17 +5,11 @@ package com.sidpatchy.sparrow.player
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.window.ComposeUIViewController
-import com.sidpatchy.sparrow.opensubsonic.iosHttpClient
 import kotlinx.cinterop.ObjCAction
-import kotlinx.coroutines.MainScope
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.launch
 import okio.Path.Companion.toPath
 import platform.Foundation.*
-import platform.Network.*
 import platform.UIKit.*
 import platform.darwin.NSObject
-import platform.darwin.dispatch_get_main_queue
 
 internal val mobileDataDirectory by lazy {
     (NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, true)
@@ -30,10 +24,6 @@ internal actual fun reducedMotion() = UIAccessibilityIsReduceMotionEnabled()
 
 internal actual val supportsNowPlayingLayouts =
     UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad
-
-private var metered = true
-
-internal fun mobileNetworkMetered() = metered
 
 private class BackGesture : NSObject() {
     var navigate: () -> Unit = {}
@@ -54,17 +44,12 @@ fun playMix(key: String) {
 }
 
 fun playerViewController(tabBarMaterial: () -> UIVisualEffect): UIViewController {
-    val scope = MainScope()
-    val audio = AppleAudio()
-    val version = NSBundle.mainBundle.objectForInfoDictionaryKey("CFBundleShortVersionString") as? String ?: "0.1.0"
-    val build = NSBundle.mainBundle.objectForInfoDictionaryKey("CFBundleVersion") as? String ?: "unknown"
-    val c =
-        PlayerController(scope, iosHttpClient(), audio, diagnosticsPlatform = "ios", diagnosticsBuild = "$version+$build") { url ->
-                NSURL.URLWithString(url)?.let {
-                    UIApplication.sharedApplication.openURL(it, emptyMap<Any?, Any>(), null)
-                }
-            }
-            .apply { attachPersistence(PlayerSessionStore(IosStorage)) }
+    val player = ApplePlayer(IosStorage) { url ->
+        NSURL.URLWithString(url)?.let {
+            UIApplication.sharedApplication.openURL(it, emptyMap<Any?, Any>(), null)
+        }
+    }
+    val c = player.controller
     val back = BackGesture()
     val gesture =
         UIScreenEdgePanGestureRecognizer(back, NSSelectorFromString("handle:")).apply {
@@ -72,46 +57,15 @@ fun playerViewController(tabBarMaterial: () -> UIVisualEffect): UIViewController
             enabled = false
         }
     return ComposeUIViewController {
+        val cover = player.session()
         DisposableEffect(c) {
-            c.restoreLastSession()
             activePlayer = c
             pendingMix?.let { c.launchMix(it) }
             pendingMix = null
-            val monitor = nw_path_monitor_create()
-            var reachable = false
-            nw_path_monitor_set_queue(monitor, dispatch_get_main_queue())
-            nw_path_monitor_set_update_handler(monitor) { path ->
-                val connected = nw_path_get_status(path) == nw_path_status_satisfied
-                val restricted = !connected || nw_path_is_expensive(path) || nw_path_is_constrained(path)
-                val policyChanged = c.music.preferences.unmeteredOnly && restricted != metered
-                metered = restricted
-                if (policyChanged || connected && !reachable) c.music.retry()
-                reachable = connected
-            }
-            nw_path_monitor_start(monitor)
-            val center = NSNotificationCenter.defaultCenter
-            val background =
-                center.addObserverForName(
-                    UIApplicationDidEnterBackgroundNotification,
-                    null,
-                    NSOperationQueue.mainQueue,
-                ) {
-                    c.persistNow()
-                }
             onDispose {
                 if (activePlayer === c) activePlayer = null
-                center.removeObserver(background)
-                nw_path_monitor_cancel(monitor)
-                scope.launch {
-                    try {
-                        c.shutdown()
-                    } finally {
-                        scope.cancel()
-                    }
-                }
             }
         }
-        val cover = AppleMediaSession(c)
         CompositionLocalProvider(LocalIosDock provides { modifier, appearance, openTrackActions ->
             IosDock(c, modifier, appearance, cover, tabBarMaterial, openTrackActions)
         }) {

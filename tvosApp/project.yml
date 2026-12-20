@@ -1,0 +1,44 @@
+name: SparrowTheater
+options:
+  deploymentTarget:
+    tvOS: "17.0"
+targets:
+  SparrowTV:
+    type: application
+    platform: tvOS
+    sources:
+      - Sources
+      - Assets.xcassets
+      - path: Frameworks/compose-resources
+        type: folder
+        buildPhase: resources
+    dependencies:
+      - framework: Frameworks/SparrowTheater.xcframework
+        embed: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.sidpatchy.sparrow.player.theater
+        INFOPLIST_FILE: Info.plist
+        GENERATE_INFOPLIST_FILE: YES
+        MARKETING_VERSION: 0.1.0
+        CURRENT_PROJECT_VERSION: 1
+        TARGETED_DEVICE_FAMILY: "3"
+        ASSETCATALOG_COMPILER_APPICON_NAME: Sparrow
+  SparrowTVUITests:
+    type: bundle.ui-testing
+    platform: tvOS
+    sources: [Tests]
+    dependencies:
+      - target: SparrowTV
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.sidpatchy.sparrow.player.theater.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: SparrowTV
+schemes:
+  SparrowTV:
+    build:
+      targets:
+        SparrowTV: all
+    test:
+      targets: [SparrowTVUITests]
