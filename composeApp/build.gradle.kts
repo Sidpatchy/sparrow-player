@@ -221,14 +221,13 @@ compose.desktop {
         mainClass = "com.sidpatchy.sparrow.player.MainKt"
         jvmArgs("--enable-native-access=ALL-UNNAMED")
         nativeDistributions {
-            includeAllModules = !macHost && !windowsHost
             packageName = "Sparrow"
             packageVersion = "0.1.0"
-            if (macHost || windowsHost) {
-                // JDKs without packaged modules can link the application runtime, but cannot include jdk.jlink itself.
-                modules("java.se", "jdk.charsets", "jdk.crypto.ec", "jdk.localedata", "jdk.unsupported", "jdk.zipfs")
-            }
+            // JDKs without packaged modules can link the application runtime, but cannot include jdk.jlink itself.
+            modules("java.se", "jdk.charsets", "jdk.crypto.ec", "jdk.localedata", "jdk.unsupported", "jdk.zipfs")
             if (windowsHost) modules("jdk.crypto.mscapi")
+            // Linux MPRIS uses dbus-java's native Unix socket transport and UnixSystem.
+            if (!macHost && !windowsHost) modules("jdk.net", "jdk.security.auth")
             if (macHost) {
                 appResourcesRootDir.set(layout.dir(prepareMacLibraries.map { it.destinationDir }))
             }
