@@ -45,7 +45,7 @@ internal abstract class MobileStorage : PlayerStorage {
 }
 
 internal actual object MediaFiles {
-    actual fun available() = true
+    actual fun available() = mobileDownloadsAvailable
 
     private val directory
         get() = mobileDataDirectory / "audio"

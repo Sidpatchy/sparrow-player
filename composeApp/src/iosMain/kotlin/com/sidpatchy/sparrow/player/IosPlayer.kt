@@ -1,14 +1,10 @@
-@file:OptIn(
-    kotlinx.cinterop.ExperimentalForeignApi::class,
-    com.russhwolf.settings.ExperimentalSettingsImplementation::class,
-)
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
 
 package com.sidpatchy.sparrow.player
 
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.window.ComposeUIViewController
-import com.russhwolf.settings.KeychainSettings
 import com.sidpatchy.sparrow.opensubsonic.iosHttpClient
 import kotlinx.cinterop.ObjCAction
 import kotlinx.coroutines.MainScope
@@ -26,19 +22,9 @@ internal val mobileDataDirectory by lazy {
             .first() as String)
         .toPath() / "Sparrow"
 }
+internal const val mobileDownloadsAvailable = true
 
-private object IosStorage : MobileStorage() {
-    private val secrets = KeychainSettings("com.sidpatchy.sparrow.player")
-
-    override suspend fun readCredential(connection: SavedConnection) =
-        secrets.getStringOrNull(connection.credentialId)
-
-    override suspend fun saveCredential(connection: SavedConnection, secret: String) =
-        secrets.putString(connection.credentialId, secret)
-
-    override suspend fun clearCredential(connection: SavedConnection) =
-        secrets.remove(connection.credentialId)
-}
+private object IosStorage : AppleStorage("com.sidpatchy.sparrow.player")
 
 internal actual fun reducedMotion() = UIAccessibilityIsReduceMotionEnabled()
 
@@ -69,7 +55,7 @@ fun playMix(key: String) {
 
 fun playerViewController(tabBarMaterial: () -> UIVisualEffect): UIViewController {
     val scope = MainScope()
-    val audio = IosAudio()
+    val audio = AppleAudio()
     val version = NSBundle.mainBundle.objectForInfoDictionaryKey("CFBundleShortVersionString") as? String ?: "0.1.0"
     val build = NSBundle.mainBundle.objectForInfoDictionaryKey("CFBundleVersion") as? String ?: "unknown"
     val c =
@@ -125,7 +111,7 @@ fun playerViewController(tabBarMaterial: () -> UIVisualEffect): UIViewController
                 }
             }
         }
-        val cover = IosMediaSession(c)
+        val cover = AppleMediaSession(c)
         CompositionLocalProvider(LocalIosDock provides { modifier, appearance, openTrackActions ->
             IosDock(c, modifier, appearance, cover, tabBarMaterial, openTrackActions)
         }) {

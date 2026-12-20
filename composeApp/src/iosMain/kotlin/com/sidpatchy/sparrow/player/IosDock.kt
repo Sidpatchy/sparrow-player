@@ -44,7 +44,7 @@ private fun button(name: String, action: () -> Unit) = UIButton.buttonWithType(U
     addAction(UIAction.actionWithHandler { action() }, UIControlEventTouchUpInside)
 }
 
-private class GlassTabs(labels: Boolean, width: Double, navigate: (String) -> Unit) :
+internal class GlassTabs(labels: Boolean, width: Double, navigate: (String) -> Unit) :
     UITabBar(frame = CGRectMake(0.0, 0.0, width, iosTabHeight.value.toDouble())) {
     private val tabs = PlayerTab.entries.mapIndexed { index, tab ->
         UITabBarItem(title = tab.label.takeIf { labels }, image = UIImage.systemImageNamed(tab.sfSymbol), tag = index.toLong()).apply {

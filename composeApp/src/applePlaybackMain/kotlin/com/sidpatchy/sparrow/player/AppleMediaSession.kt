@@ -1,4 +1,4 @@
-@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class, kotlinx.cinterop.BetaInteropApi::class)
 
 package com.sidpatchy.sparrow.player
 
@@ -20,7 +20,7 @@ import platform.darwin.dispatch_async
 import platform.darwin.dispatch_get_main_queue
 
 private data class CoverRequest(val client: OpenSubsonicClient, val id: String, val offline: Boolean)
-private data class IosCover(val source: CoverRequest, val image: UIImage, val artwork: MPMediaItemArtwork)
+private data class AppleCover(val source: CoverRequest, val image: UIImage, val artwork: MPMediaItemArtwork)
 
 private fun PlayerController.coverRequest(): CoverRequest? {
     val connection = client ?: return null
@@ -42,8 +42,8 @@ private suspend fun coverImage(read: suspend () -> ByteArray?): UIImage? {
 }
 
 @Composable
-internal fun IosMediaSession(c: PlayerController): UIImage? {
-    var cover by remember(c) { mutableStateOf<IosCover?>(null) }
+internal fun AppleMediaSession(c: PlayerController): UIImage? {
+    var cover by remember(c) { mutableStateOf<AppleCover?>(null) }
     val info = MPNowPlayingInfoCenter.defaultCenter()
     val commands = MPRemoteCommandCenter.sharedCommandCenter()
     DisposableEffect(c) {
@@ -87,7 +87,7 @@ internal fun IosMediaSession(c: PlayerController): UIImage? {
                 val artwork = MPMediaItemArtwork(boundsSize = image.size) { size ->
                     image.imageByPreparingThumbnailOfSize(size) ?: image
                 }
-                cover = IosCover(request, image, artwork)
+                cover = AppleCover(request, image, artwork)
             }
         }
         // Keep publishing while the UI is suspended. A new track's text needn't wait for the

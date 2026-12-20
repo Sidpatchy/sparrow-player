@@ -976,6 +976,7 @@ class PlayerController(
             if (
                 saved != null &&
                     activeSession == null &&
+                    (!nativeClient || MediaFiles.available()) &&
                     (!sessionStore?.media(saved)?.copies.isNullOrEmpty() ||
                         sessionStore?.home(saved)?.plays?.isNotEmpty() == true)
             ) {
@@ -1253,12 +1254,14 @@ class PlayerController(
         return false
     }
 
-    fun loginOidc(url: String) = task {
+    fun loginOidc(url: String) = loginOidc(url, theater = false)
+
+    internal fun loginOidc(url: String, theater: Boolean) = task {
         val sparrow = SparrowClient(endpointClient(url, Credentials.ApiKey("")))
         check(sparrow.oidcStatus().enabled) { "Authentik is not configured on this server" }
-        val challenge = sparrow.startDevice()
+        val challenge = if (theater) sparrow.startDevice("Sparrow Theater") else sparrow.startDevice()
         deviceCode = challenge.userCode
-        deviceVerificationUrl = challenge.verificationUriComplete
+        deviceVerificationUrl = if (theater) challenge.verificationUri else challenge.verificationUriComplete
         try {
             withTimeout(challenge.expiresIn * 1000L) {
                 var interval = challenge.interval
@@ -3722,6 +3725,7 @@ class PlayerController(
             snapshotFlow {
                 val prefs = music.preferences
                 if (personalMixes && queueRadioAvailable && activeSession != null && !restoring && !deferTransfers &&
+                    MediaFiles.available() &&
                     profile?.downloadRole == true && prefs.prepareMixes && !prefs.pauseTransfers &&
                     prefs.cacheMiB > 0 && prefs.upcomingMinutes > 0)
                     client?.let { it to instantMixes.filterNot { mix -> mix.key in home.skipPreparation } }
@@ -3778,6 +3782,7 @@ class PlayerController(
                         minOf(missing, 20 * 60L)
                 } else true
                 if (seed != null && playing && queueRadioAvailable && !deferTransfers && !restoring &&
+                    MediaFiles.available() &&
                     profile?.downloadRole == true && !music.preferences.pauseTransfers &&
                     music.preferences.cacheMiB > 0 && repeatMode == 0 &&
                     queueEndAction == QueueEndAction.Radio && missing > 0 && reserveIsLow

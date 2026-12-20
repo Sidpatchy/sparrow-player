@@ -5,6 +5,11 @@ import kotlin.math.abs
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 
+internal fun duration(ms: Long): String {
+    val sec = ms.coerceAtLeast(0) / 1000
+    return "${sec / 60}:${(sec % 60).toString().padStart(2, '0')}"
+}
+
 /** The confirmed audio position and the instant at which it was sampled. */
 internal data class PlaybackClock(
     val positionMs: Long = 0,

@@ -8,17 +8,8 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.sidpatchy.sparrow.opensubsonic.Album
 import com.sidpatchy.sparrow.opensubsonic.Track
 import com.sidpatchy.sparrow.sparrow_player.generated.resources.*
-
-// Offline snapshots made before ratings and favourites were unified can still
-// contain a standalone star. An explicit rating takes precedence.
-internal val Track.ratingValue: Int
-    get() = userRating ?: if (starred != null) 5 else 0
-
-internal val Album.ratingValue: Int
-    get() = userRating ?: if (starred != null) 5 else 0
 
 @Composable
 internal fun RatingIndicator(rating: Int, style: RatingStyle) {

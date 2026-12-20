@@ -9,23 +9,30 @@ import platform.UIKit.*
 
 class IosDockTest {
     @Test
-    fun tabButtonsHaveSymbolsAndHitTargetsAfterInitialLayoutAndRotation() {
+    fun nativeTabBarPreservesLabelsSelectionAndNavigationAcrossRotation() {
         val names = listOf("Home", "Library", "Search", "Downloads", "Settings")
         for (labels in listOf(false, true)) {
             var tapped = ""
-            val tabs = GlassTabs(UIBlurEffect.effectWithStyle(UIBlurEffectStyle.UIBlurEffectStyleDark), labels) { tapped = it }
+            val tabs = GlassTabs(labels, 343.0) { tapped = it }
             tabs.updateSelection("Library", busy = false)
-            val stack = tabs.contentView.subviews.filterIsInstance<UIStackView>().single()
-            val buttons = stack.arrangedSubviews.filterIsInstance<UIButton>()
-            assertEquals(names, buttons.map { it.accessibilityLabel })
+            val items = tabs.items.orEmpty().filterIsInstance<UITabBarItem>()
+            assertEquals(names, items.map { it.accessibilityLabel })
+            assertEquals(items[1], tabs.selectedItem)
+            tabs.updateSelection("Search", busy = true)
+            assertEquals(items[1], tabs.selectedItem)
+            assertTrue(items.none { it.enabled })
+            tabs.updateSelection("Search", busy = false)
             for (width in listOf(343.0, 680.0)) {
-                tabs.setFrame(CGRectMake(0.0, 0.0, width, 64.0))
+                tabs.setFrame(CGRectMake(0.0, 0.0, width, iosTabHeight.value.toDouble()))
                 tabs.layoutIfNeeded()
-                for (button in buttons) {
-                    assertNotNull(button.configuration?.image)
-                    assertTrue(button.bounds.useContents { size.width >= 44 && size.height >= 44 })
-                    button.sendActionsForControlEvents(UIControlEventTouchUpInside)
-                    assertEquals(button.accessibilityLabel, tapped)
+                assertTrue(tabs.bounds.useContents { size.width / items.size >= 44 && size.height >= 44 })
+                assertEquals(items[2], tabs.selectedItem)
+                for (item in items) {
+                    assertTrue(item.enabled)
+                    assertNotNull(item.image)
+                    assertEquals(item.accessibilityLabel.takeIf { labels }, item.title)
+                    assertNotNull(tabs.delegate).tabBar(tabs, didSelectItem = item)
+                    assertEquals(item.accessibilityLabel, tapped)
                 }
             }
         }

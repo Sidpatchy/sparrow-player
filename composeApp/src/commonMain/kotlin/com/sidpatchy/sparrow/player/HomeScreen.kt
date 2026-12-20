@@ -44,40 +44,9 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun HomeScreen(c: PlayerController, client: OpenSubsonicClient) {
     var chooseStation by remember(client) { mutableStateOf(false) }
-    val prefs = c.music.preferences
-    val featured = c.personalStation
-    val playableRadio = c.cachedStationTracks(featured)
-    val ready = playableRadio.sumOf { it.duration * 1_000L }
-    val radioVisible = c.queueRadioAvailable || playableRadio.isNotEmpty() || c.currentStation != null
-    val pinned = c.pinnedMixes
-    val resumes = c.home.collections.filter {
-        !it.completed && (it.index > 0 || it.position >= 15_000) && it.collection != c.listeningCollection &&
-            (!c.offline || it.trackId in c.music.library.copies)
-    }
-    val lists = (if (c.offline) c.music.library.downloadedPlaylists else c.home.playlists)
-        .sortedBy { list -> c.home.pinnedPlaylists.indexOf(list.id).takeIf { it >= 0 } ?: Int.MAX_VALUE }
-    val added = if (c.offline) c.music.library.downloadedAlbums else c.recentlyAdded
-    val resumeIds = resumes.map { it.collection.key }.toSet()
-    val recent = added.distinctBy { it.sparrowAlbumGroupId ?: it.id }.filterNot { "album:${it.id}" in resumeIds }.take(12)
-    val used = mutableSetOf<String>()
-    if (HomeSection.RecentlyAdded !in prefs.hiddenHomeSections) recent.mapTo(used) { it.sparrowAlbumGroupId ?: it.id }
-    val discoveries = if (c.offline) emptyMap() else c.home.selections.mapValues { (_, albums) ->
-        albums.filter { "album:${it.id}" !in resumeIds && used.add(it.sparrowAlbumGroupId ?: it.id) }
-    }.filterValues { it.isNotEmpty() }
-
+    val shelves = HomeShelves(c)
     if (chooseStation) RadioChooser(c, client) { chooseStation = false }
-
-    val sections = ((prefs.homeSections + HomeSection.entries).distinct() - prefs.hiddenHomeSections).filter {
-        when (it) {
-            HomeSection.Radio -> radioVisible
-            HomeSection.RecentPlays -> c.home.plays.isNotEmpty()
-            HomeSection.Playlists -> lists.isNotEmpty()
-            HomeSection.JumpBackIn -> resumes.isNotEmpty()
-            HomeSection.MadeForYou -> pinned.isNotEmpty() && radioVisible
-            HomeSection.Discovery -> discoveries.isNotEmpty()
-            HomeSection.RecentlyAdded -> recent.isNotEmpty()
-        }
-    }
+    val sections = shelves.sections
     BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         val gutter = if (maxWidth >= 720.dp) 28.dp else 16.dp
         val contentWidth = minOf(maxWidth, 1340.dp) - gutter * 2
@@ -98,13 +67,13 @@ internal fun HomeScreen(c: PlayerController, client: OpenSubsonicClient) {
                     HomeSection.Radio -> item(key = section.name) {
                         if (pair) {
                             Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                                RadioFeature(c, client, featured, ready, Modifier.weight(1.15f), wide = true) {
+                                RadioFeature(c, client, shelves.featured, shelves.ready, Modifier.weight(1.15f), wide = true) {
                                     chooseStation = true
                                 }
                                 MixButtons(c, client, Modifier.weight(1f)) { chooseStation = true }
                             }
                         } else {
-                            RadioFeature(c, client, featured, ready, Modifier.widthIn(max = 840.dp), wide = wide) {
+                            RadioFeature(c, client, shelves.featured, shelves.ready, Modifier.widthIn(max = 840.dp), wide = wide) {
                                 chooseStation = true
                             }
                         }
@@ -117,13 +86,13 @@ internal fun HomeScreen(c: PlayerController, client: OpenSubsonicClient) {
                     }
                     HomeSection.Playlists -> item(key = section.name) {
                         Shelf(section.label, shelfGap, wide, "See all", { c.navigate("Playlists") }) {
-                            items(lists, key = { it.id }) { PlaylistTile(c, client, it, coverWidth) }
+                            items(shelves.playlists, key = { it.id }) { PlaylistTile(c, client, it, coverWidth) }
                         }
                     }
                     HomeSection.JumpBackIn -> item(key = section.name) {
                         HomeHeading(section.label)
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(shelfGap)) {
-                            items(resumes, key = { it.collection.key }) { resume ->
+                            items(shelves.resumes, key = { it.collection.key }) { resume ->
                                 Row(Modifier.width(minOf(contentWidth, 340.dp)), verticalAlignment = Alignment.CenterVertically) {
                                     Row(Modifier.weight(1f).clickable { c.resumeCollection(resume) },
                                         verticalAlignment = Alignment.CenterVertically) {
@@ -145,21 +114,14 @@ internal fun HomeScreen(c: PlayerController, client: OpenSubsonicClient) {
                             }
                         }
                     }
-                    HomeSection.Discovery -> for ((key, albums) in discoveries.entries.take(2)) item(key = "albums:$key") {
-                        val title = when (key) {
-                            "rediscover" -> "Worth another listen"
-                            "repeat" -> "On repeat"
-                            "similar" -> "Because you listened to ${c.home.albumAnchor?.name.orEmpty()}"
-                            "era" -> "More from the ${((c.home.albumAnchor?.year ?: 0) / 10) * 10}s"
-                            else -> "Still unexplored"
-                        }
-                        Shelf(title, shelfGap, wide, "Refresh", c::refreshSelections) {
+                    HomeSection.Discovery -> for ((key, albums) in shelves.discoveries.entries.take(2)) item(key = "albums:$key") {
+                        Shelf(shelves.discoveryTitle(key), shelfGap, wide, "Refresh", c::refreshSelections) {
                             items(albums, key = { it.id }) { AlbumTile(c, client, it, Modifier.width(coverWidth)) }
                         }
                     }
                     HomeSection.RecentlyAdded -> item(key = section.name) {
                         Shelf(if (c.offline) "Downloaded albums" else section.label, shelfGap, wide) {
-                            items(recent, key = { it.id }) {
+                            items(shelves.recent, key = { it.id }) {
                                 AlbumTile(c, client, it, Modifier.width(coverWidth))
                             }
                         }

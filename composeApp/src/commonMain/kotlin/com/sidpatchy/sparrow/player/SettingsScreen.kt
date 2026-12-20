@@ -32,15 +32,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.DrawableResource
 
-internal val playerSettingsPages = setOf(
-    "Settings", "Account", "Listener profile", "Source", "Playback", "Appearance",
-    "Downloads & Cache", "Support", "About", "Debug log", "Automatic diagnostics",
-)
-internal val serverSettingsPages = setOf(
-    "Server", "Server library", "Server Sonic", "Server metadata", "Server services",
-    "Server player settings", "Server users", "Server diagnostics",
-)
-
 internal fun settingsTitle(page: String): String = when (page) {
     "Source" -> "Connection"
     "Server library" -> "Library & scanning"

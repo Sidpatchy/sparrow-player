@@ -34,19 +34,6 @@ import kotlinx.coroutines.withContext
 import org.jetbrains.compose.resources.decodeToImageBitmap
 import kotlin.io.encoding.Base64
 
-internal enum class MetadataPage { Details, Tracks, Artwork, Match }
-
-internal data class MetadataTarget(
-    val scope: String,
-    val id: String,
-    val title: String,
-    val subtitle: String = "",
-    val coverArt: String? = null,
-    val page: MetadataPage = MetadataPage.Details,
-    val trackId: String? = null,
-    val duration: Int = 0,
-)
-
 internal fun Album.metadataTarget(page: MetadataPage = MetadataPage.Details, trackId: String? = null) =
     MetadataTarget("edition", id, name, artist, coverArt, page, trackId)
 

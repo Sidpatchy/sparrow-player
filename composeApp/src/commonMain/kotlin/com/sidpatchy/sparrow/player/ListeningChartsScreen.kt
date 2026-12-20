@@ -17,9 +17,6 @@ import com.sidpatchy.sparrow.opensubsonic.OpenSubsonicClient
 import com.sidpatchy.sparrow.sparrow_player.generated.resources.*
 import kotlinx.coroutines.CancellationException
 
-internal val chartPages =
-    listOf("Top Artists", "Top Albums", "Top Tracks", "Top releases by year", "Listening activity")
-
 @Composable
 internal fun ListeningChartMenu(c: PlayerController, client: OpenSubsonicClient) {
     SettingsPage {

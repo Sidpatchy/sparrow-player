@@ -54,6 +54,9 @@ class SparrowApplication : Application() {
 internal val mobileDataDirectory
     get() = SparrowApplication.instance.noBackupFilesDir.path.toPath()
 
+internal val mobileDownloadsAvailable
+    get() = !SparrowApplication.instance.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+
 internal fun mobileNetworkMetered() =
     SparrowApplication.instance
         .getSystemService(ConnectivityManager::class.java)

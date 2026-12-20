@@ -160,7 +160,7 @@ internal interface PlayerStorage {
     suspend fun clearCredential(connection: SavedConnection) {}
 }
 
-internal class PlayerSessionStore(private val storage: PlayerStorage) {
+internal class PlayerSessionStore(private val storage: PlayerStorage, private val theater: Boolean = false) {
     private val catalogLock = Mutex()
     private val browsingArtLock = Mutex()
     private val json = Json { ignoreUnknownKeys = true }
@@ -431,8 +431,18 @@ internal class PlayerSessionStore(private val storage: PlayerStorage) {
     suspend fun rememberCredential(connection: SavedConnection, secret: String) =
         storage.saveCredential(connection, secret)
 
+    // The desktop interfaces share an account and queue but have different
+    // destinations (e.g. the metadata editor has no TV equivalent).
+    private fun navigationKey(connection: SavedConnection, offline: Boolean) =
+        key(connection, when {
+            theater && offline -> "theaterOfflineNavigation"
+            theater -> "theaterNavigation"
+            offline -> "offlineNavigation"
+            else -> "navigation"
+        })
+
     fun navigation(connection: SavedConnection, offline: Boolean = false): SavedNavigation? =
-        read(key(connection, if (offline) "offlineNavigation" else "navigation"))
+        read(navigationKey(connection, offline))
 
     fun queue(connection: SavedConnection): SavedQueue? = read(key(connection, "queue"))
 
@@ -448,7 +458,7 @@ internal class PlayerSessionStore(private val storage: PlayerStorage) {
         connection: SavedConnection,
         navigation: SavedNavigation,
         offline: Boolean = false,
-    ) = write(key(connection, if (offline) "offlineNavigation" else "navigation"), navigation)
+    ) = write(navigationKey(connection, offline), navigation)
 
     fun savePlayback(connection: SavedConnection, tracks: List<Track>, playback: SavedPlayback) {
         val owner = key(connection, "queue")
@@ -478,7 +488,8 @@ internal class PlayerSessionStore(private val storage: PlayerStorage) {
         for (part in listOf("consent", "outbox")) runCatching { storage.remove(diagnosticKey(connection, part)) }
         runCatching { storage.remove(homeKey(connection)) }
         runCatching { storage.remove("connection") }
-        for (part in listOf("navigation", "offlineNavigation", "queue", "playback", "displaced:${connection.serverId}", "pendingPreferences")) runCatching {
+        for (part in listOf("navigation", "offlineNavigation", "theaterNavigation", "theaterOfflineNavigation",
+                "queue", "playback", "displaced:${connection.serverId}", "pendingPreferences")) runCatching {
             storage.remove(key(connection, part))
         }
         lastQueue = null

@@ -11,7 +11,7 @@ import platform.CoreMedia.*
 import platform.Foundation.*
 import platform.darwin.dispatch_get_main_queue
 
-internal class IosAudio : QueuedAudioEngine {
+internal class AppleAudio : QueuedAudioEngine {
     override val supportsOggOpus = false
     override val prefersCachedAudio = true
     override val supportsAdaptiveFades = true
@@ -78,10 +78,10 @@ internal class IosAudio : QueuedAudioEngine {
     ) {
         val session = AVAudioSession.sharedInstance()
         if (session.category != AVAudioSessionCategoryPlayback) {
-            check(session.setCategory(AVAudioSessionCategoryPlayback, null)) { "Could not configure iOS audio" }
+            check(session.setCategory(AVAudioSessionCategoryPlayback, null)) { "Could not configure audio" }
         }
         if (player.timeControlStatus != AVPlayerTimeControlStatusPlaying) {
-            check(session.setActive(true, null)) { "Could not activate iOS audio" }
+            check(session.setActive(true, null)) { "Could not activate audio" }
         }
         resetPlayer()
         if (endObserver == null) {
@@ -256,7 +256,7 @@ internal class IosAudio : QueuedAudioEngine {
     override suspend fun state(): AudioState {
         promoteQueuedItem()
         val item = current
-        check(item?.item?.status != AVPlayerItemStatusFailed) { "iOS could not play this track" }
+        check(item?.item?.status != AVPlayerItemStatusFailed) { "AVPlayer could not play this track" }
         val seconds = CMTimeGetSeconds(player.currentTime())
         return AudioState(
             (item?.offset ?: 0) + if (seconds.isFinite()) (seconds * 1000).toLong() else 0,
