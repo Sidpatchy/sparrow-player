@@ -17,10 +17,10 @@ targets:
         embed: true
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.sidpatchy.sparrow.player.theater
+        PRODUCT_BUNDLE_IDENTIFIER: com.sidpatchy.sparrow.player
         INFOPLIST_FILE: Info.plist
         GENERATE_INFOPLIST_FILE: YES
-        MARKETING_VERSION: 0.1.0
+        MARKETING_VERSION: "1.0"
         CURRENT_PROJECT_VERSION: 1
         TARGETED_DEVICE_FAMILY: "3"
         ASSETCATALOG_COMPILER_APPICON_NAME: Sparrow

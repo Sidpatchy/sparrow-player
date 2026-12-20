@@ -152,6 +152,23 @@ generates the Xcode project. The manual **Apple TV simulator** GitHub Actions
 workflow builds both slices and uses the simulator remote to check sign-in
 without a server or signing credentials. Test Siri Remote swipes on hardware.
 
+The separate **Apple TV TestFlight** workflow runs manually from `main`. It
+builds an optimized ARM64 device archive with `bash tvosApp/prepare.sh release`
+and uploads it to the tvOS platform of Sparrow’s `com.sidpatchy.sparrow.player`
+record. The build number is the workflow run number followed by the attempt
+number, separated by a dot. The signing job runs on a fresh runner in the
+`testflight` environment. Apple handles processing and tester access; the
+workflow does not assign groups or submit the app for review.
+
+The workflow reuses `APPLE_TEAM_ID`, `ASC_ISSUER_ID`, `ASC_KEY_ID`,
+`ASC_PRIVATE_KEY`, `IOS_DISTRIBUTION_P12` and `IOS_DISTRIBUTION_PASSWORD`.
+It looks up an active **tvOS App Store** profile for that Apple Distribution
+certificate and requests one if missing. If the API key cannot manage profiles,
+an Apple team admin can create one in Certificates, Identifiers & Profiles.
+Store the base64-encoded `.mobileprovision` as `TVOS_PROVISIONING_PROFILE` in
+`testflight` to skip the lookup. Re-run the failed signing job within seven
+days to reuse the unsigned archive. Use a new run after an accepted upload.
+
 The isolated Gradle build uses the [net+ Compose tvOS port](https://github.com/jj-netplus/compose-tvos).
 Only `tvosApp` applies its settings plugin. Compose handles remote input and
 focus; a UIKit overlay draws the top tabs with Liquid Glass on tvOS 26 and a

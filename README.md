@@ -51,7 +51,7 @@ Browse album covers, start a mix, and follow synchronized lyrics from the couch.
 
 - **Android TV and Google TV:** Install the regular Android APK and open Sparrow from the TV launcher.
 - **Home theater PC:** Start the desktop app with `--theater`, or run `./gradlew :composeApp:run --args=--theater`. Arrow keys, Enter, Space, and Escape work from a keyboard.
-- **Apple TV:** Build the [experimental tvOS app](docs/reference.md#apple-tv) on a Mac. It has a separate app target from the iPhone and iPad beta.
+- **Apple TV:** Sparrow Theater shares Sparrow’s TestFlight listing. When a tvOS build is available to your tester group, install it from TestFlight on Apple TV. You can also [build the tvOS app](docs/reference.md#apple-tv) on a Mac.
 
 [Theater controls, sign-in, and limitations](docs/reference.md#sparrow-theater)
 

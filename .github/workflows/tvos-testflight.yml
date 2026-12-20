@@ -1,0 +1,91 @@
+name: Apple TV TestFlight
+on: workflow_dispatch
+permissions:
+  contents: read
+
+concurrency:
+  group: sparrow-tvos-testflight
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: sparrow-player
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: Sidpatchy/sparrow-sdk
+          ref: main
+          path: sparrow-sdk
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '25'
+          architecture: arm64
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+      - name: Archive Sparrow Theater for Apple TV
+        working-directory: sparrow-player/tvosApp
+        run: |
+          set -euo pipefail
+          command -v xcodegen || brew install xcodegen
+          bash prepare.sh release
+          xcodebuild archive -project SparrowTheater.xcodeproj -scheme SparrowTV \
+            -configuration Release -destination 'generic/platform=tvOS' \
+            -archivePath "$RUNNER_TEMP/SparrowTV.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT"
+          cd "$RUNNER_TEMP"
+          mkdir Payload
+          ditto SparrowTV.xcarchive/Products/Applications/SparrowTV.app Payload/SparrowTV.app
+          test -d Payload/SparrowTV.app/compose-resources/composeResources
+          test -f Payload/SparrowTV.app/Frameworks/SparrowTheater.framework/SparrowTheater
+          ditto -c -k --keepParent Payload SparrowTV-unsigned.ipa
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: sparrow-tvos-unsigned
+          path: ${{ runner.temp }}/SparrowTV-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 7
+
+  testflight:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    environment: testflight
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: tvosApp
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: sparrow-tvos-unsigned
+          path: ${{ runner.temp }}
+      - uses: apple-actions/import-codesign-certs@63fff01cd422d4b7b855d40ca1e9d34d2de9427d # v3
+        with:
+          p12-file-base64: ${{ secrets.IOS_DISTRIBUTION_P12 }}
+          p12-password: ${{ secrets.IOS_DISTRIBUTION_PASSWORD }}
+      - name: Provision and sign the tvOS IPA
+        env:
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+          TVOS_PROVISIONING_PROFILE: ${{ secrets.TVOS_PROVISIONING_PROFILE }}
+          ASC_ISSUER_ID: ${{ vars.ASC_ISSUER_ID }}
+          ASC_KEY_ID: ${{ vars.ASC_KEY_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+        run: bash tvosApp/sign-testflight.sh
+      - name: Upload to TestFlight
+        uses: apple-actions/upload-testflight-build@665328adbecbc3ad929d3da710696d928b8a7ba9 # v5.9.0
+        with:
+          app-path: ${{ runner.temp }}/SparrowTV-TestFlight.ipa
+          app-type: appletvos
+          backend: altool
+          issuer-id: ${{ vars.ASC_ISSUER_ID }}
+          api-key-id: ${{ vars.ASC_KEY_ID }}
+          api-private-key: ${{ secrets.ASC_PRIVATE_KEY }}
+          wait-for-processing: 'false'
