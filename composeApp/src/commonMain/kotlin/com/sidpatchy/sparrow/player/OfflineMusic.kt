@@ -9,6 +9,8 @@ import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 import kotlin.random.Random
 import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -214,6 +216,10 @@ internal class OfflineMusic(
     private var store: PlayerSessionStore? = null
     private var owner: SavedConnection? = null
     private var worker: Job? = null
+    // The download worker and Now Playing can start the same lookup at the same time.
+    private val lyricsLocks = Array(32) { Mutex() }
+    private fun lyricsLock(id: String) = lyricsLocks[id.hashCode().mod(lyricsLocks.size)]
+    private val restrictedLyrics = mutableMapOf<String, TimeMark>()
     private var retryDelayMs = 3_000L
     private var deferredUntil: TimeMark? = null
     var preferences by mutableStateOf(DevicePreferences())
@@ -239,6 +245,7 @@ internal class OfflineMusic(
 
     suspend fun open(identity: SavedConnection) {
         owner = identity
+        restrictedLyrics.clear()
         retryDelayMs = 3_000L
         deferredUntil = null
         library = store?.media(identity) ?: SavedMedia()
@@ -495,19 +502,51 @@ internal class OfflineMusic(
         client: OpenSubsonicClient,
         id: String,
         pinned: Set<String> = library.sets.flatMap { it.tracks }.mapTo(mutableSetOf()) { it.id },
+        provider: String? = null,
+        refresh: Boolean = false,
+        adjustmentMs: Long = 0,
+        reuseCached: Boolean = true,
     ): LyricsList {
         val identity = owner
-        val result = withTimeoutOrNull(20_000) { client.lyrics(id) } ?: error("Lyrics request timed out")
-        if (identity != null && owner == identity) {
-            try {
-                store?.saveLyrics(identity, id, result, pinned) { owner == identity }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                // The lyrics can still be displayed if local storage is unavailable.
+        return lyricsLock(id).withLock {
+            if (identity != owner) throw CancellationException("Account changed")
+            if (reuseCached && !refresh) {
+                try {
+                    val cached = cachedLyrics(id)
+                    if (cached != null && cached.selectedProvider == provider && cached.fresh())
+                        return@withLock cached.lyrics
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // Continue online if this device cannot read its local copy.
+                }
             }
+            val result = withTimeoutOrNull(20_000) {
+                client.lyrics(id, enhanced = true, provider = provider, refresh = refresh)
+            } ?: error("Lyrics request timed out")
+            if (identity != null && owner == identity && !result.sparrowNoStore &&
+                (provider == null && !refresh || result.hasLyricsOrInstrumental())) {
+                try {
+                    val cached = CachedLyrics(result, Clock.System.now().toEpochMilliseconds(), true, provider, adjustmentMs)
+                    store?.saveLyrics(identity, id, cached, pinned) { owner == identity }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // The lyrics can still be displayed if local storage is unavailable.
+                }
+            }
+            result
         }
-        return result
+    }
+
+    suspend fun adjustLyrics(id: String, adjustmentMs: Long) {
+        val identity = owner ?: return
+        lyricsLock(id).withLock {
+            if (identity != owner) return
+            val cached = cachedLyrics(id) ?: return
+            val pinned = library.sets.flatMap { it.tracks }.mapTo(mutableSetOf()) { it.id }
+            store?.saveLyrics(identity, id, cached.copy(adjustmentMs = adjustmentMs), pinned) { owner == identity }
+        }
     }
 
     suspend fun reconcile(
@@ -692,16 +731,20 @@ internal class OfflineMusic(
                 // Give the immediate queue priority without turning a large radio refill into
                 // a bulk lyrics lookup against online providers.
                 val lyricsIds = pinnedIds + cachedTracks.take(3).map(Track::id)
+                restrictedLyrics.keys.retainAll(lyricsIds)
                 for (id in lyricsIds) {
                     if (!isCurrentWindow()) return
                     if (id !in library.copies) continue
+                    if (restrictedLyrics[id]?.hasNotPassedNow() == true) continue
                     try {
                         val cached = cachedLyrics(id)
-                        val age = Clock.System.now().toEpochMilliseconds() - (cached?.savedAt ?: 0)
-                        if (age < 6 * 60 * 60 * 1000L && cached != null) continue
+                        if (cached?.enhanced == true && (cached.fresh() || cached.lyrics.hasLyricsOrInstrumental())) continue
                         if (prefs.unmeteredOnly && MediaFiles.metered()) break
                         status = "Caching lyrics for downloads"
-                        fetchLyrics(client, id, pinnedIds)
+                        val result = fetchLyrics(client, id, pinnedIds, cached?.selectedProvider,
+                            adjustmentMs = cached?.adjustmentMs ?: 0)
+                        if (result.sparrowNoStore && owner == identity)
+                            restrictedLyrics[id] = TimeSource.Monotonic.markNow() + 21_600_000.milliseconds
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: SubsonicException) {

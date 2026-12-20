@@ -468,6 +468,44 @@ class CachedPlaybackTest {
     }
 
     @Test
+    fun concurrentViewsShareOneLookupAndFailedSourceChangesKeepTheOfflineCopy() = runBlocking {
+        val owner = SavedConnection("https://lyrics.example", "listener", serverId = "fixture")
+        val store = memoryStore()
+        val music = OfflineMusic(this).also { it.attach(store); it.open(owner) }
+        val calls = AtomicInteger()
+        val http = playerServer { request, method ->
+            if (method != "getLyricsBySongId") return@playerServer null
+            calls.incrementAndGet()
+            delay(20)
+            val payload = when (request.url.parameters["sparrowProvider"]) {
+                "unison" -> """{"sparrowSource":"Unison","structuredLyrics":[
+                    {"lang":"en","synced":true,"line":[{"start":500,"value":"First"}]}]}"""
+                "ytmusic" -> """{"sparrowSource":"YouTube Music","sparrowNoStore":true,
+                    "structuredLyrics":[{"lang":"en","synced":false,"line":[{"value":"Restricted"}]}]}"""
+                else -> """{"structuredLyrics":[]}"""
+            }
+            respond("""{"subsonic-response":{"status":"ok","lyricsList":$payload}}""")
+        }
+        try {
+            val client = OpenSubsonicClient(owner.server, http, Credentials.ApiKey("test"))
+            val views = List(8) { async { music.fetchLyrics(client, "id", provider = "unison", adjustmentMs = -200) } }
+            views.awaitAll().forEach { assertEquals("Unison", it.sparrowSource) }
+            assertEquals(1, calls.get())
+            music.fetchLyrics(client, "id", provider = "better")
+            music.fetchLyrics(client, "id")
+            assertTrue(music.fetchLyrics(client, "id", provider = "ytmusic").sparrowNoStore)
+            assertTrue(music.fetchLyrics(client, "restricted-only", provider = "ytmusic").sparrowNoStore)
+            val saved = assertNotNull(music.cachedLyrics("id"))
+            assertEquals("unison", saved.selectedProvider)
+            assertEquals(-200L, saved.adjustmentMs)
+            assertEquals("First", saved.lyrics.mainLyrics()?.line?.single()?.value)
+            assertNull(music.cachedLyrics("restricted-only"))
+        } finally {
+            http.close()
+        }
+    }
+
+    @Test
     fun downloadedLyricsSurviveReopenAndStayScopedToTheAccountAndServer() = runBlocking {
         val id = UUID.randomUUID().toString()
         val owner = SavedConnection("https://lyrics.example", "listener", serverId = "fixture")
@@ -484,9 +522,12 @@ class CachedPlaybackTest {
         val http = playerServer { request, method ->
             if (method != "getLyricsBySongId") return@playerServer null
             assertEquals(id, request.url.parameters["id"])
+            assertEquals("true", request.url.parameters["enhanced"])
             requests.incrementAndGet()
             respond("""{"subsonic-response":{"status":"ok","lyricsList":{"sparrowSource":"LRCLIB",
                 "structuredLyrics":[{"lang":"und","synced":true,"offset":200,
+                "cueLine":[{"index":0,"value":"First","cue":[
+                {"start":1000,"end":1500,"byteStart":0,"byteEnd":4,"value":"First"}]}],
                 "line":[{"start":1000,"value":"First"},{"start":5000,"value":"Second"}]}]}}}""")
         }
         try {
@@ -495,9 +536,13 @@ class CachedPlaybackTest {
             music.reconcile(client, emptyList(), 0, DownloadQuality(), encoded = false,
                 allowed = true, offline = false, deferTransfers = false, streaming = false, songLyrics = true) { true }
             assertEquals(1, requests.get())
+            music.adjustLyrics(id, 300)
 
             val reopened = OfflineMusic(this).also { it.attach(store); it.open(owner) }
-            val lyrics = assertNotNull(reopened.cachedLyrics(id)).lyrics.structuredLyrics.single()
+            val cached = assertNotNull(reopened.cachedLyrics(id))
+            assertEquals(300L, cached.adjustmentMs)
+            val lyrics = cached.lyrics.structuredLyrics.single()
+            assertEquals(1500L, lyrics.cueLine.single().cue.single().end)
             assertEquals(-1, activeLyricLine(lyrics.line, 799.0, lyrics.offset))
             assertEquals(0, activeLyricLine(lyrics.line, 800.0, lyrics.offset))
             assertEquals(1, activeLyricLine(lyrics.line, 5_400.0, lyrics.offset))

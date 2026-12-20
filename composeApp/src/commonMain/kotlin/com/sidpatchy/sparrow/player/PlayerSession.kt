@@ -56,7 +56,16 @@ internal data class SavedNavigation(
 
 @Serializable internal data class SavedQueue(val signature: Long, val tracks: List<Track>)
 
-@Serializable internal data class CachedLyrics(val lyrics: LyricsList, val savedAt: Long)
+@Serializable
+internal data class CachedLyrics(
+    val lyrics: LyricsList,
+    val savedAt: Long,
+    val enhanced: Boolean = false,
+    val selectedProvider: String? = null,
+    val adjustmentMs: Long = 0,
+) {
+    fun fresh() = enhanced && Clock.System.now().toEpochMilliseconds() - savedAt in 0..<21_600_000L
+}
 
 @Serializable
 internal data class SavedPlayback(
@@ -297,12 +306,14 @@ internal class PlayerSessionStore(private val storage: PlayerStorage) {
     suspend fun saveLyrics(
         identity: SavedConnection,
         id: String,
-        lyrics: LyricsList,
+        cached: CachedLyrics,
         pinned: Set<String>,
         current: () -> Boolean,
     ) = editLyrics(identity) { key, index ->
-        if (!current()) return@editLyrics
-        val encoded = json.encodeToString(CachedLyrics(lyrics, Clock.System.now().toEpochMilliseconds()))
+        if (!current() || cached.lyrics.sparrowNoStore) return@editLyrics
+        if (!cached.lyrics.hasLyricsOrInstrumental() && id in index &&
+            lyrics(identity, id)?.lyrics?.hasLyricsOrInstrumental() == true) return@editLyrics
+        val encoded = json.encodeToString(cached)
         val bytes = encoded.encodeToByteArray().size
         if (bytes > 1024 * 1024) return@editLyrics
         storage.writeCatalog("$key:$id", encoded)

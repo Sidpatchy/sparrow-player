@@ -2,7 +2,7 @@
 
 [Back to the README](../README.md)
 
-- **Listening:** [Radio and history](#listening-and-radio) · [Instant playback and shortcuts](#instant-playback) · [Downloads and caching](#downloads-and-caching)
+- **Listening:** [Radio and history](#listening-and-radio) · [Instant playback and shortcuts](#instant-playback) · [Synchronized lyrics](#synchronized-lyrics) · [Downloads and caching](#downloads-and-caching)
 - **Settings:** [Diagnostics](#diagnostics) · [Connection and appearance](#connection-and-appearance) · [Accounts and library management](#accounts-and-library-management)
 - **Development:** [Prerequisites](#project-layout) · [Android and iOS](#android-and-ios) · [macOS](#macos) · [Linux](#linux) · [Web](#web) · [Browser tests](#browser-regression-tests) · [Playback tests](#verification)
 
@@ -224,6 +224,7 @@ npm test -- webkit
 npm test -- webkit-login
 node player-startup.cjs
 node mix-start.cjs
+node lyrics.cjs
 ```
 
 The default run exercises every field on desktop Chromium and a touch-enabled
@@ -234,6 +235,34 @@ phone-sized fields using native keyboard input. `SPARROW_TEST_SERVER`
 can override the server binary path. A field inventory check rejects new
 untested textbox identities. Actual iOS/Android keyboard and password-manager
 UI behavior still requires testing on devices.
+
+`lyrics.cjs` checks that translation, tap-to-seek and timing adjustments share
+one enhanced lyrics request, using local TTML and LRC fixtures in Chromium,
+WebKit and Firefox.
+
+## Synchronized lyrics
+
+Open Now Playing, tap **More** (•••), then **Show lyrics**. The view follows
+playback. With word or syllable timings, the highlight moves through each
+phrase. Lines can overlap for duets and backing vocals. Three dots mark longer
+instrumental breaks. With reduced motion enabled, the active lines stay
+highlighted and the view moves directly to them. Plain lyrics scroll manually.
+
+- Tap a timed line to jump to it. Scroll to browse, then tap **Follow playback**
+  to return to the current line.
+- Open **Lyrics options** to show a translation or pronunciation when available.
+  **Adjust timing** moves the highlight earlier or later in 100 ms steps.
+- **Automatic** prefers the library copy. Choose another source to compare
+  versions. **Refresh lyrics** asks Sparrow Server to recheck online results.
+  Scroll to the end for provider and contributor links.
+
+The player saves eligible lyrics, the selected source and timing adjustment
+with the track on this device, separately for each account and server. A failed
+lookup leaves the previous offline copy available. Explicit music downloads
+keep their lyrics; other recently viewed lyrics share a 4 MiB cache. Providers
+that restrict storage require a connection to the server. The
+[server guide](https://github.com/Sidpatchy/sparrow-server#synchronized-lyrics)
+lists supported sidecar files, online providers and their settings.
 
 ## Downloads and caching
 
