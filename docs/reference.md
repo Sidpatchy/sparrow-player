@@ -213,8 +213,11 @@ retained for the optional `xtool` framework build.
 
 ## macOS
 
-Run `./gradlew :composeApp:createDistributable` on a Mac with JDK 25 and the
+Run `./gradlew :composeApp:createDistributable` on a Mac with JDK 25, Xcode 26 or later and the
 sibling `sparrow-sdk` checkout to build `composeApp/build/compose/binaries/main/app/Sparrow.app`.
+The build compiles `iosApp/Sparrow.icon` with the macOS SDK. It bundles the
+light, dark and tinted appearances in `Contents/Resources/Assets.car` and
+includes `Sparrow.icns` for older macOS versions.
 The GitHub **macOS** workflow tests the desktop player and packages an
 Apple Silicon build for **macOS 15 or later**. It verifies that FFmpeg can decode
 audio using the libraries inside the package. The signed macOS app uses Keychain for

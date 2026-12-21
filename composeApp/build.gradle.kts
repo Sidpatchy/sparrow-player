@@ -145,7 +145,8 @@ if (macHost) {
         val resources = macIcons.map { it.dir("Resources") }
         dependsOn(generateMacIcon)
         inputs.dir(resources)
-        freeArgs.addAll("--app-content", resources.get().asFile.absolutePath)
+        // Both the @argfile parser and --app-content split paths on spaces.
+        freeArgs.addAll("--app-content", """'"${resources.get().asFile.absolutePath}"'""")
     }
 }
 
@@ -269,7 +270,7 @@ compose.desktop {
                         <string>Connect to your Sparrow music server on the local network.</string>
                     """.trimIndent()
                 }
-                if (macHost) iconFile.set(macIcons.map { it.file("Sparrow.icns") })
+                if (macHost) iconFile.set(generateMacIcon.map { macIcons.get().file("Sparrow.icns") })
             }
         }
     }
