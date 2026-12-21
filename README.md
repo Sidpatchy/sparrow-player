@@ -47,13 +47,20 @@ An album-first music player for your own collection on **Android, iOS, macOS, Li
 
 Browse album covers, start a mix, and follow synchronized lyrics from the couch. Use the remote’s direction buttons to move, Select to play, and Back to return to the same spot on a shelf.
 
-![Sparrow Theater on Android TV with playback controls beside synchronized lyrics](docs/screenshots/theater-lyrics.webp)
+![Sparrow Theater playing “Bird or Beast?” by Bryan Scary & the Shredding Tears, with the Birds album cover beside the playback controls](docs/screenshots/theater-bird-or-beast.webp)
+
+<p align="center">
+  <a href="docs/screenshots/theater-flight-of-the-knife.webp"><img src="docs/screenshots/theater-flight-of-the-knife.webp" width="49%" alt="Flight of the Knife in the Theater library, with Venus Ambassador highlighted in the track list"></a>
+  <a href="docs/screenshots/theater-venus-ambassador.webp"><img src="docs/screenshots/theater-venus-ambassador.webp" width="49%" alt="Now Playing with synchronized lyrics for Venus Ambassador"></a>
+</p>
+
+*Sparrow Theater on desktop.* Pick a song from *Flight of the Knife*, then open **Lyrics** in Now Playing to follow along.
 
 - **Android TV and Google TV:** Install the regular Android APK and open Sparrow from the TV launcher.
 - **Home theater PC:** Start the desktop app with `--theater`, or run `./gradlew :composeApp:run --args=--theater`. Arrow keys, Enter, Space, and Escape work from a keyboard.
 - **Apple TV:** Sparrow Theater shares Sparrow’s TestFlight listing. When a tvOS build is available to your tester group, install it from TestFlight on Apple TV. You can also [build the tvOS app](docs/reference.md#apple-tv) on a Mac.
 
-[Theater controls, sign-in, and limitations](docs/reference.md#sparrow-theater)
+[Theater controls, sign-in, and limitations](docs/reference.md#sparrow-theater) · [Android TV screenshot](docs/screenshots/theater-lyrics.webp)
 
 ## Running Sparrow
 
