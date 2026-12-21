@@ -63,7 +63,7 @@ jobs:
           import json, sys
           stacks = {a.get("Appearance") for a in json.load(sys.stdin)
                     if a.get("Name") == "Sparrow" and a.get("AssetType") == "IconImageStack"}
-          if not {"UIAppearanceLight", "UIAppearanceDark", "ISAppearanceTintable"} <= stacks:
+          if not {"NSAppearanceNameAqua", "NSAppearanceNameDarkAqua", "ISAppearanceTintable"} <= stacks:
               sys.exit(f"Incomplete Sparrow icon appearances: {stacks}")
           print("Verified light, dark and tinted Sparrow icons")
           '
