@@ -6,8 +6,6 @@ mkdir "$out"
 out=$(cd "$out" && pwd)
 cd "$(dirname "$0")"
 
-xcrun ictool --help || true
-xcrun ictool render --help || true
 xcrun --sdk iphoneos actool --compile "$out" \
     --platform iphoneos --minimum-deployment-target 17.0 \
     --target-device iphone --target-device ipad \
@@ -15,6 +13,22 @@ xcrun --sdk iphoneos actool --compile "$out" \
     --warnings --notices --errors --output-format human-readable-text \
     Sparrow.icon
 
-plutil -p "$out/icons.plist"
-xcrun assetutil --info "$out/Assets.car" > "$out/renditions.json"
-du -h "$out"/*
+xcrun assetutil --info "$out/Assets.car" | python3 -c '
+import json, sys
+assets = [a for a in json.load(sys.stdin) if a.get("Name") == "Sparrow"]
+for device in ("phone", "pad"):
+    icons = {a.get("Appearance", "UIAppearanceAny"): a["SHA1Digest"] for a in assets
+             if a["AssetType"] == "Icon Image" and a["Idiom"] == device
+             and a["PixelWidth"] == a["PixelHeight"] == 1024}
+    if len({icons[key] for key in ("UIAppearanceAny", "UIAppearanceDark", "ISAppearanceTintable")}) != 3:
+        sys.exit(f"{device}: expected three distinct Sparrow icons")
+stacks = {a.get("Appearance") for a in assets if a["AssetType"] == "IconImageStack"}
+if not {"UIAppearanceLight", "UIAppearanceDark", "ISAppearanceTintable"} <= stacks:
+    sys.exit("Incomplete Sparrow Icon Composer layers")
+print("Verified iPhone and iPad artwork and Icon Composer stacks")
+'
+
+# Bind the validated output to its source so Jenkins can check it offline.
+shasum -a 256 Sparrow.icon/icon.json Sparrow.icon/Assets/* > "$out/SHA256SUMS"
+cd "$out"
+shasum -a 256 Assets.car icons.plist *.png >> SHA256SUMS

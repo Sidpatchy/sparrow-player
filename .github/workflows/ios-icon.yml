@@ -2,11 +2,11 @@ name: iOS icon
 on:
   workflow_dispatch:
   push:
-    branches: [fix/ios-native-icon]
     paths:
       - .github/workflows/ios-icon.yml
       - iosApp/Sparrow.icon/**
       - iosApp/compile-icon.sh
+      - iosApp/install-icon.py
 
 permissions:
   contents: read
