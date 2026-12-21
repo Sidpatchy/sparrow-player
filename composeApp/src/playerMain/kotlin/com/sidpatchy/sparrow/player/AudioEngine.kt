@@ -45,6 +45,8 @@ data class AudioState(
     /** The prepared entry that is now playing, including when adjacent entries share an ID. */
     val queueToken: Long? = null,
     val previousEndMs: Long? = null,
+    /** The stream stopped before the track ended and needs reopening at positionMs. */
+    val streamInterrupted: Boolean = false,
 )
 
 internal interface QueuedAudioEngine : AudioEngine {

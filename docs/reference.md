@@ -488,7 +488,8 @@ Set `SPARROW_MIX_FIXTURE` to a local multi-second FLAC file to include native
 mix startup timing in `:composeApp:desktopTest`. It measures the interval from
 the playback command to the first advancing output frame with the live radio
 request stalled. `SPARROW_TRANSITION_FIXTURE` can point to a directory with
-three-second `out.wav` and `in.wav` files for gapless and adaptive fade checks.
+three-second `out.wav` and `in.wav` files for gapless playback, adaptive fades,
+and recovery from interrupted HTTP streams using a local test server.
 
 `./gradlew :composeApp:desktopTest` runs JVM tests; opt into a real-server playback check
 with a disposable instance and a track longer than 5 seconds:

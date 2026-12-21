@@ -3312,6 +3312,11 @@ class PlayerController(
     }
 
     private suspend fun recoverStalledStream(state: AudioState, elapsed: Long) {
+        if (playing && state.streamInterrupted) {
+            debugLog.incident("playback", "Audio stream cut short: position=$position ms")
+            restartStream()
+            return
+        }
         if (!playing || localQuality != null || offline) {
             resetStallRecovery()
             return
@@ -3342,6 +3347,10 @@ class PlayerController(
         }
         val since = stalledSince ?: TimeSource.Monotonic.markNow().also { stalledSince = it }
         if (since.elapsedNow().inWholeMilliseconds < 15_000L * (1 shl recoveryAttempts)) return
+        restartStream()
+    }
+
+    private suspend fun restartStream() {
         val track = current ?: return
         deferTransfers = true
         steadyPlaybackMs = 0

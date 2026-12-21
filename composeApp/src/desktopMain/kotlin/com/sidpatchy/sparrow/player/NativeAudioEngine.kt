@@ -66,6 +66,7 @@ internal class NativeAudioEngine : QueuedAudioEngine {
         @Volatile var segment = Segment(input, 0)
         @Volatile var paused = false
         @Volatile var ended = false
+        @Volatile var interruptedAt: Long? = null
         @Volatile var stopping = false
         @Volatile var failed = false
         @Volatile var next: PreparedAudio? = null
@@ -76,6 +77,8 @@ internal class NativeAudioEngine : QueuedAudioEngine {
 
         fun bytesFor(ms: Long) = (ms * sampleRate / 1_000 * frameSize).toInt()
         fun msFor(frames: Long) = frames * 1_000 / sampleRate
+        fun position(segment: Segment, frame: Long) =
+            segment.input.offset + msFor((frame - segment.firstFrame).coerceAtLeast(0))
     }
 
     @Volatile private var session: Session? = null
@@ -136,6 +139,12 @@ internal class NativeAudioEngine : QueuedAudioEngine {
             decoder.setOption("protocol_whitelist", if (input.local == null) "http,https,tcp,tls,crypto" else "file")
             decoder.setOption("tls_verify", "1")
             decoder.setOption("rw_timeout", "10000000")
+            if (input.local == null && input.format == "raw") {
+                // Resume seekable HTTP responses at the exact byte on a dropped connection.
+                decoder.setOption("reconnect", "1")
+                decoder.setOption("reconnect_max_retries", "2")
+                decoder.setOption("reconnect_delay_max", "2")
+            }
             val auth = input.client.credentials as? Credentials.Bearer
             if (input.local == null && auth != null) decoder.setOption("headers", "Authorization: Bearer ${auth.token}\r\n")
             decoder.setSampleFormat(if (output?.sampleSizeInBits == 16) AV_SAMPLE_FMT_S16 else AV_SAMPLE_FMT_S32)
@@ -164,7 +173,19 @@ internal class NativeAudioEngine : QueuedAudioEngine {
         }
     }
 
-    private fun prepare(playing: Session, next: PreparedAudio) {
+    private suspend fun prepare(playing: Session, next: PreparedAudio) {
+        // After reading the head we stop consuming the response until handoff.
+        // Opening it minutes ahead lets the server or a proxy time it out.
+        if (next.localSource == null) {
+            val segment = playing.segment
+            val start = segment.input.track.duration * 1000L - next.fadeMs - 15_000
+            while (true) {
+                if (playing.stopping || playing.next !== next) return
+                val wait = start - playing.position(segment, playing.line.longFramePosition)
+                if (wait <= 0 && !playing.paused) break
+                delay(wait.coerceAtLeast(500))
+            }
+        }
         val input = Input(next.client, next.track, next.localSource, next.localSource ?: requireNotNull(next.streamUrl),
             next.quality.streamFormat, next.quality.streamBitrate, 0, next.token)
         val decoder = runCatching { openDecoder(input, playing.line.format) }.getOrNull() ?: return
@@ -188,6 +209,33 @@ internal class NativeAudioEngine : QueuedAudioEngine {
         }
     }
 
+    private fun streamCutShort(input: Input, decoder: FFmpegFrameGrabber, endMs: Long): Boolean {
+        if (input.local != null) return false
+        // grabSamples() can return null on a broken HTTP response. Some proxies
+        // even terminate a chunked transcode cleanly, leaving no FFmpeg error.
+        val io = decoder.formatContext.pb()
+        val error = io?.error() ?: 0
+        if (error < 0 && error != AVERROR_EOF) return true
+        // Trust a complete original file over potentially stale catalog timing.
+        val size = input.track.size
+        if (input.format == "raw" && size != null && size > 0 && io?.pos() == size) return false
+        // Allow for whole-second catalog durations and encoder padding.
+        return input.track.duration * 1000L - endMs > 2_000
+    }
+
+    private fun takePrepared(playing: Session): Prepared? {
+        // Keep the next request replaceable until just before its audio enters the line.
+        while (!playing.stopping && (playing.paused ||
+                playing.writtenFrames - playing.line.longFramePosition > playing.sampleRate / 30)
+        ) Thread.sleep(5)
+        return synchronized(playing.monitor) {
+            playing.prepared.also {
+                playing.prepared = null
+                playing.next = null
+            }
+        }
+    }
+
     private fun pump(playing: Session, first: FFmpegFrameGrabber) {
         var decoder = first
         val tail = PcmBuffer()
@@ -201,21 +249,16 @@ internal class NativeAudioEngine : QueuedAudioEngine {
                     continue
                 }
 
-                // Keep the next request replaceable until just before its audio enters the line.
-                while (!playing.stopping && (playing.paused ||
-                        playing.writtenFrames - playing.line.longFramePosition > playing.sampleRate / 30)
-                ) Thread.sleep(5)
-                val next = synchronized(playing.monitor) {
-                    playing.prepared.also {
-                        playing.prepared = null
-                        playing.next = null
-                    }
-                }
+                // Include the held fade tail, but never mix in the next song on failure.
+                val segment = playing.segment
+                val endMs = playing.position(segment, playing.writtenFrames + tail.size / playing.frameSize)
+                val interrupted = streamCutShort(segment.input, decoder, endMs)
+                val next = if (interrupted) null else takePrepared(playing)
                 if (next == null) {
                     write(playing, tail, tail.size)
                     if (!playing.stopping) {
                         playing.line.drain()
-                        playing.ended = true
+                        if (interrupted) playing.interruptedAt = endMs else playing.ended = true
                     }
                     break
                 }
@@ -225,9 +268,7 @@ internal class NativeAudioEngine : QueuedAudioEngine {
                 Thread.ofVirtual().start { runCatching { outgoingDecoder.close() } }
                 val overlap = minOf(tail.size, next.head.size, playing.bytesFor(next.request.fadeMs))
                 write(playing, tail, tail.size - overlap)
-                val old = playing.segment
-                val end = old.input.offset + playing.msFor(playing.writtenFrames - old.firstFrame + overlap / playing.frameSize)
-                playing.segment = Segment(next.input, playing.writtenFrames, end)
+                playing.segment = Segment(next.input, playing.writtenFrames, endMs)
                 if (overlap > 0) {
                     val oldPcm = tail.take(overlap)
                     val newPcm = next.head.take(overlap)
@@ -294,14 +335,15 @@ internal class NativeAudioEngine : QueuedAudioEngine {
         val playing = session ?: return AudioState()
         check(!playing.failed) { "Audio decoding failed" }
         val segment = playing.segment
-        val frame = playing.line.longFramePosition
+        val interruptedAt = playing.interruptedAt
         return AudioState(
-            segment.input.offset + playing.msFor((frame - segment.firstFrame).coerceAtLeast(0)),
+            interruptedAt ?: playing.position(segment, playing.line.longFramePosition),
             playing.paused,
             playing.ended,
-            buffering = !playing.paused && !playing.ended && !playing.line.isActive,
+            buffering = !playing.paused && !playing.ended && (interruptedAt != null || !playing.line.isActive),
             queueToken = segment.input.token,
             previousEndMs = segment.previousEndMs,
+            streamInterrupted = interruptedAt != null,
         )
     }
 

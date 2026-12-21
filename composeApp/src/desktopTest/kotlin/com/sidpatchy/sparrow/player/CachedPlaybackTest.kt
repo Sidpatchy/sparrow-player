@@ -1309,6 +1309,43 @@ class CachedPlaybackTest {
     }
 
     @Test
+    fun repeatedStreamInterruptionsStopOnTheSameTrackUntilPlayIsRequested() = runBlocking<Unit> {
+        val http = playerServer { _, _ -> null }
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val audio = RecordingAudio()
+        val c = PlayerController(scope, http, audio) {}
+        try {
+            c.attachPersistence(memoryStore(theater = true))
+            c.music.configure(c.music.preferences.copy(pauseTransfers = true))
+            c.login("https://${UUID.randomUUID()}.example", "listener", "test", true)
+            awaitSnapshot { !c.busy }
+            c.play(listOf(Track("first", "First", duration = 180), Track("next", "Next", duration = 180))).join()
+            val interrupted = AudioState(21_000, paused = false, buffering = true, streamInterrupted = true)
+            repeat(3) { attempt ->
+                audio.playback = interrupted
+                awaitSnapshot { audio.loads == attempt + 2 }
+                assertEquals(21_000L, audio.loadedPosition)
+                assertEquals(0, c.index)
+            }
+            audio.playback = interrupted
+            awaitSnapshot { !c.playing }
+            assertEquals(4, audio.loads)
+            assertEquals(0, c.index)
+            assertEquals(21_000L, c.position)
+            assertContains(assertNotNull(c.error), "reconnect")
+            c.togglePlayback().join()
+            assertTrue(c.playing)
+            assertEquals(21_000L, audio.loadedPosition)
+            audio.playback = AudioState(180_000, ended = true)
+            awaitSnapshot { c.index == 1 }
+        } finally {
+            scope.cancel()
+            c.music.close(clear = true)
+            http.close()
+        }
+    }
+
+    @Test
     fun stalledStreamRestartsAtTheCurrentCursorWithoutSkipping() = runBlocking<Unit> {
         val http = playerServer { _, _ -> null }
         val scope = CoroutineScope(coroutineContext + SupervisorJob())
