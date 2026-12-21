@@ -6,6 +6,8 @@ mkdir "$out"
 out=$(cd "$out" && pwd)
 cd "$(dirname "$0")"
 
+xcrun ictool --help || true
+xcrun ictool render --help || true
 xcrun --sdk iphoneos actool --compile "$out" \
     --platform iphoneos --minimum-deployment-target 17.0 \
     --target-device iphone --target-device ipad \
