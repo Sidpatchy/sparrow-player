@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.viewinterop.*
 import com.sidpatchy.sparrow.opensubsonic.Track
@@ -37,6 +38,8 @@ private fun UIView.pinInside(parent: UIView, horizontal: Double = 0.0, vertical:
         bottomAnchor.constraintEqualToAnchor(parent.bottomAnchor, -vertical),
     ))
 }
+
+private fun Color.uiColor() = UIColor.colorWithRed(red.toDouble(), green.toDouble(), blue.toDouble(), alpha.toDouble())
 
 private fun button(name: String, action: () -> Unit) = UIButton.buttonWithType(UIButtonTypeSystem).apply {
     accessibilityLabel = name
@@ -100,7 +103,8 @@ private class GlassMiniPlayer(private val c: PlayerController, effect: UIVisualE
         progress.apply {
             isAccessibilityElement = false
             userInteractionEnabled = false
-            backgroundColor = UIColor.whiteColor.colorWithAlphaComponent(.14)
+            backgroundColor = SparrowOrange.uiColor()
+            layer.cornerRadius = 1.0
             contentView.addSubview(this)
         }
         cover.apply {
@@ -117,10 +121,11 @@ private class GlassMiniPlayer(private val c: PlayerController, effect: UIVisualE
             cover.widthAnchor.constraintEqualToConstant(iosMiniCoverSize.value.toDouble()),
             cover.heightAnchor.constraintEqualToConstant(iosMiniCoverSize.value.toDouble()),
         ))
-        artist.font = UIFont.systemFontOfSize(12.0)
-        artist.textColor = UIColor.secondaryLabelColor
-        title.font = UIFont.boldSystemFontOfSize(15.0)
-        title.textColor = UIColor.labelColor
+        artist.font = UIFont.fontWithName("Inter-Regular", 12.0) ?: UIFont.systemFontOfSize(12.0)
+        artist.textColor = Muted.uiColor()
+        title.font = UIFont.fontWithName("Inter-Bold", 15.0) ?: UIFont.boldSystemFontOfSize(15.0)
+        title.textColor = TextPrimary.uiColor()
+        playPause.tintColor = SparrowOrange.uiColor()
         for (label in listOf(artist, title)) {
             label.lineBreakMode = NSLineBreakByTruncatingTail
             label.setContentCompressionResistancePriority(UILayoutPriorityDefaultLow, UILayoutConstraintAxisHorizontal)
@@ -166,7 +171,10 @@ private class GlassMiniPlayer(private val c: PlayerController, effect: UIVisualE
 
     private fun layoutProgress() {
         contentView.bounds.useContents {
-            progress.setFrame(CGRectMake(0.0, 0.0, size.width * fraction, size.height))
+            val width = (size.width - 40.0).coerceAtLeast(0.0)
+            val rtl = effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirection.UIUserInterfaceLayoutDirectionRightToLeft
+            val left = if (rtl) 20.0 + width * (1.0 - fraction) else 20.0
+            progress.setFrame(CGRectMake(left, size.height - 5.0, width * fraction, 2.0))
         }
     }
 

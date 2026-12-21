@@ -2,12 +2,12 @@
   "images": [
     {
       "idiom": "tv",
-      "filename": "Mark@1x.png",
+      "filename": "Bird@1x.png",
       "scale": "1x"
     },
     {
       "idiom": "tv",
-      "filename": "Mark@2x.png",
+      "filename": "Bird@2x.png",
       "scale": "2x"
     }
   ],

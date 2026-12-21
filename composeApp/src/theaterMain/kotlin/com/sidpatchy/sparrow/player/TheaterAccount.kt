@@ -123,12 +123,12 @@ internal fun TheaterSignIn(nav: TheaterNavigation, form: TheaterLoginForm) {
         else c.login(server, if (api) "" else form.username.trim(), secret, api)
     }
     Row(Modifier.fillMaxSize().background(Brush.horizontalGradient(
-        listOf(Color(0xFF302417), Color(0xFF141316), Color(0xFF111114)))).imePadding()
+        listOf(SparrowIndigo, Color(0xFF141316), Color(0xFF111114)))).imePadding()
         .padding(horizontal = 72.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(64.dp, Alignment.CenterHorizontally)) {
         Column(Modifier.width(310.dp), verticalArrangement = Arrangement.spacedBy(15.dp)) {
-            Symbol(Res.drawable.ic_library_music, null, Modifier.size(56.dp), TheaterGold)
-            Text("Sparrow\nTheater", fontSize = 52.sp, lineHeight = 54.sp, fontWeight = FontWeight.Bold)
+            SparrowHeader(70.dp)
+            Text("Theater", fontSize = 32.sp, lineHeight = 38.sp, fontWeight = FontWeight.Bold)
             Text(when {
                 code != null -> "Use your phone or computer to finish signing in."
                 c.busy -> "Connecting to your music server…"
@@ -143,7 +143,7 @@ internal fun TheaterSignIn(nav: TheaterNavigation, form: TheaterLoginForm) {
                 if (code != null) {
                     TheaterTitle("Enter this code")
                     Text(c.deviceVerificationUrl.orEmpty(), color = TheaterSecondary)
-                    Text(code, color = TheaterGold, fontSize = 38.sp, lineHeight = 46.sp, fontWeight = FontWeight.Bold)
+                    Text(code, color = SparrowPeach, fontSize = 38.sp, lineHeight = 46.sp, fontWeight = FontWeight.Bold)
                     Text("Waiting for approval…", color = TheaterSecondary)
                 } else LinearProgressIndicator(Modifier.fillMaxWidth())
                 TheaterButton("cancel", "Cancel", Modifier.fillMaxWidth(), click = c::cancelLogin)

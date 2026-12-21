@@ -1,7 +1,10 @@
 {
   "layers": [
     {
-      "filename": "Mark.imagestacklayer"
+      "filename": "Bird.imagestacklayer"
+    },
+    {
+      "filename": "Sun.imagestacklayer"
     },
     {
       "filename": "Background.imagestacklayer"

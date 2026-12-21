@@ -1,0 +1,11 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="736" android:viewportHeight="736">
+    <group android:translateX="63" android:translateY="-49">
+        <path android:fillColor="#FFFFFF"
+            android:pathData="M169 75 C205 158 261 217 314 272 C367 329 402 387 420 443 C447 425 465 386 512 381 C535 378 553 384 566 398 Q589 400
+                605 407 Q569 419 557 449 C544 479 543 528 513 570 C468 637 398 672 317 670 C235 668 201 717 121 759 Q101 756 96 736
+                Q79 732 78 706 Q62 696 66 671 C146 638 219 618 273 577 C177 557 94 480 73 394 Q129 432 191 442 C107 410 40 344 66
+                257 Q105 316 179 343 C111 291 69 232 111 154 Q151 231 212 266 C161 204 135 140 169 75Z" />
+    </group>
+</vector>

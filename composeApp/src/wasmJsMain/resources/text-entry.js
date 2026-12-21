@@ -128,11 +128,13 @@ globalThis.sparrowTextEntry = (() => {
     form.id = "sparrow-sign-in";
     form.method = "post";
     form.autocomplete = "on";
-    const logo = element("div", "logo");
-    logo.setAttribute("aria-hidden", "true");
-    // Material library_music symbol, matching the Compose login header.
-    logo.innerHTML = '<svg viewBox="0 -960 960 960" width="42" height="42" fill="currentColor"><path d="M500-360q42 0 71-29t29-71v-220h80q17 0 28.5-11.5T720-720q0-17-11.5-28.5T680-760h-80q-17 0-28.5 11.5T560-720v180q-13-10-28-15t-32-5q-42 0-71 29t-29 71q0 42 29 71t71 29ZM320-240q-33 0-56.5-23.5T240-320v-480q0-33 23.5-56.5T320-880h480q33 0 56.5 23.5T880-800v480q0 33-23.5 56.5T800-240H320Zm0-80h480v-480H320v480ZM160-80q-33 0-56.5-23.5T80-160v-520q0-17 11.5-28.5T120-720q17 0 28.5 11.5T160-680v520h520q17 0 28.5 11.5T720-120q0 17-11.5 28.5T680-80H160Zm160-720v480-480Z"/></svg>';
-    const title = element("h1", "", "Sparrow");
+    const title = element("h1");
+    const logo = element("img");
+    logo.src = "sparrow-header.svg";
+    logo.alt = "Sparrow";
+    logo.width = 220;
+    logo.height = 52;
+    title.append(logo);
     const intro = element("p");
     const transport = element("p", "detail",
       "HTTP browser access requires signing in again after reload. Offline downloads require HTTPS.");
@@ -216,7 +218,7 @@ globalThis.sparrowTextEntry = (() => {
     deviceButton.addEventListener("click", () => { if (verificationUrl) window.open(verificationUrl, "_blank", "noopener"); });
     server.input.required = true;
     password.input.required = true;
-    form.append(logo, title, intro, transport, server.field, instructions, code.field, user.field,
+    form.append(title, intro, transport, server.field, instructions, code.field, user.field,
       password.field, choice, submit, oidc, device, deviceButton, progress, cancel, error);
     root.append(form);
     const revealFocused = () => {

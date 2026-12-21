@@ -24,14 +24,18 @@ import kotlin.math.sin
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-internal val TextPrimary = Color.White
-internal val Muted = Color.White.copy(alpha = .60f)
-private val Neutral = Color(0xFF111111)
+internal val SparrowOrange = Color(0xFFE1865B)
+internal val SparrowIndigo = Color(0xFF191B40)
+internal val SparrowPeach = Color(0xFFFAD9BD)
+internal val TextPrimary = Color(0xFFFFF9F0)
+internal val Muted = TextPrimary.copy(alpha = .72f)
+internal val PlayerBackground = Color(0xFF111111)
+internal const val BackdropOpacity = .78f
 internal const val DefaultBackgroundSaturation = 70
 
 internal data class ArtworkTheme(
     val corners: List<Color> = emptyList(),
-    val accent: Color = Color(0xFFE5A00D),
+    val accent: Color = SparrowOrange,
     val mini: Color = Color(0xFF1B1B1B),
 )
 
@@ -80,7 +84,7 @@ private class ColorBucket {
                 (green / weight).coerceIn(0f, 1f),
                 (blue / weight).coerceIn(0f, 1f),
             )
-        else Neutral
+        else PlayerBackground
 }
 
 /** Extract representative hues rather than averaging unrelated colors into a muddy tint. */
@@ -196,7 +200,9 @@ internal fun ultrablur(
             val u = x / (side - 1f)
             val ink = left.blend(right, ease(u + bend))
             val radius = hypot((u - .5f) * aspect.coerceAtMost(1f), (v - .46f) / aspect.coerceAtLeast(1f))
-            val light = ink.light * (1.04f - .38f * ease(radius * 1.65f))
+            // Limit bright covers before shading so the orange controls retain contrast
+            // even at the center of the field, without dimming the darker inks.
+            val light = ink.light.coerceAtMost(.42f) * (1.04f - .38f * ease(radius * 1.65f))
             // Restore muted inks such as aged gold without overdriving already vivid colors.
             val chroma = maxOf(ink.chroma, minOf(ink.chroma * 2f, .14f)) * saturationScale
             paint.color = Color(
@@ -238,7 +244,7 @@ internal fun ArtworkBackdrop(
     theme: ArtworkTheme,
     saturation: Int,
 ) {
-    BoxWithConstraints(Modifier.fillMaxSize().background(Neutral).clearAndSetSemantics {}) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(PlayerBackground).clearAndSetSemantics {}) {
         val aspect =
             ((maxWidth.value / maxHeight.value.coerceAtLeast(1f)) * 10)
                 .roundToInt()
@@ -256,10 +262,10 @@ internal fun ArtworkBackdrop(
                     null,
                     Modifier.fillMaxSize(),
                     contentScale = ContentScale.FillBounds,
-                    alpha = .78f,
+                    alpha = BackdropOpacity,
                 )
             } else {
-                Box(Modifier.fillMaxSize().background(Neutral))
+                Box(Modifier.fillMaxSize().background(PlayerBackground))
             }
         }
     }

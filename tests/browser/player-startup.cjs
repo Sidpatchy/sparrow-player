@@ -30,6 +30,12 @@ async function run(engine) {
     });
     await page.goto(base);
     await page.locator('#sparrow-loading').waitFor({state: 'detached'});
+    // The static fixture has no sessions. Compose's canvas receives clicks
+    // at the locations of its accessibility nodes.
+    await page.getByRole('button', {name: 'Sign in manually'}).click({force: true});
+    const logo = page.locator('#sparrow-sign-in h1 img[alt="Sparrow"]');
+    await logo.evaluate(image => image.decode());
+    assert.equal(await logo.evaluate(image => image.currentSrc), `${base}sparrow-header.svg`);
     assert(blocked);
     assert.equal(await page.locator('section[role="alert"]').count(), 0);
     assert.deepEqual([...wasm].sort(), fs.readdirSync(root).filter(name => name.endsWith('.wasm')).sort());
@@ -38,7 +44,7 @@ async function run(engine) {
     await page.route(`${base}sparrow-player.js*`, route => route.abort());
     await page.reload();
     await page.getByRole('alert').getByRole('button', {name: 'Retry'}).waitFor();
-    console.log(`PASS ${engine.name()}: relative Wasm URLs, blocked analytics and startup recovery`);
+    console.log(`PASS ${engine.name()}: relative Wasm URLs, sign-in logo, blocked analytics and startup recovery`);
   } finally {
     await browser.close();
   }

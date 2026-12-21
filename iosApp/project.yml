@@ -9,6 +9,9 @@ targets:
     sources:
       - Sources/Sparrow
       - Assets.xcassets
+      - path: Sparrow.icon
+        type: file
+        buildPhase: resources
       - path: Frameworks/compose-resources
         type: folder
         buildPhase: resources
@@ -23,7 +26,7 @@ targets:
         MARKETING_VERSION: 0.1.0
         CURRENT_PROJECT_VERSION: 1
         TARGETED_DEVICE_FAMILY: "1,2"
-        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_APPICON_NAME: Sparrow
   SparrowUITests:
     type: bundle.ui-testing
     platform: iOS

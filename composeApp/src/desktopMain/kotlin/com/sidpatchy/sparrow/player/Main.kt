@@ -5,6 +5,8 @@ import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.*
 import com.sidpatchy.sparrow.opensubsonic.*
+import com.sidpatchy.sparrow.sparrow_player.generated.resources.Res
+import com.sidpatchy.sparrow.sparrow_player.generated.resources.sparrow_icon
 import java.awt.Desktop
 import java.awt.KeyEventDispatcher
 import java.awt.KeyboardFocusManager
@@ -15,6 +17,7 @@ import java.awt.event.KeyEvent
 import java.net.URI
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collectLatest
+import org.jetbrains.compose.resources.painterResource
 
 @Composable internal actual fun BrowserPlaybackShortcut(controller: PlayerController) {}
 
@@ -120,6 +123,7 @@ fun main(args: Array<String>) = application {
         Window(
             onCloseRequest = closeWindow,
             title = if (theater) "Sparrow Theater" else "Sparrow",
+            icon = if (macDesktop) null else painterResource(Res.drawable.sparrow_icon),
             state = state,
             undecorated = !systemTitleBar,
         ) {

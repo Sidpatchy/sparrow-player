@@ -1,11 +1,11 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent" android:layout_height="match_parent"
-    android:background="#EF19191D" android:gravity="center_vertical" android:orientation="horizontal">
+    android:background="#EF191B40" android:gravity="center_vertical" android:orientation="horizontal">
     <ImageButton android:id="@+id/instant" android:layout_width="56dp" android:layout_height="match_parent"
         android:background="@android:color/transparent" android:contentDescription="Play default mix"
-        android:src="@android:drawable/ic_media_play" android:tint="#FFFFFF"/>
+        android:src="@android:drawable/ic_media_play" android:tint="#E1865B"/>
     <TextView android:id="@+id/comfort" android:layout_width="0dp" android:layout_weight="1"
-        android:layout_height="match_parent" android:gravity="center" android:textColor="#FFFFFF" android:text="Comfort"/>
+        android:layout_height="match_parent" android:gravity="center" android:textColor="#FFF9F0" android:text="Comfort"/>
     <TextView android:id="@+id/release_mix" android:layout_width="0dp" android:layout_weight="1"
-        android:layout_height="match_parent" android:gravity="center" android:textColor="#FFFFFF" android:text="Let It Out"/>
+        android:layout_height="match_parent" android:gravity="center" android:textColor="#FFF9F0" android:text="Let It Out"/>
 </LinearLayout>

@@ -23,7 +23,6 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sidpatchy.sparrow.opensubsonic.OpenSubsonicClient
-import com.sidpatchy.sparrow.sparrow_player.generated.resources.*
 import kotlinx.coroutines.delay
 
 internal enum class TheaterTab(val title: String) {
@@ -109,7 +108,7 @@ internal fun TheaterScreen(
                     c.selectedAlbum?.coverArt ?: c.selectedArtist?.coverArt ?: c.current?.coverArt
                 val palette = rememberArtworkTheme(client, cover)
                 MaterialTheme(typography = playerTypography(), colorScheme = darkColorScheme(
-                    primary = TheaterGold, onPrimary = Color.Black, onSurface = TextPrimary, onSurfaceVariant = TheaterSecondary,
+                    primary = SparrowOrange, onPrimary = SparrowIndigo, onSurface = TextPrimary, onSurfaceVariant = TheaterSecondary,
                 )) {
                     CompositionLocalProvider(LocalPalette provides palette, LocalContentColor provides TextPrimary) {
                         ArtworkBackdrop(palette, c.music.preferences.backgroundSaturation)
@@ -233,10 +232,8 @@ private fun TheaterHeader(
     val active = remember { FocusRequester() }
     Row(Modifier.fillMaxWidth().height(88.dp).padding(horizontal = TheaterGutter),
         verticalAlignment = Alignment.CenterVertically) {
-        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-            Symbol(Res.drawable.ic_library_music, null, Modifier.size(24.dp), TheaterGold)
-            Text("Sparrow", fontWeight = FontWeight.Bold, fontSize = 20.sp)
+        Box(Modifier.weight(1f)) {
+            SparrowHeader(30.dp)
         }
         Box(Modifier.width(544.dp).height(44.dp)) {
             nativeTabs?.invoke(selected, highlighted)
@@ -280,7 +277,7 @@ private fun TheaterHeader(
                 Art(client, current.coverArt, Modifier.size(32.dp).clip(RoundedCornerShape(5.dp)))
                 Column(Modifier.padding(start = 9.dp)) {
                     Text(if (c.playing) "Playing" else "Paused", fontSize = 11.sp, lineHeight = 13.sp, color = TheaterSecondary)
-                    Text(current.title, fontWeight = FontWeight.Medium, fontSize = 13.sp, lineHeight = 16.sp,
+                    Text(current.title, fontWeight = FontWeight.Bold, fontSize = 13.sp, lineHeight = 16.sp,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             } else if (c.offline) Text("Offline", color = TheaterSecondary)

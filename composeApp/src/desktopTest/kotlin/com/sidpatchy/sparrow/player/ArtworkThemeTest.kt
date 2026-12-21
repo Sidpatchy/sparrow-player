@@ -1,12 +1,42 @@
 package com.sidpatchy.sparrow.player
 
+import androidx.compose.foundation.layout.Row
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.graphics.*
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.use
 import kotlin.test.Test
 import kotlin.test.assertTrue
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 
 class ArtworkThemeTest {
+    @OptIn(ExperimentalComposeUiApi::class)
+    @Test
+    fun artworkAccentDoesNotRecolorTheLogoOrTransport() {
+        ImageComposeScene(280, 60) {
+            CompositionLocalProvider(LocalPalette provides ArtworkTheme(accent = Color.Green)) {
+                Row {
+                    SparrowHeader(52.dp)
+                    PlayButton(hitSize = 60.dp) {}
+                }
+            }
+        }.use { scene ->
+            scene.render().use { frame ->
+                val pixels = frame.toComposeImageBitmap().toPixelMap()
+                fun contains(xs: IntRange, ink: Color) = xs.any { x ->
+                    (0 until pixels.height).any { y -> pixels[x, y] == ink }
+                }
+                assertTrue(contains(0..52, SparrowPeach))
+                assertTrue(contains(53..219, TextPrimary))
+                assertTrue(contains(220..279, SparrowOrange))
+                assertTrue(contains(220..279, SparrowIndigo))
+            }
+        }
+    }
+
     @Test
     fun artworkRequestsLeaveCapacityForNavigationAndReleaseCancelledSlots() = runBlocking<Unit> {
         val cache = ArtworkCache()
@@ -114,6 +144,30 @@ class ArtworkThemeTest {
                 val color = field[x, y]
                 assertTrue(color.red > .22f, "Backdrop at $x,$y is too dark: $color")
                 assertTrue(color.red > color.blue + .15f, "Backdrop at $x,$y lost its gold tint: $color")
+            }
+        }
+    }
+
+    @Test
+    fun playbackControlsStayLegibleOnBrightAndDarkCovers() {
+        val cover = ImageBitmap(64, 64)
+        val canvas = Canvas(cover)
+        val paint = Paint()
+        for (ink in listOf(Color.White, Color.Black, Color.Yellow, Color.Green, Color.Cyan, Color.Blue, Color.Red)) {
+            paint.color = ink
+            canvas.drawRect(0f, 0f, 64f, 64f, paint)
+            val corners = artworkTheme(cover).corners
+            for (saturation in listOf(0, DefaultBackgroundSaturation, 100)) {
+                val pixels = ultrablur(corners, 1.5f, saturation).toPixelMap()
+                val brightest = (0 until pixels.width).maxOf { x ->
+                    (0 until pixels.height).maxOf { y ->
+                        pixels[x, y].copy(alpha = BackdropOpacity).compositeOver(PlayerBackground).luminance()
+                    }
+                }
+                fun contrast(color: Color) = (color.luminance() + .05f) / (brightest + .05f)
+                assertTrue(contrast(SparrowOrange) >= 3f, "Playback controls on $ink at $saturation%: ${contrast(SparrowOrange)}")
+                assertTrue(contrast(TextPrimary) >= 4.5f)
+                assertTrue(contrast(SparrowPeach) >= 4.5f)
             }
         }
     }

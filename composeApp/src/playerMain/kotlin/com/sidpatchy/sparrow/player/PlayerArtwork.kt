@@ -3,6 +3,7 @@ package com.sidpatchy.sparrow.player
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -11,6 +12,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.sidpatchy.sparrow.opensubsonic.OpenSubsonicClient
 import com.sidpatchy.sparrow.sparrow_player.generated.resources.*
@@ -25,6 +27,16 @@ import org.jetbrains.compose.resources.painterResource
 
 internal expect fun reducedMotion(): Boolean
 
+/** The bird and outlined lettering share one viewport so their spacing never changes. */
+@Composable
+internal fun SparrowHeader(height: Dp, modifier: Modifier = Modifier, birdOnly: Boolean = false) {
+    Image(
+        painterResource(if (birdOnly) Res.drawable.sparrow_bird else Res.drawable.sparrow_header),
+        contentDescription = "Sparrow",
+        modifier = modifier.size(if (birdOnly) height else height * (440f / 104f), height),
+    )
+}
+
 @Composable
 internal fun Symbol(
     resource: DrawableResource,
@@ -33,6 +45,26 @@ internal fun Symbol(
     tint: Color = TextPrimary,
 ) {
     Icon(painterResource(resource), label, modifier.size(24.dp), tint = tint)
+}
+
+/** Shared by transport buttons and tiles that already own the click target. */
+@Composable
+internal fun PlayBadge(
+    size: Dp,
+    modifier: Modifier = Modifier,
+    playing: Boolean = false,
+    label: String? = null,
+    enabled: Boolean = true,
+) {
+    Box(
+        modifier.size(size).background(if (enabled) SparrowOrange else TextPrimary.copy(alpha = .12f), CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        Symbol(
+            if (playing) Res.drawable.ic_pause else Res.drawable.ic_play_arrow,
+            label, Modifier.size(size * .70f), tint = if (enabled) SparrowIndigo else Muted,
+        )
+    }
 }
 
 internal class ArtworkCache {

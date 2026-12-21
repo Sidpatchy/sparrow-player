@@ -368,9 +368,10 @@ internal fun Settings(c: PlayerController) {
                 }
             }
             "About" -> {
-                SettingsHeading("Sparrow Player", "Your music, wherever you listen.")
+                SparrowHeader(44.dp)
+                Text("Your music, wherever you listen.", color = Muted, fontSize = 14.sp)
                 SettingsGroup("APPLICATION") {
-                    SettingsRow("Version", "0.1.0", Res.drawable.ic_library_music)
+                    SettingsRow("Version", "0.1.0", Res.drawable.ic_help)
                     SettingsDivider()
                     SettingsRow("Server protocol", "OpenSubsonic and Sparrow", Res.drawable.ic_dns)
                 }

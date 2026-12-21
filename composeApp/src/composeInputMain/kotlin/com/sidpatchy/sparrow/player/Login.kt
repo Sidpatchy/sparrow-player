@@ -17,7 +17,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.sidpatchy.sparrow.sparrow_player.generated.resources.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
@@ -59,13 +58,7 @@ internal actual fun Login(c: PlayerController, initialServer: String) {
             Modifier.widthIn(max = 380.dp).fillMaxWidth().verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Symbol(
-                Res.drawable.ic_library_music,
-                null,
-                Modifier.size(42.dp),
-                LocalPalette.current.accent,
-            )
-            Text("Sparrow", fontSize = 38.sp, fontWeight = FontWeight.SemiBold)
+            SparrowHeader(52.dp)
             Text(
                 if (setupRequired) "Set up your music server" else "Connect to your music server",
                 color = Muted,

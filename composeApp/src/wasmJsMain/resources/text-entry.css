@@ -12,9 +12,9 @@
 }
 .sparrow-entry, .sparrow-login {
   font-family: SparrowInter, system-ui, sans-serif;
-  color: white;
+  color: #fff9f0;
   color-scheme: dark;
-  --accent: #e5a00d;
+  --accent: #e1865b;
   --muted: rgba(255,255,255,.6);
   --outline: #938f99;
 }
@@ -134,11 +134,11 @@ div:has(> .sparrow-entry[hidden]) { visibility: hidden !important; pointer-event
   flex-direction: column;
   gap: 14px;
 }
-.sparrow-login h1 { font-size: 38px; line-height: 46px; font-weight: 600; margin: 0; }
+.sparrow-login h1 { margin: 0; }
+.sparrow-login h1 img { display: block; max-width: 100%; height: auto; }
 .sparrow-login p { font-size: 16px; line-height: 22px; margin: 0; color: var(--muted); }
 .sparrow-login .detail { font-size: 13px; line-height: 18px; }
 .sparrow-login .sparrow-entry { height: 64px; flex-shrink: 0; }
-.sparrow-login .logo { color: var(--accent); width: 42px; height: 42px; }
 .sparrow-login button {
   appearance: none;
   border: 0;

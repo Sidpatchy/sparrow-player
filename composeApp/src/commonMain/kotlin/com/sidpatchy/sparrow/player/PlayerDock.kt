@@ -137,7 +137,6 @@ private fun DockMiniPlayer(
 ) {
     val elapsed = rememberPlaybackPosition(c)
     val rightToLeft = LocalLayoutDirection.current == LayoutDirection.Rtl
-    val accent = LocalPalette.current.accent
     val expand = { c.expanded = true }
     Box(dockSurface(dimensions.player, appearance)) {
         Canvas(Modifier.matchParentSize()) {
@@ -148,9 +147,9 @@ private fun DockMiniPlayer(
                 val fill = (size.width - 2 * inset).coerceAtLeast(0f) * progress
                 val left = if (rightToLeft) size.width - inset - fill else inset
                 val top = size.height - 5.dp.toPx()
-                drawRoundRect(accent.copy(alpha = .18f * appearance.opacity),
+                drawRoundRect(SparrowOrange.copy(alpha = .18f * appearance.opacity),
                     Offset(left, top - 1.dp.toPx()), Size(fill, 3.5.dp.toPx()), CornerRadius(2.dp.toPx()))
-                drawRoundRect(accent.copy(alpha = .93f * appearance.opacity),
+                drawRoundRect(SparrowOrange.copy(alpha = appearance.opacity),
                     Offset(left, top), Size(fill, 1.5.dp.toPx()), CornerRadius(1.dp.toPx()))
             }
         }
@@ -184,8 +183,8 @@ private fun DockMiniPlayer(
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Control(Res.drawable.ic_skip_previous, "Previous", appearance.interactive, hitSize = 44.dp, onClick = c::previous)
-            Control(if (c.playing) Res.drawable.ic_pause else Res.drawable.ic_play_arrow,
-                if (c.playing) "Pause" else "Play", appearance.interactive, hitSize = 44.dp, onClick = c::togglePlayback)
+            PlayButton(c.playing, enabled = appearance.interactive, hitSize = 44.dp, diameter = 34.dp,
+                onClick = c::togglePlayback)
             Control(Res.drawable.ic_skip_next, "Next", appearance.interactive, hitSize = 44.dp, onClick = c::next)
         }
     }

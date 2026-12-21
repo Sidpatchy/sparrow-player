@@ -23,6 +23,7 @@ private const val OBJECT = "/org/mpris/MediaPlayer2"
 
 @DBusInterfaceName(ROOT)
 @DBusProperty(name = "Identity", type = String::class, access = Access.READ)
+@DBusProperty(name = "DesktopEntry", type = String::class, access = Access.READ)
 @DBusProperty(name = "CanRaise", type = Boolean::class, access = Access.READ)
 @DBusProperty(name = "CanQuit", type = Boolean::class, access = Access.READ)
 @DBusProperty(name = "HasTrackList", type = Boolean::class, access = Access.READ)
@@ -151,7 +152,7 @@ internal class MprisService(private val action: (String, Double) -> Unit) :
                     "CanRaise" to Variant(false),
                     "HasTrackList" to Variant(false),
                     "Identity" to Variant("Sparrow"),
-                    "DesktopEntry" to Variant("Sparrow"),
+                    "DesktopEntry" to Variant("com.sidpatchy.sparrow.player"),
                     "SupportedUriSchemes" to Variant(arrayOf("sparrow"), "as"),
                     "SupportedMimeTypes" to Variant(emptyArray<String>(), "as"),
                 )

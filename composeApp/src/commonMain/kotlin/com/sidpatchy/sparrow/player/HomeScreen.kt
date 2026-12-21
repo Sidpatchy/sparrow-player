@@ -103,7 +103,7 @@ internal fun HomeScreen(c: PlayerController, client: OpenSubsonicClient) {
                                                 color = Muted, fontSize = 13.sp)
                                             Box(Modifier.padding(top = 6.dp).fillMaxWidth().height(3.dp).background(Color.White.copy(.15f))) {
                                                 Box(Modifier.fillMaxWidth(resume.index.toFloat() / resume.trackIds.size.coerceAtLeast(1))
-                                                    .fillMaxHeight().background(LocalPalette.current.accent))
+                                                    .fillMaxHeight().background(SparrowOrange))
                                             }
                                         }
                                     }
@@ -210,11 +210,11 @@ private fun RadioFeature(
                     },
                     modifier = Modifier.weight(1f, fill = false),
                     enabled = !loading && (c.queueRadioAvailable || ready > 0 || isCurrent && !c.queueFinished),
-                    colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = Color.Black),
+                    colors = ButtonDefaults.buttonColors(containerColor = SparrowOrange, contentColor = SparrowIndigo),
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                 ) {
                     if (action == "Play" || action == "Resume") {
-                        Symbol(Res.drawable.ic_play_arrow, null, Modifier.size(20.dp), tint = Color.Black)
+                        Symbol(Res.drawable.ic_play_arrow, null, Modifier.size(20.dp), tint = SparrowIndigo)
                         Spacer(Modifier.width(4.dp))
                     }
                     Text(action, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -311,22 +311,12 @@ private fun MixButtons(c: PlayerController, client: OpenSubsonicClient, modifier
                                 }
                                 detail?.let { Text(it, color = Muted, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis) }
                             }
-                            PlayBadge(Modifier.padding(end = 4.dp), enabled, if (compact) 34.dp else 40.dp)
+                            PlayBadge(if (compact) 34.dp else 40.dp, Modifier.padding(end = 4.dp), enabled = enabled)
                         }
                     }
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun PlayBadge(modifier: Modifier, hovered: Boolean, size: Dp = 28.dp) {
-    val accent = LocalPalette.current.accent
-    Box(modifier.size(size).background(if (hovered) accent else Color.Black.copy(alpha = .72f), CircleShape),
-        contentAlignment = Alignment.Center) {
-        Symbol(Res.drawable.ic_play_arrow, null, Modifier.size(size * .60f),
-            tint = if (hovered) Color.Black else TextPrimary)
     }
 }
 
@@ -370,9 +360,8 @@ private fun PlaylistTile(c: PlayerController, client: OpenSubsonicClient, list: 
                     }
                 }
             }
-            Box(Modifier.align(Alignment.BottomEnd).size(50.dp).clickable(role = Role.Button,
-                onClickLabel = "Play ${list.name}") { c.playHomePlaylist(list, false) }, contentAlignment = Alignment.Center) {
-                PlayBadge(Modifier, false, 34.dp)
+            Box(Modifier.align(Alignment.BottomEnd)) {
+                PlayButton(label = "Play ${list.name}", hitSize = 50.dp, diameter = 34.dp) { c.playHomePlaylist(list, false) }
             }
             if (pinned) Symbol(Res.drawable.ic_star, "Pinned", Modifier.padding(6.dp).size(21.dp), tint = LocalPalette.current.accent)
         }
@@ -423,7 +412,7 @@ private fun RecentPlayRow(
             Art(client, track?.coverArt, Modifier.size(if (compact) 36.dp else 44.dp).clip(RoundedCornerShape(5.dp)))
             Column(Modifier.weight(1f)) {
                 Text(play.title ?: track?.title ?: "Unknown track", fontSize = if (compact) 14.sp else 16.sp,
-                    lineHeight = if (compact) 18.sp else 22.sp,
+                    lineHeight = if (compact) 18.sp else 22.sp, fontWeight = FontWeight.Bold,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(listOf(artist, relativePlayTime(play.playedAt)).filter(String::isNotBlank).joinToString(" · "),
                     color = Muted, fontSize = 13.sp, lineHeight = if (compact) 16.sp else 18.sp,

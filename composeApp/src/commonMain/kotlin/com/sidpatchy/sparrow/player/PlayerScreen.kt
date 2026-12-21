@@ -141,6 +141,24 @@ internal fun Control(
     }
 }
 
+@Composable
+internal fun PlayButton(
+    playing: Boolean = false,
+    label: String = if (playing) "Pause" else "Play",
+    enabled: Boolean = true,
+    hitSize: Dp,
+    diameter: Dp = hitSize,
+    onClick: () -> Unit,
+) {
+    Box(
+        Modifier.size(hitSize).clip(CircleShape)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        PlayBadge(diameter, playing = playing, label = label, enabled = enabled)
+    }
+}
+
 @OptIn(ExperimentalSharedTransitionApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun PlayerScreen(
@@ -216,7 +234,7 @@ fun PlayerScreen(
                     darkColorScheme(
                         primary = colors.accent,
                         onPrimary = Color.Black,
-                        background = Color(0xFF111111),
+                        background = PlayerBackground,
                         surface = Color(0xFF222222),
                         onSurface = TextPrimary,
                         onSurfaceVariant = Muted,
@@ -271,7 +289,8 @@ fun PlayerScreen(
                             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                 Column(horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    CircularProgressIndicator(Modifier.size(30.dp))
+                                    SparrowHeader(48.dp, birdOnly = true)
+                                    LinearProgressIndicator(Modifier.width(120.dp))
                                     Text("Connecting to your server…", color = Muted)
                                 }
                             }
@@ -539,23 +558,18 @@ private fun Header(c: PlayerController) {
             horizontalAlignment =
                 if (c.selectedAlbum != null) Alignment.Start else Alignment.CenterHorizontally,
         ) {
-            val title =
-                if (c.page == "Home") "Music"
-                else c.selectedAlbum?.name ?: c.selectedPlaylist?.name ?: c.selectedArtist?.displayName ?: settingsTitle(c.page)
-            if (c.selectedArtist == null)
+            if (c.page == "Home") {
+                SparrowHeader(if (c.offline) 23.dp else 30.dp)
+                if (c.offline) Text("Offline", fontSize = 12.sp, lineHeight = 16.sp, color = Muted)
+            } else if (c.selectedArtist == null) {
                 Text(
-                    title,
+                    c.selectedAlbum?.name ?: c.selectedPlaylist?.name ?: settingsTitle(c.page),
                     fontSize = 17.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-            if (c.page == "Home" && c.offline)
-                Text(
-                    "Offline",
-                    fontSize = 12.sp,
-                    color = Muted,
-                )
+            }
         }
         if (c.canGoBack)
             Box(Modifier.align(Alignment.CenterStart)) {
@@ -728,7 +742,7 @@ private fun Toolbar(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Control(Res.drawable.ic_sort, "Sort", selected = c.descending, onClick = c::toggleSort)
-        Control(Res.drawable.ic_play_arrow, "Play all", enabled = !c.busy, onClick = play)
+        PlayButton(label = "Play all", enabled = !c.busy, hitSize = 48.dp, diameter = 34.dp, onClick = play)
         Control(Res.drawable.ic_shuffle, "Shuffle", enabled = !c.busy, onClick = shuffle)
         Control(Res.drawable.ic_playlist_add, "Add to queue", enabled = !c.busy, onClick = append)
     }
@@ -941,15 +955,8 @@ private fun ArtistDetail(c: PlayerController, client: OpenSubsonicClient, artist
                         horizontalArrangement = Arrangement.End,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Box(Modifier.clip(CircleShape).background(Color.Black.copy(alpha = .32f))) {
-                            Control(
-                                Res.drawable.ic_play_arrow,
-                                "Play artist",
-                                hitSize = 50.dp,
-                                iconSize = 34.dp,
-                            ) {
-                                c.playArtists(listOf(artist), true)
-                            }
+                        PlayButton(label = "Play artist", hitSize = 50.dp) {
+                            c.playArtists(listOf(artist), true)
                         }
                         Control(Res.drawable.ic_playlist_add, "Add artist to queue") {
                             c.playArtists(listOf(artist), enqueue = true)
@@ -1077,16 +1084,8 @@ private fun AlbumDetail(c: PlayerController, client: OpenSubsonicClient, album: 
                         horizontalAlignment = Alignment.End,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Box(Modifier.clip(CircleShape).background(Color.Black.copy(alpha = .32f))) {
-                            Control(
-                                Res.drawable.ic_play_arrow,
-                                "Play album",
-                                enabled = album.song.isNotEmpty(),
-                                hitSize = 50.dp,
-                                iconSize = 34.dp,
-                            ) {
-                                c.playAlbum(album)
-                            }
+                        PlayButton(label = "Play album", enabled = album.song.isNotEmpty(), hitSize = 50.dp) {
+                            c.playAlbum(album)
                         }
                         Row {
                             Control(
@@ -1313,14 +1312,22 @@ private fun TrackRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Art(client, t.coverArt, Modifier.size(46.dp).clip(RoundedCornerShape(3.dp)))
+        Box(Modifier.size(46.dp).clip(RoundedCornerShape(3.dp)), contentAlignment = Alignment.Center) {
+            Art(client, t.coverArt, Modifier.fillMaxSize())
+            if (c.current?.id == t.id) {
+                Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = .64f)))
+                Symbol(if (c.playing) Res.drawable.ic_volume_up else Res.drawable.ic_volume_mute,
+                    if (c.playing) "Playing" else "Paused", tint = SparrowOrange)
+            }
+        }
         Column(Modifier.weight(1f)) {
             Text(
                 t.title,
                 fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                color = if (c.current?.id == t.id) LocalPalette.current.accent else TextPrimary,
+                color = TextPrimary,
             )
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -1398,13 +1405,14 @@ private fun AlbumTrackRow(
                     ),
                     null,
                     Modifier.size(16.dp),
-                    tint = TextPrimary,
+                    tint = SparrowOrange,
                 )
         }
         Column(Modifier.weight(1f)) {
             Text(
                 track.title,
                 fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 color = TextPrimary,
@@ -1647,7 +1655,7 @@ private fun MiniPlayer(
                         .coerceIn(0f, 1f)
                 },
                 modifier = Modifier.fillMaxWidth().height(3.dp),
-                color = LocalPalette.current.accent,
+                color = SparrowOrange,
                 trackColor = Color.Transparent,
             )
             Row(
@@ -1700,12 +1708,7 @@ private fun MiniPlayer(
                             iconSize = 30.dp,
                             onClick = c::previous,
                         )
-                    Control(
-                        if (c.playing) Res.drawable.ic_pause else Res.drawable.ic_play_arrow,
-                        if (c.playing) "Pause" else "Play",
-                        iconSize = 30.dp,
-                        onClick = c::togglePlayback,
-                    )
+                    PlayButton(c.playing, hitSize = 48.dp, diameter = 38.dp, onClick = c::togglePlayback)
                     Control(Res.drawable.ic_skip_next, "Next", iconSize = 30.dp, onClick = c::next)
                     Spacer(Modifier.width(8.dp))
                 }
@@ -1934,10 +1937,7 @@ private fun PlayerPanel(
                 landscape && height <= 100.dp -> height
                 landscape -> minOf(width - 250.dp, width * .60f, height - 60.dp).coerceAtLeast(40.dp)
                 width < 300.dp -> width
-                else -> {
-                    val controlHeight = if (!LocalIosPlayer.current && height >= 675.dp) 380.dp else 330.dp
-                    minOf(width - 32.dp, height - controlHeight, 560.dp).coerceAtLeast(1.dp)
-                }
+                else -> minOf(width - 32.dp, 560.dp)
             }
         val posterContent: @Composable () -> Unit = {
             if (lyricsVisible)
@@ -1946,7 +1946,7 @@ private fun PlayerPanel(
                 client,
                 track.coverArt,
                 coverMotion
-                    .size(poster)
+                    .sizeIn(maxWidth = poster, maxHeight = poster).aspectRatio(1f)
                     .then(swipeArtworkToSkip(c::previous, c::next))
                     .shadow(14.dp, RoundedCornerShape(8.dp))
                     .clip(RoundedCornerShape(8.dp)),
@@ -2034,7 +2034,11 @@ private fun PlayerPanel(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    if (c.currentStation != null) StationLabel(c) else Spacer(Modifier.height(1.dp))
+                    when {
+                        c.currentStation != null -> StationLabel(c)
+                        height >= 480.dp -> SparrowHeader(30.dp)
+                        else -> Spacer(Modifier.height(1.dp))
+                    }
                     Box(Modifier.widthIn(max = 500.dp).fillMaxWidth()) {
                         PlaybackControls(
                             c,
@@ -2061,9 +2065,15 @@ private fun PlayerPanel(
                     NowPlayingLyrics(c, client, track.id,
                         Modifier.weight(1f).widthIn(max = 560.dp).fillMaxWidth().padding(vertical = 6.dp))
                 } else {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    // Measure the controls and footer first. Let the square artwork
+                    // shrink into the space left by the logo or station label.
+                    Column(Modifier.weight(1f, fill = false), horizontalAlignment = Alignment.CenterHorizontally) {
                         Box(Modifier.size(28.dp, 4.dp).background(Muted.copy(alpha = .48f), CircleShape))
-                        if (c.currentStation != null) StationLabel(c) else Spacer(Modifier.height(12.dp))
+                        when {
+                            c.currentStation != null -> StationLabel(c)
+                            height - poster >= 380.dp -> SparrowHeader(24.dp, Modifier.padding(vertical = 6.dp))
+                            else -> Spacer(Modifier.height(12.dp))
+                        }
                         posterContent()
                     }
                 }
@@ -2095,12 +2105,7 @@ private fun CompactTransport(c: PlayerController, collapse: () -> Unit, showSkip
                 hitSize = 36.dp,
                 onClick = c::previous,
             )
-        Control(
-            if (c.playing) Res.drawable.ic_pause else Res.drawable.ic_play_arrow,
-            if (c.playing) "Pause" else "Play",
-            hitSize = 36.dp,
-            onClick = c::togglePlayback,
-        )
+        PlayButton(c.playing, hitSize = 36.dp, diameter = 32.dp, onClick = c::togglePlayback)
         if (showSkip)
             Control(Res.drawable.ic_skip_next, "Next track", hitSize = 36.dp, onClick = c::next)
         Control(
@@ -2446,15 +2451,7 @@ private fun PlaybackControls(
                 hitSize = if (thumbs) 44.dp else 54.dp,
                 onClick = c::previous,
             )
-            Box(Modifier.clip(CircleShape).background(Color.White.copy(alpha = .16f))) {
-                Control(
-                    if (c.playing) Res.drawable.ic_pause else Res.drawable.ic_play_arrow,
-                    if (c.playing) "Pause" else "Play",
-                    hitSize = 60.dp,
-                    iconSize = 42.dp,
-                    onClick = c::togglePlayback,
-                )
-            }
+            PlayButton(c.playing, hitSize = 60.dp, onClick = c::togglePlayback)
             Control(
                 Res.drawable.ic_skip_next,
                 "Next track",
@@ -2555,7 +2552,6 @@ private fun Waveform(c: PlayerController, t: Track, peaks: List<Float>) {
         }
     val scope = rememberCoroutineScope()
     var finishSeek by remember(t.id, c.index) { mutableStateOf<Job?>(null) }
-    val accent = LocalPalette.current.accent
     val timeTextStyle = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
     val timeWidth = with(LocalDensity.current) { 13.sp.toDp() * .65f * duration(length).length } + 4.dp
     Row(
@@ -2598,7 +2594,7 @@ private fun Waveform(c: PlayerController, t: Track, peaks: List<Float>) {
                 Spacer(Modifier.size(12.dp, 48.dp))
             },
             track = {
-                WaveformTrack(peaks, progress, accent)
+                WaveformTrack(peaks, progress)
             },
         )
         Text(
@@ -2618,9 +2614,9 @@ private fun Waveform(c: PlayerController, t: Track, peaks: List<Float>) {
 }
 
 @Composable
-private fun WaveformTrack(peaks: List<Float>, progress: State<Float>, accent: Color) {
+private fun WaveformTrack(peaks: List<Float>, progress: State<Float>) {
     val drawing =
-        remember(peaks, accent, progress) {
+        remember(peaks, progress) {
             Modifier.drawWithCache {
                 val center = size.height / 2
                 val waveformHalfHeight = 17.5.dp.toPx()
@@ -2682,10 +2678,10 @@ private fun WaveformTrack(peaks: List<Float>, progress: State<Float>, accent: Co
                     )
                     drawPath(path, TextPrimary.copy(alpha = .24f))
                     clipRect(right = x) {
-                        drawPath(path, accent)
+                        drawPath(path, SparrowOrange)
                     }
                     drawLine(
-                        TextPrimary,
+                        SparrowOrange,
                         Offset(x, center - 3.dp.toPx()),
                         Offset(x, center + 3.dp.toPx()),
                         strokeWidth = 2.dp.toPx(),

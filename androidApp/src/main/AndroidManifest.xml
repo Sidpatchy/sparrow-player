@@ -8,7 +8,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/>
     <application android:name="com.sidpatchy.sparrow.player.SparrowApplication"
         android:label="Sparrow" android:theme="@android:style/Theme.Material.NoActionBar"
-        android:icon="@mipmap/sparrow_icon" android:banner="@drawable/sparrow_banner"
+        android:icon="@mipmap/ic_sparrow" android:banner="@drawable/sparrow_banner"
         android:usesCleartextTraffic="true" android:allowBackup="false">
         <activity android:name="com.sidpatchy.sparrow.player.MainActivity" android:exported="true"
             android:windowSoftInputMode="adjustResize">
@@ -23,7 +23,7 @@
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/mix_widget_info"/>
         </receiver>
         <service android:name="com.sidpatchy.sparrow.player.PlayMixTile" android:exported="true"
-            android:label="Play Sparrow" android:icon="@android:drawable/ic_media_play"
+            android:label="Play Sparrow" android:icon="@drawable/ic_sparrow_small"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE"/></intent-filter>
         </service>

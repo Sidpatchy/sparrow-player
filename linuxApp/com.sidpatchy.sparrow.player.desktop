@@ -3,6 +3,7 @@ Type=Application
 Name=Sparrow
 Exec=sparrow
 Icon=com.sidpatchy.sparrow.player
+StartupWMClass=com-sidpatchy-sparrow-player-MainKt
 Categories=AudioVideo;Audio;Player;
 Actions=Play;Comfort;Release;
 

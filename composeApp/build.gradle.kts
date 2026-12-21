@@ -234,6 +234,12 @@ compose.desktop {
             if (macHost) {
                 appResourcesRootDir.set(layout.dir(prepareMacLibraries.map { it.destinationDir }))
             }
+            linux {
+                iconFile.set(project.file("src/desktopMain/composeResources/drawable/sparrow_icon.png"))
+            }
+            windows {
+                iconFile.set(project.file("src/desktopMain/sparrow.ico"))
+            }
             macOS {
                 bundleID = "com.sidpatchy.sparrow.player"
                 packageVersion = "1.0.0"

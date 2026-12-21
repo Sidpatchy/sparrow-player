@@ -151,9 +151,10 @@ private fun Transport(
     click: () -> Unit,
 ) {
     TheaterAction(id, Modifier.size(if (primary) 60.dp else 45.dp), initial = primary, shape = CircleShape,
-        background = if (primary || active) TheaterGold else TheaterSurface, label = label, click = click) { focused ->
+        background = if (primary || active) SparrowOrange else TheaterSurface, outlineFocus = primary,
+        label = label, click = click) { focused ->
         Symbol(icon, null, Modifier.size(if (primary) 36.dp else 25.dp),
-            tint = if (focused || active || primary) Color.Black else TextPrimary)
+            tint = if (focused || active || primary) SparrowIndigo else TextPrimary)
     }
 }
 
@@ -170,14 +171,15 @@ private fun TheaterSeek(c: PlayerController, track: Track) {
         }
         if (it.type == KeyEventType.KeyDown) c.seek((c.position + delta).coerceIn(0, length))
         true
-    }, background = Color.Transparent, label = "Seek ten seconds left or right", click = { c.togglePlayback() }) { focused ->
+    }, background = Color.Transparent, outlineFocus = true,
+        label = "Seek ten seconds left or right", click = { c.togglePlayback() }) {
         Row(Modifier.padding(horizontal = 9.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(duration(seconds * 1000), fontSize = 13.sp)
             LinearProgressIndicator(
                 progress = { (clock.value / length).toFloat().coerceIn(0f, 1f) },
                 modifier = Modifier.weight(1f).height(5.dp),
-                color = if (focused) Color.Black else TextPrimary,
+                color = SparrowOrange,
                 trackColor = LocalContentColor.current.copy(alpha = .20f),
                 gapSize = 0.dp, drawStopIndicator = {},
             )

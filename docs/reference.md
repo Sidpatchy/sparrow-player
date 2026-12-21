@@ -269,7 +269,7 @@ mkdir -p "$data"
 cp -a composeApp/build/compose/binaries/main/app/Sparrow "$data/"
 install -Dm755 linuxApp/sparrow ~/.local/bin/sparrow
 install -Dm644 linuxApp/com.sidpatchy.sparrow.player.desktop "$data/applications/com.sidpatchy.sparrow.player.desktop"
-install -Dm644 composeApp/src/wasmJsMain/resources/icon512.png "$data/icons/hicolor/512x512/apps/com.sidpatchy.sparrow.player.png"
+install -Dm644 composeApp/src/desktopMain/composeResources/drawable/sparrow_icon.png "$data/icons/hicolor/512x512/apps/com.sidpatchy.sparrow.player.png"
 ```
 
 The launcher uses `gdbus` to send mix actions to an open Sparrow session.

@@ -1,4 +1,14 @@
 {
-  "images": [{ "filename": "Sparrow.png", "idiom": "universal", "platform": "ios", "size": "1024x1024" }],
+  "images": [
+    { "filename": "Sparrow.png", "idiom": "universal", "platform": "ios", "size": "1024x1024" },
+    {
+      "appearances": [{ "appearance": "luminosity", "value": "dark" }],
+      "filename": "Sparrow-dark.png", "idiom": "universal", "platform": "ios", "size": "1024x1024"
+    },
+    {
+      "appearances": [{ "appearance": "luminosity", "value": "tinted" }],
+      "filename": "Sparrow-tinted.png", "idiom": "universal", "platform": "ios", "size": "1024x1024"
+    }
+  ],
   "info": { "author": "xcode", "version": 1 }
 }

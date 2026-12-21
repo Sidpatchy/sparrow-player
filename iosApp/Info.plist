@@ -7,6 +7,10 @@
     <key>ITSAppUsesNonExemptEncryption</key><false/>
     <key>CADisableMinimumFrameDurationOnPhone</key><true/>
     <key>UILaunchScreen</key><dict/>
+    <key>UIAppFonts</key><array>
+        <string>compose-resources/composeResources/com.sidpatchy.sparrow.sparrow_player.generated.resources/font/inter_regular.ttf</string>
+        <string>compose-resources/composeResources/com.sidpatchy.sparrow.sparrow_player.generated.resources/font/inter_bold.ttf</string>
+    </array>
     <key>CFBundleURLTypes</key><array>
         <dict>
             <key>CFBundleURLName</key><string>com.sidpatchy.sparrow.player.mix</string>

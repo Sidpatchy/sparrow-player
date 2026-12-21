@@ -82,7 +82,7 @@ internal fun TheaterCatalog(nav: TheaterNavigation, client: OpenSubsonicClient) 
                         Art(client, artist.coverArt, Modifier.size(76.dp).clip(CircleShape), person = true)
                         TheaterTitle(artist.displayName, Modifier.weight(1f))
                         if (c.albums.isNotEmpty()) {
-                            TheaterButton("play-artist", "Play", icon = Res.drawable.ic_play_arrow, initial = true) {
+                            TheaterButton("play-artist", "Play", icon = Res.drawable.ic_play_arrow, initial = true, primary = true) {
                                 c.playArtists(listOf(artist))
                                 nav.nowPlaying()
                             }
@@ -272,7 +272,7 @@ internal fun TheaterCollection(nav: TheaterNavigation, client: OpenSubsonicClien
             if (tracks.isNotEmpty()) {
                 FlowRow(Modifier.padding(vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TheaterButton("play", "Play", icon = Res.drawable.ic_play_arrow, initial = true) { play(0) }
+                    TheaterButton("play", "Play", icon = Res.drawable.ic_play_arrow, initial = true, primary = true) { play(0) }
                     TheaterButton("shuffle", "Shuffle", icon = Res.drawable.ic_shuffle) { play(0, true) }
                     var added by remember { mutableStateOf(false) }
                     if (added) LaunchedEffect(Unit) { delay(2000); added = false }
@@ -325,12 +325,12 @@ internal fun TheaterTrack(
             else Text("${index + 1}", Modifier.width(26.dp), fontSize = 14.sp, color = secondary)
             Column(Modifier.weight(1f)) {
                 Text(track.title, fontSize = 16.sp, lineHeight = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    color = if (current && !focused) TheaterGold else LocalContentColor.current, fontWeight = FontWeight.SemiBold)
+                    color = LocalContentColor.current, fontWeight = FontWeight.Bold)
                 Text(track.displayArtist, fontSize = 13.sp, lineHeight = 17.sp, maxLines = 1,
                     overflow = TextOverflow.Ellipsis, color = secondary)
             }
             if (current) Symbol(Res.drawable.ic_volume_up, "Current track", Modifier.size(18.dp),
-                if (focused) LocalContentColor.current else TheaterGold)
+                if (focused) LocalContentColor.current else SparrowOrange)
             Text(duration(track.duration * 1000L), fontSize = 14.sp, color = secondary)
         }
     }
