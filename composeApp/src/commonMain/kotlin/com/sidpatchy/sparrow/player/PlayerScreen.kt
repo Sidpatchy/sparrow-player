@@ -2034,11 +2034,8 @@ private fun PlayerPanel(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    when {
-                        c.currentStation != null -> StationLabel(c)
-                        height >= 480.dp -> SparrowHeader(30.dp)
-                        else -> Spacer(Modifier.height(1.dp))
-                    }
+                    if (c.currentStation != null) StationLabel(c)
+                    else Spacer(Modifier.height(1.dp))
                     Box(Modifier.widthIn(max = 500.dp).fillMaxWidth()) {
                         PlaybackControls(
                             c,
@@ -2065,15 +2062,11 @@ private fun PlayerPanel(
                     NowPlayingLyrics(c, client, track.id,
                         Modifier.weight(1f).widthIn(max = 560.dp).fillMaxWidth().padding(vertical = 6.dp))
                 } else {
-                    // Measure the controls and footer first. Let the square artwork
-                    // shrink into the space left by the logo or station label.
+                    // Measure the controls and footer first so the artwork can shrink to fit.
                     Column(Modifier.weight(1f, fill = false), horizontalAlignment = Alignment.CenterHorizontally) {
                         Box(Modifier.size(28.dp, 4.dp).background(Muted.copy(alpha = .48f), CircleShape))
-                        when {
-                            c.currentStation != null -> StationLabel(c)
-                            height - poster >= 380.dp -> SparrowHeader(24.dp, Modifier.padding(vertical = 6.dp))
-                            else -> Spacer(Modifier.height(12.dp))
-                        }
+                        if (c.currentStation != null) StationLabel(c)
+                        else Spacer(Modifier.height(12.dp))
                         posterContent()
                     }
                 }
