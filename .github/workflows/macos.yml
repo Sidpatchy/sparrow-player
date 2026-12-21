@@ -56,6 +56,17 @@ jobs:
           app=composeApp/build/compose/binaries/main/app/Sparrow.app
           test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$app/Contents/Info.plist")" = "$SPARROW_MAC_BUILD_NUMBER"
           test "$(lipo -archs "$app/Contents/MacOS/Sparrow")" = arm64
+          test "$(plutil -extract CFBundleIconName raw "$app/Contents/Info.plist")" = Sparrow
+          test "$(plutil -extract CFBundleIconFile raw "$app/Contents/Info.plist")" = Sparrow.icns
+          test -s "$app/Contents/Resources/Sparrow.icns"
+          xcrun assetutil --info "$app/Contents/Resources/Assets.car" | python3 -c '
+          import json, sys
+          stacks = {a.get("Appearance") for a in json.load(sys.stdin)
+                    if a.get("Name") == "Sparrow" and a.get("AssetType") == "IconImageStack"}
+          if not {"UIAppearanceLight", "UIAppearanceDark", "ISAppearanceTintable"} <= stacks:
+              sys.exit(f"Incomplete Sparrow icon appearances: {stacks}")
+          print("Verified light, dark and tinted Sparrow icons")
+          '
           bash macosApp/check-decoder.sh "$app"
           ditto -c -k --keepParent "$app" "$RUNNER_TEMP/Sparrow-macos-arm64.zip"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
