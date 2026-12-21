@@ -2,6 +2,8 @@ name: Apple TV TestFlight
 on: workflow_dispatch
 permissions:
   contents: read
+env:
+  DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
 
 concurrency:
   group: sparrow-tvos-testflight
@@ -10,9 +12,12 @@ concurrency:
 jobs:
   build:
     if: github.ref == 'refs/heads/main'
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 60
     steps:
+      - &verify-xcode
+        name: Verify Xcode 27.3
+        run: xcodebuild -version | grep -Fx 'Xcode 27.3'
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           path: sparrow-player
@@ -56,9 +61,10 @@ jobs:
     needs: build
     if: github.ref == 'refs/heads/main'
     environment: testflight
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 45
     steps:
+      - *verify-xcode
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false

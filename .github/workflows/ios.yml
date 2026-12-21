@@ -15,11 +15,16 @@ on:
         default: false
 permissions:
   contents: read
+env:
+  DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
 
 jobs:
   build:
-    runs-on: macos-26-intel
+    runs-on: xcode-27
     steps:
+      - &verify-xcode
+        name: Verify Xcode 27.3
+        run: xcodebuild -version | grep -Fx 'Xcode 27.3'
       - uses: actions/checkout@v4
         with:
           path: sparrow-player
@@ -33,6 +38,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
+          architecture: arm64
       - uses: gradle/actions/setup-gradle@v4
       - name: Build iPhone device framework and Compose resources
         working-directory: sparrow-player
@@ -76,9 +82,10 @@ jobs:
   testflight:
     needs: build
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.testflight))
-    runs-on: macos-26
+    runs-on: xcode-27
     environment: testflight
     steps:
+      - *verify-xcode
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: sparrow-ios-unsigned

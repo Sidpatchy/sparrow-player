@@ -11,13 +11,18 @@ on:
         default: true
 permissions:
   contents: read
+env:
+  DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
 
 jobs:
   build:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 25
     steps:
+      - &verify-xcode
+        name: Verify Xcode 27.3
+        run: xcodebuild -version | grep -Fx 'Xcode 27.3'
       - uses: actions/checkout@v4
         with:
           path: sparrow-player
@@ -62,13 +67,14 @@ jobs:
   testflight:
     needs: build
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.testflight))
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 75
     environment: testflight
     concurrency:
       group: sparrow-macos-testflight
       cancel-in-progress: false
     steps:
+      - *verify-xcode
       - name: Check macOS signing setup
         id: signing
         env:
