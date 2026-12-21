@@ -1,0 +1,33 @@
+name: iOS icon
+on:
+  workflow_dispatch:
+  push:
+    branches: [fix/ios-native-icon]
+    paths:
+      - .github/workflows/ios-icon.yml
+      - iosApp/Sparrow.icon/**
+      - iosApp/compile-icon.sh
+
+permissions:
+  contents: read
+
+jobs:
+  compile:
+    runs-on: xcode-27
+    timeout-minutes: 10
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: iosApp
+      - name: Compile Icon Composer artwork for iPhone and iPad
+        run: |
+          xcodebuild -version | grep -Fx 'Xcode 27.3'
+          bash iosApp/compile-icon.sh "$RUNNER_TEMP/ios-icon"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios-icon
+          path: ${{ runner.temp }}/ios-icon
+          if-no-files-found: error
