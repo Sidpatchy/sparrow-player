@@ -1,4 +1,6 @@
 import java.security.MessageDigest
+import org.jetbrains.compose.desktop.application.dsl.TargetFormat
+import org.jetbrains.compose.desktop.application.tasks.AbstractJPackageTask
 import org.jetbrains.compose.web.tasks.UnpackSkikoWasmRuntimeTask
 import org.jetbrains.kotlin.gradle.plugin.mpp.apple.XCFramework
 
@@ -125,13 +127,27 @@ val prepareMacLibraries = tasks.register<Sync>("prepareMacLibraries") {
     if (macHost) from(compileMacPlatform) { into("macos") }
 }
 
-val macIcon = layout.buildDirectory.file("mac-app/Sparrow.icns")
+val macIcons = layout.buildDirectory.dir("mac-app/icons")
 val generateMacIcon = tasks.register<Exec>("generateMacIcon") {
     val script = rootProject.file("macosApp/make-icon.sh")
-    val artwork = rootProject.file("iosApp/Assets.xcassets/AppIcon.appiconset/Sparrow.png")
-    inputs.files(script, artwork)
-    outputs.file(macIcon)
-    commandLine("bash", script, artwork, macIcon.get().asFile)
+    val artwork = rootProject.file("iosApp/Sparrow.icon")
+    inputs.file(script)
+    inputs.dir(artwork)
+    outputs.dir(macIcons)
+    onlyIf { macHost }
+    commandLine("bash", script, artwork, macIcons.get().asFile)
+}
+
+if (macHost) {
+    // Compose app resources go under Contents/app. macOS looks for Assets.car in
+    // Contents/Resources, which jpackage can populate before signing the app.
+    tasks.withType<AbstractJPackageTask>().matching { it.targetFormat == TargetFormat.AppImage }.configureEach {
+        val resources = macIcons.map { it.dir("Resources") }
+        dependsOn(generateMacIcon)
+        inputs.dir(resources)
+        // Both the @argfile parser and --app-content split paths on spaces.
+        freeArgs.addAll("--app-content", """'"${resources.get().asFile.absolutePath}"'""")
+    }
 }
 
 kotlin {
@@ -248,12 +264,13 @@ compose.desktop {
                 packageBuildVersion = providers.environmentVariable("SPARROW_MAC_BUILD_NUMBER").orNull
                 infoPlist {
                     extraKeysRawXml = """
+                        <key>CFBundleIconName</key><string>Sparrow</string>
                         <key>ITSAppUsesNonExemptEncryption</key><false/>
                         <key>NSLocalNetworkUsageDescription</key>
                         <string>Connect to your Sparrow music server on the local network.</string>
                     """.trimIndent()
                 }
-                if (macHost) iconFile.set(layout.file(generateMacIcon.map { macIcon.get().asFile }))
+                if (macHost) iconFile.set(generateMacIcon.map { macIcons.get().file("Sparrow.icns") })
             }
         }
     }
