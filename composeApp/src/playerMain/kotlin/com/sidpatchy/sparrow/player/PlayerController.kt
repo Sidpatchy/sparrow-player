@@ -484,7 +484,6 @@ class PlayerController(
                     home.skipPreparation,
                     music.preferences.pauseTransfers,
                     music.preferences.unmeteredOnly,
-                    music.library.sets,
                     music.retry,
                     profile?.downloadRole,
                 )
@@ -493,8 +492,10 @@ class PlayerController(
                     val conn = client
                     if (activeSession != null && conn != null) {
                         // Finish the current file before reconsidering queue edits or cursor changes.
-                        snapshotFlow { Triple(queue to index, music.library.radioReserve to music.library.mixes, position / 60_000) }
-                            .conflate().collect { (selection, reserve) ->
+                        snapshotFlow {
+                            Triple(queue to index, music.library.radioReserve to music.library.mixes,
+                                position / 60_000 to music.library.sets)
+                        }.conflate().collect { (selection, reserve, window) ->
                             val (entries, cursor) = selection
                             music.reconcile(
                                 conn,
@@ -511,7 +512,8 @@ class PlayerController(
                                 waveforms = "sparrowExperience" in capabilities,
                                 positionMs = position,
                                 skippedMixes = home.skipPreparation,
-                            ) { queue === entries && index == cursor && music.library.radioReserve == reserve.first &&
+                            ) { queue === entries && index == cursor && music.library.sets == window.second &&
+                                music.library.radioReserve == reserve.first &&
                                 music.library.mixes == reserve.second }
                         }
                     }

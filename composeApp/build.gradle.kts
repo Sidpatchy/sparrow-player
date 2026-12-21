@@ -168,6 +168,8 @@ kotlin {
         iosMain.get().kotlin.srcDir("src/applePlaybackMain/kotlin")
         listOf(getByName("desktopMain"), androidMain.get(), iosMain.get()).forEach {
             it.kotlin.srcDir("src/composeInputMain/kotlin")
+            it.kotlin.srcDir("src/nativeTransferMain/kotlin")
+            it.dependencies { implementation("com.squareup.okio:okio:3.17.0") }
         }
         listOf(getByName("desktopMain"), wasmJsMain.get()).forEach {
             it.kotlin.srcDir("src/skiaBackdropMain/kotlin")
@@ -176,7 +178,6 @@ kotlin {
             it.kotlin.srcDir("src/mobileMain/kotlin")
             it.kotlin.srcDir("src/mobileStorageMain/kotlin")
             it.dependencies {
-                implementation("com.squareup.okio:okio:3.17.0")
                 implementation("io.github.vinceglb:filekit-dialogs:0.17.1")
             }
         }

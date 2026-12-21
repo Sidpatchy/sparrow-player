@@ -105,7 +105,7 @@ globalThis.sparrowOffline = (() => {
       });
     },
     unlockCatalog(key) { locks.get(key)?.(); locks.delete(key); },
-    async save(key, url, bearer) {
+    async save(key, url, bearer, onProgress) {
       const controller = new AbortController();
       pending.set(key, controller);
       let timer;
@@ -117,16 +117,19 @@ globalThis.sparrowOffline = (() => {
         progress();
         const response = await fetch(url, {
           headers: bearer ? {Authorization: `Bearer ${bearer}`} : {},
-          signal: controller.signal, cache: "no-store", priority: "low"
+          signal: controller.signal, cache: "no-store", priority: onProgress ? "auto" : "low"
         });
         if (response.status === 429) {
           const seconds = Number.parseInt(response.headers.get("Retry-After"), 10);
           return -Math.max(1, Math.min(60, Number.isFinite(seconds) ? seconds : 5));
         }
         const type = response.headers.get("content-type") || "";
-        if (!response.ok || !/^(audio\/|application\/(ogg|octet-stream))/.test(type))
+        if (response.status !== 200 || !/^(audio\/|application\/(ogg|octet-stream))/.test(type))
           throw new Error("Download failed");
         progress();
+        const length = Number(response.headers.get("content-length"));
+        let received = 0;
+        onProgress?.(received, length);
         const reader = response.body.getReader();
         const chunks = [];
         try {
@@ -135,11 +138,12 @@ globalThis.sparrowOffline = (() => {
             if (done) break;
             progress();
             chunks.push(value);
+            received += value.byteLength;
+            onProgress?.(received, length);
           }
         } finally { reader.releaseLock(); }
         clearTimeout(timer);
         const blob = new Blob(chunks, {type});
-        const length = Number(response.headers.get("content-length"));
         if (!blob.size || (length && length !== blob.size)) throw new Error("Incomplete download");
         const cache = await storage();
         controller.signal.throwIfAborted();

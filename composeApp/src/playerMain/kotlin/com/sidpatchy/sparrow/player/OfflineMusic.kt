@@ -126,6 +126,8 @@ internal data class LocalCopy(
 
 internal data class CachedSource(val path: String, val quality: DownloadQuality)
 
+internal data class DownloadProgress(val track: Track, val bytes: Long = 0, val total: Long? = null)
+
 @Serializable internal data class LocalListen(val track: String, val started: Long)
 
 @Serializable
@@ -188,7 +190,10 @@ internal data class SavedMedia(
 internal expect object MediaFiles {
     fun available(): Boolean
 
-    suspend fun fetch(key: String, client: OpenSubsonicClient, url: String): Long
+    // Only explicit downloads retain partial files and report byte progress.
+    suspend fun fetch(key: String, client: OpenSubsonicClient, url: String, progress: ((Long, Long?) -> Unit)? = null): Long
+
+    suspend fun discardPartial(key: String)
 
     suspend fun source(key: String): String?
 
@@ -233,6 +238,17 @@ internal class OfflineMusic(
     var status by mutableStateOf("")
         private set
 
+    var downloading by mutableStateOf<DownloadProgress?>(null)
+        private set
+    val failedDownloads = mutableStateMapOf<String, Int>()
+
+    // A track shared by multiple sets is stored once, at the most recently requested quality.
+    fun downloadTargets(encoded: Boolean): Map<String, DownloadQuality> = buildMap {
+        for (set in library.sets) for (track in set.tracks) {
+            put(track.id, if (encoded) set.quality.playableOnDevice(track, supportsOggOpus) else DownloadQuality("original"))
+        }
+    }
+
     var retry by mutableIntStateOf(0)
         private set
 
@@ -246,6 +262,7 @@ internal class OfflineMusic(
     suspend fun open(identity: SavedConnection) {
         owner = identity
         restrictedLyrics.clear()
+        failedDownloads.clear()
         retryDelayMs = 3_000L
         deferredUntil = null
         library = store?.media(identity) ?: SavedMedia()
@@ -289,9 +306,19 @@ internal class OfflineMusic(
         try {
             val identity = owner ?: return@launch
             val oldCovers = library.pinnedCovers
+            val previous = downloadTargets(encoded = true)
             update { it.copy(sets = change(it.sets)) }
-            if (owner == identity)
+            if (owner == identity) {
+                val current = downloadTargets(encoded = true)
+                // Preempt a cache transfer, but finish a requested song if it is still wanted.
+                val active = downloading?.track?.id
+                if (active == null || current[active] != previous[active]) retry()
+                for ((id, quality) in previous) if (current[id] != quality) {
+                    failedDownloads.remove(id)
+                    if (library.copies[id]?.quality != quality) MediaFiles.discardPartial(key(identity, id, quality))
+                }
                 for (id in oldCovers - library.pinnedCovers) store?.removeArtwork(identity, id)
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -361,6 +388,11 @@ internal class OfflineMusic(
 
     fun retry() {
         retry++
+    }
+
+    fun retryDownloads() {
+        failedDownloads.clear()
+        retry()
     }
 
     fun markPlayed(trackId: String) {
@@ -549,6 +581,42 @@ internal class OfflineMusic(
         }
     }
 
+    private suspend fun fetchPinned(
+        client: OpenSubsonicClient, track: Track, quality: DownloadQuality, fileKey: String, url: String, encoded: Boolean,
+    ): Long {
+        downloading = DownloadProgress(track)
+        var last = TimeSource.Monotonic.markNow()
+        var receivedBytes = false
+        try {
+            return MediaFiles.fetch(fileKey, client, url) { bytes, total ->
+                if (!receivedBytes || bytes == total || last.elapsedNow().inWholeMilliseconds >= 150) {
+                    downloading = DownloadProgress(track, bytes, total)
+                    receivedBytes = bytes > 0
+                    last = TimeSource.Monotonic.markNow()
+                }
+            }
+        } finally {
+            downloading = null
+            if (!currentCoroutineContext().isActive && downloadTargets(encoded)[track.id] != quality) {
+                withContext(NonCancellable) { MediaFiles.discardPartial(fileKey) }
+            }
+        }
+    }
+
+    private suspend fun sendListens(client: OpenSubsonicClient) {
+        for (listen in library.listens) {
+            try {
+                val sent = withTimeoutOrNull(2500) { client.scrobble(listen.track, listen.started); true }
+                if (sent != true) break
+                update { it.copy(listens = it.listens - listen) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                break
+            }
+        }
+    }
+
     suspend fun reconcile(
         client: OpenSubsonicClient,
         queue: List<Track>,
@@ -569,18 +637,12 @@ internal class OfflineMusic(
         val identity = owner ?: return
         worker = currentCoroutineContext()[Job]
         try {
-            if (!offline)
-                for (listen in library.listens) {
-                    try {
-                        val sent = withTimeoutOrNull(2500) { client.scrobble(listen.track, listen.started); true }
-                        if (sent != true) break
-                        update { it.copy(listens = it.listens - listen) }
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (_: Exception) {
-                        break
-                    }
-                }
+            val pins = downloadTargets(encoded)
+            val pending = pins.filter { (id, quality) -> library.copies[id]?.quality != quality }
+            failedDownloads.keys.retainAll(pending.keys)
+            val prioritizeDownloads = pending.isNotEmpty() && allowed && !preferences.pauseTransfers &&
+                !deferTransfers && MediaFiles.available()
+            if (!offline && !prioritizeDownloads) sendListens(client)
             if (!offline && !allowed) {
                 status = "Download permission required"
                 return
@@ -591,9 +653,8 @@ internal class OfflineMusic(
             }
             val prefs = preferences
             val wanted = linkedMapOf<String, Pair<Track, DownloadQuality>>()
-            val pinned = library.sets.flatMap { set -> set.tracks.map { it to set.quality } }
-            for ((track, quality) in pinned)
-                wanted[track.id] = track to if (encoded) quality.playableOnDevice(track, supportsOggOpus) else quality
+            for (set in library.sets) for (track in set.tracks)
+                wanted[track.id] = track to pins.getValue(track.id)
             var left = prefs.cacheMiB * 1024L * 1024
             val currentId = queue.getOrNull(index)?.id
             val upcoming = queue.drop(index.coerceAtLeast(0))
@@ -636,22 +697,23 @@ internal class OfflineMusic(
                 }
                 deferredUntil = null
             }
-            val pinnedIds = pinned.mapTo(mutableSetOf()) { it.first.id }
-            // Cover the next transition first, then make a cold restart on the current track possible.
+            val pinnedIds = pins.keys
+            // Drain explicit requests before speculative audio. A broken file must
+            // never keep the rest of its album or a later playlist from downloading.
             val queueIds = nearby.map(Track::id)
             val nextId = upcoming.getOrNull(1)?.id
             val first = if (streaming) listOfNotNull(nextId, currentId) else emptyList()
-            val transferOrder = (first + queueIds + wanted.keys).distinct()
-            for (id in transferOrder) {
-                if (!isCurrentWindow()) return
-                val (track, quality) = wanted[id] ?: continue
+            var consecutiveFailures = 0
+            suspend fun transfer(id: String): Boolean {
+                if (!isCurrentWindow()) return false
+                val (track, quality) = wanted[id] ?: return true
                 val old = library.copies[id]
-                if (old?.quality == quality) continue
+                if (old?.quality == quality || (failedDownloads[id] ?: 0) >= 3) return true
                 if (prefs.unmeteredOnly && MediaFiles.metered()) {
                     status = "Waiting for an unmetered connection"
                     delay(5_000)
                     retry()
-                    return
+                    return false
                 }
                 status =
                     if (id in pinnedIds) "Downloading ${track.title}" else "Caching ${track.title}"
@@ -663,9 +725,22 @@ internal class OfflineMusic(
                     else SparrowClient(client).downloadUrl(id, quality.format, quality.kbps)
                 val fileKey = key(identity, id, quality)
                 val transfer = if (id in pinnedIds) "Pinned download" else "Queue cache download"
-                val size = debugLog.track(transfer, { "saved $it bytes" }) {
-                    MediaFiles.fetch(fileKey, client, url)
+                val size = try {
+                    debugLog.track(transfer, { "saved $it bytes" }) {
+                        if (id in pinnedIds) fetchPinned(client, track, quality, fileKey, url, encoded)
+                        else MediaFiles.fetch(fileKey, client, url)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (e is TransferDeferred || id !in pinnedIds) throw e
+                    failedDownloads[id] = (failedDownloads[id] ?: 0) + 1
+                    // Back off during a wider outage rather than firing a request for every track.
+                    if (++consecutiveFailures >= 3) throw e
+                    return true
                 }
+                consecutiveFailures = 0
+                failedDownloads.remove(id)
                 retryDelayMs = 3_000L
                 // A completed transfer is useful on the next queue too. Finish committing it
                 // even if the cursor moved while it was in flight.
@@ -681,7 +756,19 @@ internal class OfflineMusic(
                         if (old != null) MediaFiles.remove(key(identity, id, old.quality))
                     }
                 }
+                return true
             }
+            var downloads = pending.keys.sortedBy { failedDownloads[it] ?: 0 }
+            while (downloads.isNotEmpty()) {
+                for (id in downloads) if (!transfer(id)) return
+                downloads = failedDownloads.filterValues { it < 3 }.keys.toList()
+                if (downloads.isNotEmpty()) {
+                    val seconds = if (downloads.any { failedDownloads[it] == 1 }) 3 else 6
+                    status = "Download interrupted. Retrying in $seconds seconds."
+                    delay(seconds * 1_000L)
+                }
+            }
+            if (prioritizeDownloads) sendListens(client)
             for (cover in library.pinnedCovers) {
                 if (!isCurrentWindow()) return
                 try {
@@ -700,6 +787,7 @@ internal class OfflineMusic(
                     // Artwork is optional; the downloaded audio is already usable.
                 }
             }
+            for (id in (first + queueIds).distinct()) if (id !in pinnedIds && !transfer(id)) return
             val cachedTracks = nearby.mapNotNull { library.copies[it.id]?.track }
             if (prefs.artworkCacheMiB > 0) for (cover in cachedTracks.mapNotNull(Track::coverArt).distinct()) {
                 if (!isCurrentWindow() || prefs.unmeteredOnly && MediaFiles.metered()) return
@@ -755,13 +843,15 @@ internal class OfflineMusic(
                     }
                 }
             }
-            status = "Up to date"
+            status = if (failedDownloads.isEmpty()) "Up to date" else "Some downloads need a retry"
         } catch (e: CancellationException) {
             throw e
         } catch (failure: Exception) {
             val deferred = failure as? TransferDeferred
-            val wait = maxOf(retryDelayMs, deferred?.retryAfterMs ?: 0)
-            retryDelayMs = (wait * 2).coerceAtMost(60_000)
+            // Retry-After already specifies the host's backoff. Do not compound it
+            // with the exponential delay used for network failures.
+            val wait = deferred?.retryAfterMs ?: retryDelayMs
+            if (deferred == null) retryDelayMs = (wait * 2).coerceAtMost(60_000)
             val delayMs = wait + if (deferred != null) Random.nextLong(1_000) else 0
             if (deferred != null) deferredUntil = TimeSource.Monotonic.markNow() + delayMs.milliseconds
             status = if (deferred != null) "Server is prioritizing other requests. Retrying in ${wait / 1000} seconds."
@@ -806,11 +896,14 @@ internal class OfflineMusic(
         worker?.cancelAndJoin()
         val identity = owner
         if (clear && identity != null) {
+            for ((id, quality) in downloadTargets(encoded = true))
+                if (library.copies[id]?.quality != quality) MediaFiles.discardPartial(key(identity, id, quality))
             for ((id, copy) in library.copies) MediaFiles.remove(key(identity, id, copy.quality))
             for (cover in library.pinnedCovers) store?.removeArtwork(identity, cover)
             update { SavedMedia() }
         }
         owner = null
+        failedDownloads.clear()
         library = SavedMedia()
         status = ""
     }

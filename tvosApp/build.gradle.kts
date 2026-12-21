@@ -34,6 +34,7 @@ kotlin {
         tvosMain {
             kotlin.srcDir(shared.dir("applePlaybackMain/kotlin"))
             kotlin.srcDir(shared.dir("mobileStorageMain/kotlin"))
+            kotlin.srcDir(shared.dir("nativeTransferMain/kotlin"))
             dependencies {
                 implementation("com.squareup.okio:okio:3.17.0")
                 implementation("com.russhwolf:multiplatform-settings:1.3.0")

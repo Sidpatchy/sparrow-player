@@ -10,7 +10,7 @@ import kotlinx.coroutines.await
 private external object BrowserFiles {
     fun available(): Boolean
 
-    fun save(key: String, url: String, bearer: String): Promise<JsNumber>
+    fun save(key: String, url: String, bearer: String, progress: ((Double, Double) -> Unit)?): Promise<JsNumber>
 
     fun abort(key: String)
 
@@ -26,12 +26,17 @@ private external object BrowserFiles {
 internal actual object MediaFiles {
     actual fun available() = BrowserFiles.available()
 
-    actual suspend fun fetch(key: String, client: OpenSubsonicClient, url: String): Long {
+    actual suspend fun discardPartial(key: String) {}
+
+    actual suspend fun fetch(key: String, client: OpenSubsonicClient, url: String, progress: ((Long, Long?) -> Unit)?): Long {
         try {
             val size = BrowserFiles.save(
                     key,
                     url,
                     (client.credentials as? Credentials.Bearer)?.token.orEmpty(),
+                    if (progress == null) null else { count, total ->
+                        progress(count.toLong(), total.toLong().takeIf { it > 0 })
+                    },
                 )
                 .await()
                 .toDouble()

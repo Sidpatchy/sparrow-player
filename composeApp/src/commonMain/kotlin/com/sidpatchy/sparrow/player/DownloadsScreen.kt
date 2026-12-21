@@ -16,6 +16,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sidpatchy.sparrow.opensubsonic.Track
@@ -71,9 +72,26 @@ internal fun Choice(title: String, value: String, options: List<String>, detail:
 }
 
 private fun size(bytes: Long): String {
+    if (bytes < 1024) return "$bytes B"
     val mib = bytes / (1024.0 * 1024)
     if (mib >= 1024) return "${kotlin.math.round(mib / 102.4) / 10} GiB"
     return if (mib < 1) "${bytes / 1024} KiB" else "${mib.toInt()} MiB"
+}
+
+@Composable
+private fun ActiveDownload(progress: DownloadProgress) {
+    val total = progress.total
+    val bytes = progress.bytes
+    Text("Downloading ${progress.track.title}", fontWeight = FontWeight.Medium,
+        maxLines = 2, overflow = TextOverflow.Ellipsis)
+    if (total != null && total > 0) {
+        val fraction = (bytes.toFloat() / total).coerceIn(0f, 1f)
+        LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
+        Text("${size(bytes)} of ${size(total)} · ${(fraction * 100).toInt()}%", fontSize = 13.sp, color = Muted)
+    } else {
+        LinearProgressIndicator(Modifier.fillMaxWidth())
+        Text(if (bytes == 0L) "Preparing audio…" else "${size(bytes)} received", fontSize = 13.sp, color = Muted)
+    }
 }
 
 @Composable
@@ -134,12 +152,15 @@ internal fun DownloadSettings(c: PlayerController) {
     }
     SettingsGroup("TRANSFERS & NETWORK") {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(status, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-            if (status.startsWith("Caching ") || status.startsWith("Downloading "))
-                LinearProgressIndicator(Modifier.fillMaxWidth())
+            val active = music.downloading
+            if (active != null) ActiveDownload(active)
+            else {
+                Text(status, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                if (status.startsWith("Caching ")) LinearProgressIndicator(Modifier.fillMaxWidth())
+            }
             FlatButton(if (c.offline) "Reconnect" else "Retry transfers",
-                { if (c.offline) c.reconnect() else music.retry() },
-                Modifier.fillMaxWidth(), enabled = !prefs.pauseTransfers || c.offline)
+                { if (c.offline) c.reconnect() else music.retryDownloads() },
+                Modifier.fillMaxWidth(), enabled = !prefs.pauseTransfers && active == null || c.offline)
         }
         SettingsDivider()
         PreferenceToggle("Pause transfers", prefs.pauseTransfers,
@@ -251,6 +272,23 @@ internal fun DownloadSettings(c: PlayerController) {
 }
 
 @Composable
+private fun downloadTargets(c: PlayerController): Map<String, DownloadQuality> {
+    val encoded = "sparrowDownloadTranscoding" in c.capabilities
+    return remember(c.music.library.sets, encoded) { c.music.downloadTargets(encoded) }
+}
+
+@Composable
+private fun pendingDownloads(c: PlayerController, targets: Map<String, DownloadQuality>): Set<String> {
+    val copies = c.music.library.copies
+    return remember(targets, copies, c.offline) {
+        targets.filter { (id, quality) ->
+            val copy = copies[id]
+            copy == null || !c.offline && copy.quality != quality
+        }.keys
+    }
+}
+
+@Composable
 internal fun DownloadButton(
     c: PlayerController,
     id: String,
@@ -266,7 +304,15 @@ internal fun DownloadButton(
     var confirm by remember(id) { mutableStateOf(false) }
     if (!confirm) {
         val title = if (saved != null) "Manage download" else "Download"
-        val subtitle = (saved?.quality ?: quality).label
+        val subtitle = if (saved == null) quality.label else {
+            val pending = pendingDownloads(c, downloadTargets(c))
+            val ready = saved.tracks.count { it.id !in pending }
+            when {
+                saved.tracks.any { it.id in c.music.failedDownloads } -> "Needs retry"
+                ready < saved.tracks.size -> "$ready/${saved.tracks.size} ready · ${saved.quality.label}"
+                else -> "Downloaded · ${saved.quality.label}"
+            }
+        }
         if (inMenu)
             MenuAction(title, Res.drawable.ic_download, subtitle, next = true) { confirm = true }
         else SettingsRow(title, subtitle, Res.drawable.ic_download, { confirm = true })
@@ -309,8 +355,37 @@ internal fun DownloadButton(
 }
 
 @Composable
+private fun DownloadActivity(c: PlayerController, pending: Int, total: Int) {
+    val music = c.music
+    val paused = music.preferences.pauseTransfers
+    val active = music.downloading
+    val failed = music.failedDownloads.size
+    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("${total - pending} of $total saved at requested quality", color = Muted, fontSize = 13.sp)
+        when {
+            c.offline -> Text("Downloads will resume when connected.")
+            paused -> Text("Transfers paused")
+            active != null -> ActiveDownload(active)
+            failed < pending || music.failedDownloads.values.any { it < 3 } ->
+                Text(music.status.ifBlank { "Queued" })
+        }
+        if (failed > 0) Text(if (failed == 1) "1 track needs a retry" else "$failed tracks need a retry",
+            fontSize = 14.sp, color = Muted)
+        if (!c.offline) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlatButton(if (paused) "Resume transfers" else "Pause transfers", {
+                music.configure(music.preferences.copy(pauseTransfers = !paused))
+            })
+            if (failed > 0 && !paused && active == null)
+                FlatButton("Retry failed", music::retryDownloads, primary = true)
+        }
+    }
+}
+
+@Composable
 internal fun DownloadsPage(c: PlayerController) {
     val media = c.music.library
+    val targets = downloadTargets(c)
+    val pending = pendingDownloads(c, targets)
     var removing by remember { mutableStateOf<DownloadSet?>(null) }
     var confirmRemove by remember { mutableStateOf(false) }
     LazyColumn(
@@ -335,6 +410,7 @@ internal fun DownloadsPage(c: PlayerController) {
             }
             if (c.offline) FlatButton("Reconnect", c::reconnect)
         }
+        if (pending.isNotEmpty()) item { DownloadActivity(c, pending.size, targets.size) }
         if (media.copies.isNotEmpty()) item {
             Text("Available offline", fontSize = 18.sp)
             if (c.canResumeCachedQueue && !c.playing) {
@@ -363,6 +439,8 @@ internal fun DownloadsPage(c: PlayerController) {
             }
             items(sets, key = { it.id }) { set ->
                 val ready = media.ready(set)
+                val remaining = set.tracks.count { it.id in pending }
+                val failed = set.tracks.firstOrNull { it.id in c.music.failedDownloads }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -387,16 +465,19 @@ internal fun DownloadsPage(c: PlayerController) {
                                     color = Muted,
                                 )
                             Text(
-                                if (ready.size == set.tracks.size)
-                                    "${ready.size} ${if (ready.size == 1) "track" else "tracks"} · Downloaded"
-                                else "${ready.size}/${set.tracks.size} ready",
+                                when {
+                                    failed != null -> "Needs retry · ${failed.title}"
+                                    ready.size < set.tracks.size -> "${ready.size}/${set.tracks.size} ready"
+                                    remaining > 0 -> "Updating quality · $remaining remaining"
+                                    else -> "${ready.size} ${if (ready.size == 1) "track" else "tracks"} · Downloaded"
+                                },
                                 fontSize = 13.sp,
                                 color = Muted,
                             )
-                            if (ready.size < set.tracks.size)
+                            if (remaining > 0)
                                 LinearProgressIndicator(
                                     progress = {
-                                        ready.size.toFloat() / set.tracks.size.coerceAtLeast(1)
+                                        1f - remaining.toFloat() / set.tracks.size.coerceAtLeast(1)
                                     },
                                     modifier = Modifier.fillMaxWidth(),
                                 )

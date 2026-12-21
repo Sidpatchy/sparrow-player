@@ -13,6 +13,19 @@ async function check(engine, origin) {
     for (const name of ['offline.js', 'audio-timeline.js']) {
       await page.addScriptTag({path: path.join(__dirname, '../../composeApp/src/wasmJsMain/resources', name)});
     }
+    const download = await page.evaluate(async () => {
+      const progress = [];
+      const size = await sparrowOffline.save('download', '/audio', '', (count, total) => progress.push([count, total]));
+      const deferred = await sparrowOffline.save('download', '/busy', '');
+      const partial = await sparrowOffline.save('download', '/partial', '').then(() => true, () => false);
+      const url = await sparrowOffline.source('download');
+      const data = Array.from(new Uint8Array(await (await fetch(url)).arrayBuffer()));
+      URL.revokeObjectURL(url);
+      await sparrowOffline.remove('download');
+      return {size, start: progress[0], end: progress.at(-1), deferred, partial, data};
+    });
+    assert.deepEqual(download, {size: 4, start: [0, 4], end: [4, 4], deferred: -5,
+      partial: false, data: [1, 2, 3, 4]});
     await page.evaluate(async () => {
       // One second of silent mono PCM, no network audio and no playback gesture.
       const bytes = new Uint8Array(44 + 88200);
@@ -60,6 +73,11 @@ async function check(engine, origin) {
 }
 
 const server = http.createServer((req, res) => {
+  if (req.url === '/audio') return res.writeHead(200, {'Content-Type': 'audio/mpeg', 'Content-Length': 4})
+    .end(Buffer.from([1, 2, 3, 4]));
+  if (req.url === '/busy') return res.writeHead(429, {'Retry-After': '5'}).end();
+  if (req.url === '/partial') return res.writeHead(206, {'Content-Type': 'audio/mpeg', 'Content-Range': 'bytes 0-1/4'})
+    .end(Buffer.from([5, 6]));
   res.writeHead(200, {'Content-Type': 'text/html'}).end('<button>Play</button>');
 });
 server.listen(0, '127.0.0.1', async () => {

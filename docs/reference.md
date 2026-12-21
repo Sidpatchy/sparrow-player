@@ -364,11 +364,19 @@ tracks. Saved music and its artwork remain browsable from Library even offline;
 playlist order and repeated tracks are preserved. Temporary queue entries remain
 playable offline but do not appear in Downloads or offline Library.
 
+The top of **Downloads** shows the active song, bytes received and, when the
+server provides a file size, the percentage complete. **Pause transfers** and
+**Resume transfers** also control Smart Cache. If a track fails, the player
+continues with the others and automatically retries the failed track. After
+three failed attempts, use **Retry failed**. When replacing downloads, the
+previous copy stays playable until the new one is complete.
+
 **Settings → Downloads & Cache** sets download format,
 bitrate, upcoming listening time, storage budget and network preferences per device.
 Smart Cache defaults to four hours of upcoming music with a 2 GiB limit.
-The next transition and mix openers take priority. Shared tracks count once,
-and explicit downloads are separate. Accounts need the server's download role.
+Music you choose to download takes priority over Smart Cache. Within the cache,
+the next transition and mix openers take priority. Shared tracks count once.
+Accounts need the server's download role.
 Sparrow servers advertising `sparrowDownloadTranscoding` can provide Opus or MP3;
 other servers provide original files. The production web player caches its
 application shell on HTTPS or localhost. Clearing site data removes web downloads.
@@ -381,10 +389,12 @@ even when connected. Streaming quality applies on a cache miss; iOS requests
 MP3 instead of Ogg Opus. Other players prefer the requested stream when a
 cached copy does not meet the selected quality.
 
-Queue precaching fills upcoming tracks first while streaming, and pauses when
-the audio buffer falls low. Interrupted transfers retry with backoff; native
-downloads time out after 30 seconds without progress instead of 30 seconds
-total. Sustained playback stalls retry the current stream at its saved position.
+Transfers pause when the audio buffer falls low. Native apps resume interrupted
+downloads from the last saved byte when the server supports byte ranges and
+provides a strong file identifier (ETag). A changed file restarts from the
+beginning. Browsers restart incomplete tracks. Native downloads time out after
+30 seconds without progress. Sustained playback stalls retry the current stream
+at its saved position.
 Servers advertising `sparrowManagedDownloads` receive queue cache requests on
 their dedicated background endpoint. Queue caches and pinned downloads share
 the host's adaptive bandwidth budget; the player honors server retry delays
