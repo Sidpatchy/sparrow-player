@@ -211,6 +211,28 @@ queue management, seeking, sign-in and settings use the shared controller.
 iOS TestFlight currently runs in Jenkins. The dormant **iOS** GitHub workflow is
 retained for the optional `xtool` framework build.
 
+### iOS TestFlight icons
+
+Xcode builds use `iosApp/Sparrow.icon` directly. Linux `xcross` builds initially
+use `AppIcon.appiconset`. In the **Sparrow-iOS** Jenkins job, add this step after
+**Repair Unsigned IPA**, before archiving or signing, from the workspace root:
+
+```groovy
+sh 'python3 sparrow-player/iosApp/install-icon.py artifacts/Sparrow-unsigned.ipa'
+```
+
+This replaces the app's icon-only catalog, loose PNGs and primary icon entries
+with the iPhone and iPad outputs of Apple's `actool`. Jenkins verifies the
+source and output checksums before signing. If other asset sets are added,
+include them in the native compilation before replacing the catalog.
+
+When `Sparrow.icon` changes, download the **iOS icon** workflow's `ios-icon`
+artifact for that revision into `iosApp/CompiledIcon/` and commit the updated
+files. To regenerate locally on a Mac with Xcode 27.3, run
+`bash iosApp/compile-icon.sh build/ios-icon` with a fresh output directory.
+The workflow verifies separate default, dark and tinted renditions for both
+devices plus the Icon Composer layers. It has no signing or upload credentials.
+
 ## macOS
 
 Run `./gradlew :composeApp:createDistributable` on a Mac with JDK 25 and the
