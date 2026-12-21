@@ -236,11 +236,8 @@ fun PlayerScreen(
                         controller.music.preferences.backgroundSaturation,
                         drawBehindDock,
                         Modifier.fillMaxSize().onPreviewKeyEvent { event ->
-                            if (expanded && !sheetOpen && !controller.dialogOpen && controller.error == null &&
-                                event.key == Key.Escape && event.type == KeyEventType.KeyDown
-                            ) {
-                                expanded = false
-                                true
+                            if (event.key == Key.Escape && event.type == KeyEventType.KeyDown) {
+                                controller.collapsePlayerOnEscape()
                             } else if (event.key == Key.M && event.isShiftPressed && (event.isCtrlPressed || event.isMetaPressed) &&
                                 !sheetOpen && !controller.searchFocused && !controller.dialogOpen && !controller.shortcutBlocked) {
                                 if (event.type == KeyEventType.KeyUp) controller.instantPlay()

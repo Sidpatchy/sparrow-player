@@ -639,6 +639,13 @@ class PlayerController(
     internal var searchFocused = false
     internal var dialogOpen by mutableStateOf(false)
     internal var keyboardNavigation = false
+
+    internal fun collapsePlayerOnEscape(): Boolean {
+        if (!expanded || shortcutBlocked || dialogOpen || error != null) return false
+        expanded = false
+        return true
+    }
+
     internal val playbackShortcutEnabled: Boolean
         get() =
             (current != null || music.preferences.playWhenEmpty) &&

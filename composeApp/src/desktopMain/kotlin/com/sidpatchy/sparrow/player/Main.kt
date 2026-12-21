@@ -24,6 +24,17 @@ internal actual fun reducedMotion() =
     if (macDesktop) MacPlatform.available && MacPlatform.reduceMotion()
     else java.awt.Toolkit.getDefaultToolkit().getDesktopProperty("gnome.Gtk/EnableAnimations") == false
 
+internal fun PlayerController.handleDesktopKey(event: KeyEvent): Boolean {
+    // Opening Now Playing from Search can leave focus outside the player viewport.
+    if (event.keyCode == KeyEvent.VK_ESCAPE && event.id == KeyEvent.KEY_PRESSED)
+        return collapsePlayerOnEscape()
+    if (event.keyCode == KeyEvent.VK_TAB) keyboardNavigation = true
+    val space = event.keyCode == KeyEvent.VK_SPACE || event.id == KeyEvent.KEY_TYPED && event.keyChar == ' '
+    if (!space || !playbackShortcutEnabled || event.modifiersEx != 0) return false
+    if (event.id == KeyEvent.KEY_RELEASED) togglePlayback()
+    return true
+}
+
 fun main(args: Array<String>) = application {
     val theater = "--theater" in args
     val scope = rememberCoroutineScope()
@@ -116,18 +127,15 @@ fun main(args: Array<String>) = application {
                 TheaterScreen(controller, exit = closeWindow)
                 return@Window
             }
+            if (macDesktop && systemTitleBar) LaunchedEffect(window) {
+                // Show the window background through the native bar, keeping its controls and inset.
+                window.background = java.awt.Color.BLACK
+                window.rootPane.putClientProperty("apple.awt.transparentTitleBar", true)
+            }
             DisposableEffect(window, controller) {
                 val focus = KeyboardFocusManager.getCurrentKeyboardFocusManager()
                 val dispatcher = KeyEventDispatcher { event ->
-                    if (focus.focusedWindow != window) return@KeyEventDispatcher false
-                    if (event.keyCode == KeyEvent.VK_TAB) controller.keyboardNavigation = true
-                    val space =
-                        event.keyCode == KeyEvent.VK_SPACE ||
-                            event.id == KeyEvent.KEY_TYPED && event.keyChar == ' '
-                    if (space && controller.playbackShortcutEnabled && event.modifiersEx == 0) {
-                        if (event.id == KeyEvent.KEY_RELEASED) controller.togglePlayback()
-                        true
-                    } else false
+                    focus.focusedWindow == window && controller.handleDesktopKey(event)
                 }
                 focus.addKeyEventDispatcher(dispatcher)
                 onDispose { focus.removeKeyEventDispatcher(dispatcher) }

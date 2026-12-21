@@ -31,12 +31,16 @@ import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.use
 import com.sidpatchy.sparrow.opensubsonic.Artist
+import com.sidpatchy.sparrow.opensubsonic.Track
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.encodedPath
+import java.awt.Canvas
+import java.awt.event.KeyEvent
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineScope
@@ -48,6 +52,46 @@ import kotlinx.coroutines.yield
 
 @OptIn(ExperimentalComposeUiApi::class)
 class PlayerSwipeTest {
+    @Test
+    fun desktopEscapeWorksFromSearchAndLetsOverlaysHandleItFirst() = runBlocking {
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val audio = RecordingAudio()
+        val controller = PlayerController(scope, playerServer { _, _ -> null }, audio) {}
+        val source = Canvas()
+        fun key(code: Int, type: Int = KeyEvent.KEY_PRESSED) =
+            controller.handleDesktopKey(KeyEvent(source, type, 0L, 0, code, KeyEvent.CHAR_UNDEFINED))
+        try {
+            controller.login("https://example.test", "listener", "fixture", apiKey = true)
+            awaitSnapshot { !controller.busy }
+            controller.play(listOf(Track("one", "First", duration = 60))).join()
+            controller.searchFocused = true
+            controller.expanded = true
+            assertFalse(key(KeyEvent.VK_SPACE))
+            assertTrue(key(KeyEvent.VK_ESCAPE))
+            assertFalse(controller.expanded)
+            controller.searchFocused = false
+            controller.expanded = true
+            assertFalse(key(KeyEvent.VK_TAB))
+            assertTrue(controller.keyboardNavigation)
+            controller.shortcutBlocked = true
+            assertFalse(key(KeyEvent.VK_ESCAPE))
+            controller.shortcutBlocked = false
+            controller.dialogOpen = true
+            assertFalse(key(KeyEvent.VK_ESCAPE))
+            controller.dialogOpen = false
+            assertFalse(key(KeyEvent.VK_ESCAPE, KeyEvent.KEY_RELEASED))
+            assertTrue(controller.expanded)
+            assertTrue(key(KeyEvent.VK_ESCAPE))
+            assertFalse(controller.expanded)
+            assertFalse(key(KeyEvent.VK_ESCAPE))
+            assertTrue(controller.playing)
+            assertFalse(audio.playback.paused)
+        } finally {
+            controller.shutdown()
+            scope.cancel()
+        }
+    }
+
     private fun ImageComposeScene.swipe(start: Offset, end: Offset) {
         sendPointerEvent(PointerEventType.Press, start, type = PointerType.Touch)
         sendPointerEvent(PointerEventType.Move, (start + end) / 2f, type = PointerType.Touch)

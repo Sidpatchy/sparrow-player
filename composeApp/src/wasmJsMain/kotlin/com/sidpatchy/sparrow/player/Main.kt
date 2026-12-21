@@ -53,14 +53,11 @@ internal actual fun BrowserPlaybackShortcut(controller: PlayerController) {
                 if (
                     event.key == "Escape" &&
                         event.type == "keydown" &&
-                        controller.expanded &&
-                        !controller.shortcutBlocked &&
-                        !controller.dialogOpen &&
-                        !event.isComposing
+                        !event.isComposing &&
+                        controller.collapsePlayerOnEscape()
                 ) {
                     event.preventDefault()
                     event.stopPropagation()
-                    controller.expanded = false
                 }
                 if (
                     event.key == " " &&

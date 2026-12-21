@@ -69,6 +69,9 @@ or `--mix=release`. The macOS Dock menu offers the same actions while Sparrow
 is running. Installed web shortcuts use `#mix=default`, `#mix=comfort`
 and `#mix=release`; browser autoplay rules can require a Play gesture.
 
+On desktop and the web, press **Escape** to collapse Now Playing to the
+mini-player. Music keeps playing while you browse.
+
 When a live station has four minutes of audio left, the player requests more
 tracks based on their typical duration. During an outage, the player retries
 with increasing delays, up to one minute apart. If the current track ends
@@ -415,8 +418,9 @@ tries it first. Saving checks the server identity and signs in at the selected
 endpoint before changing the connection. Browser sessions stay on their original origin.
 
 **Settings → Appearance** controls background saturation, bottom tab labels,
-cover motion, artist release layout and grouping, and, on Linux, the system
-title bar. Artist pages default to a compact, newest-original-release-first
+cover motion, artist release layout and grouping, and the system title bar on
+desktop. On macOS, the title bar stays black in both light and dark mode.
+Artist pages default to a compact, newest-original-release-first
 discography, with optional large covers and release type sections.
 On desktop and iPad, **Settings → Appearance → Now Playing** selects a layout
 for this device: **Large artwork** (default), **Compact player + queue**, or

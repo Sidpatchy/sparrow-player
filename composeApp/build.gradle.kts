@@ -220,6 +220,8 @@ compose.desktop {
     application {
         mainClass = "com.sidpatchy.sparrow.player.MainKt"
         jvmArgs("--enable-native-access=ALL-UNNAMED")
+        // AWT chooses the native title and control colors before the first window opens.
+        if (macHost) jvmArgs("-Dapple.awt.application.appearance=NSAppearanceNameDarkAqua")
         nativeDistributions {
             packageName = "Sparrow"
             packageVersion = "0.1.0"
