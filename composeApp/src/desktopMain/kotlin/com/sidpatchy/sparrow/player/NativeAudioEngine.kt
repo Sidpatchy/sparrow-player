@@ -98,12 +98,22 @@ internal class NativeAudioEngine : QueuedAudioEngine {
         localSource: String?,
         format: String,
         bitrate: Int,
+    ) = start(client, track, positionMs, localSource, format, bitrate, paused = false)
+
+    private suspend fun start(
+        client: OpenSubsonicClient,
+        track: Track,
+        positionMs: Long,
+        localSource: String?,
+        format: String,
+        bitrate: Int,
+        paused: Boolean,
     ) {
         stop()
         val transcoded = localSource == null && format != "raw"
-        val offset = if (transcoded) positionMs / 1_000 * 1_000 else positionMs
-        val url = localSource ?: client.streamUrl(track.id, format, if (transcoded) offset / 1_000 else 0, bitrate)
-        val input = Input(client, track, localSource, url, format, bitrate, offset)
+        val seconds = if (transcoded) positionMs / 1_000 else 0L
+        val url = localSource ?: client.streamUrl(track.id, format, seconds, bitrate)
+        val input = Input(client, track, localSource, url, format, bitrate, positionMs)
         withContext(Dispatchers.IO) {
             val decoder = openDecoder(input)
             var line: SourceDataLine? = null
@@ -113,15 +123,19 @@ internal class NativeAudioEngine : QueuedAudioEngine {
                     decoder.setSampleFormat(AV_SAMPLE_FMT_S16)
                     output = AudioFormat(output.sampleRate, 16, output.channels, true, false)
                 }
-                if (positionMs > 0 && !transcoded) decoder.setAudioTimestamp(positionMs * 1_000)
+                // The server seeks in whole seconds; FFmpeg seeks to codec frames.
+                // Align the first audible sample to the millisecond used by the lyric clock.
+                val startUs = if (transcoded) seconds * 1_000_000 else seekStartUs(decoder, positionMs)
+                val trimFrames = ((positionMs * 1_000 - startUs).coerceAtLeast(0) * decoder.sampleRate + 500_000) / 1_000_000
                 line = AudioSystem.getSourceDataLine(output)
                 if (localSource == null) line.open(output, (output.frameRate * 2).toInt() * output.frameSize)
                 else line.open(output)
-                line.start()
-                val playing = Session(line, input)
+                if (!paused) line.start()
+                val playing = Session(line, input.copy(offset = maxOf(positionMs, startUs / 1_000)))
+                playing.paused = paused
                 session = playing
                 playing.worker = Thread.ofPlatform().name("sparrow-audio").daemon(true).unstarted {
-                    pump(playing, decoder)
+                    pump(playing, decoder, trimFrames)
                 }
                 playing.worker.start()
             } catch (failure: Exception) {
@@ -130,6 +144,17 @@ internal class NativeAudioEngine : QueuedAudioEngine {
                 throw IllegalStateException("Unable to open the audio stream or audio device", failure)
             }
         }
+    }
+
+    private fun seekStartUs(decoder: FFmpegFrameGrabber, positionMs: Long): Long {
+        // Seek slightly early: the nearest decoded block can start after the target.
+        if (positionMs <= 250) return 0
+        decoder.setAudioTimestamp((positionMs - 250) * 1_000)
+        val stream = decoder.formatContext.streams(decoder.audioStream)
+        // JavaCV includes the stream's start timestamp (e.g. MP3 encoder delay) in its PTS.
+        val origin = if (stream.start_time() == AV_NOPTS_VALUE) 0L
+            else (stream.start_time() * av_q2d(stream.time_base()) * 1_000_000).toLong()
+        return (decoder.timestamp - origin).coerceAtLeast(0)
     }
 
     private fun openDecoder(input: Input, output: AudioFormat? = null): FFmpegFrameGrabber {
@@ -236,14 +261,20 @@ internal class NativeAudioEngine : QueuedAudioEngine {
         }
     }
 
-    private fun pump(playing: Session, first: FFmpegFrameGrabber) {
+    private fun pump(playing: Session, first: FFmpegFrameGrabber, trimFrames: Long) {
         var decoder = first
+        var skip = trimFrames * playing.frameSize
         val tail = PcmBuffer()
         try {
             while (!playing.stopping) {
                 val chunk = readPcm(decoder)
                 if (chunk != null) {
-                    tail.add(chunk)
+                    if (skip >= chunk.size) {
+                        skip -= chunk.size
+                        continue
+                    }
+                    tail.add(if (skip == 0L) chunk else chunk.copyOfRange(skip.toInt(), chunk.size))
+                    skip = 0
                     val reserve = synchronized(playing.monitor) { playing.prepared?.request?.fadeMs ?: 0L }
                     write(playing, tail, (tail.size - playing.bytesFor(reserve)).coerceAtLeast(0))
                     continue
@@ -265,6 +296,7 @@ internal class NativeAudioEngine : QueuedAudioEngine {
 
                 val outgoingDecoder = decoder
                 decoder = next.decoder
+                skip = 0
                 Thread.ofVirtual().start { runCatching { outgoingDecoder.close() } }
                 val overlap = minOf(tail.size, next.head.size, playing.bytesFor(next.request.fadeMs))
                 write(playing, tail, tail.size - overlap)
@@ -323,8 +355,7 @@ internal class NativeAudioEngine : QueuedAudioEngine {
     override suspend fun seek(positionMs: Long) {
         val playing = session ?: return
         val input = playing.segment.input
-        load(input.client, input.track, positionMs, input.local, input.format, input.bitrate)
-        if (playing.paused) pause(true)
+        start(input.client, input.track, positionMs, input.local, input.format, input.bitrate, playing.paused)
     }
 
     override suspend fun volume(value: Int) {

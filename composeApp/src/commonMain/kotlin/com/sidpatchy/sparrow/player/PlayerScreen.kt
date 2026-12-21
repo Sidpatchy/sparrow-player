@@ -2583,7 +2583,7 @@ private fun Waveform(c: PlayerController, t: Track, peaks: List<Float>) {
             },
             onValueChangeFinished = {
                 drag.value?.let { target ->
-                    val position = (target.toDouble() * length / 1000).roundToLong() * 1000
+                    val position = (target.toDouble() * length).roundToLong()
                     val seek = c.seek(position.coerceIn(0, length))
                     finishSeek = scope.launch {
                         seek.join()

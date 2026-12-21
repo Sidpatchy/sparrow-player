@@ -5,11 +5,13 @@ package com.sidpatchy.sparrow.player
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.ImageComposeScene
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.use
 import com.sidpatchy.sparrow.opensubsonic.Album
+import com.sidpatchy.sparrow.opensubsonic.Track
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.*
 import kotlin.coroutines.coroutineContext
@@ -391,6 +393,75 @@ class TheaterTest {
                 scene.press(Key.Enter)
                 scene.expectFocus("Pause")
             }
+        }
+    }
+
+    @Test
+    fun lyricsFollowTheRestoredClockAndScrubsInBothDirections() = runBlocking {
+        fun server() = playerServer { _, method ->
+            when (method) {
+                "getOpenSubsonicExtensions" -> respond("""{"subsonic-response":{"status":"ok","openSubsonicExtensions":[
+                    {"name":"songLyrics","versions":[1,2]}]}}""")
+                "getLyricsBySongId" -> {
+                    val lines = (0..60).joinToString { """{"start":${it * 1000},"value":"Line $it"}""" }
+                    respond("""{"subsonic-response":{"status":"ok","lyricsList":{"structuredLyrics":[
+                        {"lang":"en","synced":true,"offset":200,"line":[$lines]}]}}}""")
+                }
+                else -> null
+            }
+        }
+        val store = memoryStore(theater = true)
+        val initial = CoroutineScope(coroutineContext + SupervisorJob())
+        val first = PlayerController(initial, server(), RecordingAudio()) {}
+        try {
+            first.attachPersistence(store)
+            first.login("https://example.test", "listener", "test", true)
+            awaitSnapshot { !first.busy }
+            first.play(listOf(Track("one", "First", duration = 61))).join()
+            first.togglePlayback().join()
+            first.seek(32_875).join()
+            first.shutdown()
+        } finally {
+            initial.cancel()
+        }
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val c = PlayerController(scope, server(), RecordingAudio()) {}
+        try {
+            c.attachPersistence(store)
+            c.restoreLastSession()
+            awaitSnapshot { !c.busy && c.current != null }
+            assertEquals(32_875L, c.position)
+            ImageComposeScene(800, 450) {
+                LyricsPanel(c, requireNotNull(c.client), "one", Modifier, remote = true)
+            }.use { scene ->
+                suspend fun expectLine(n: Int) {
+                    scene.frames()
+                    val selected = scene.nodes().filter { it.config.getOrNull(SemanticsProperties.Selected) == true }
+                    assertTrue(selected.any { "Line $n" in it.labels() }, "Expected $n, got ${selected.map { it.labels() }}")
+                }
+                withTimeout(5000) {
+                    while (scene.nodes().none { "Line 33" in it.labels() }) scene.frames()
+                }
+                expectLine(33)
+                val row = scene.nodes().first { "Line 34" in it.labels() }
+                assertTrue(row.config[SemanticsActions.RequestFocus].action!!.invoke())
+                scene.frames()
+                assertTrue(scene.nodes().any { "Follow playback" in it.labels() })
+                c.togglePlayback().join()
+                c.seek(5_950).join()
+                expectLine(6)
+                assertFalse(scene.nodes().any { "Follow playback" in it.labels() })
+                c.seek(42_250).join()
+                expectLine(42)
+                c.togglePlayback().join()
+                c.seek(12_799).join()
+                expectLine(12)
+                c.seek(12_800).join()
+                expectLine(13)
+            }
+        } finally {
+            c.shutdown()
+            scope.cancel()
         }
     }
 

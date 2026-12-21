@@ -684,6 +684,9 @@ class PlayerController(
 
     internal var playbackClock by mutableStateOf(PlaybackClock())
         private set
+    // An explicit seek ends lyric browsing; pause, buffering and resume do not.
+    internal var seekRevision by mutableLongStateOf(0L)
+        private set
 
     private fun updatePlaybackClock(running: Boolean = false, discontinuity: Boolean = true) {
         if (!running && !discontinuity && !playbackClock.running && playbackClock.positionMs == position) return
@@ -3621,17 +3624,22 @@ class PlayerController(
             deferTransfers = true
             steadyPlaybackMs = 0
         }
-        position = ms.coerceIn(0, (current?.duration ?: 0) * 1000L)
-        updatePlaybackClock()
+        val target = ms.coerceIn(0, (current?.duration ?: 0) * 1000L)
         if (loaded) {
+            // Freeze the displayed cursor until the engine confirms its new position.
+            updatePlaybackClock()
             queuedEngine?.prepareNext(null)
             queuedAudio = null
-            audio.seek(position)
+            audio.seek(target)
             val state = audio.state()
-            listeningPass?.seek(position, state)
+            listeningPass?.seek(target, state)
             position = state.positionMs.coerceAtLeast(0)
             updatePlaybackClock(playing && !state.buffering && !state.paused && !state.ended)
+        } else {
+            position = target
+            updatePlaybackClock()
         }
+        seekRevision++
         requestQueueSave()
     }
 

@@ -15,6 +15,37 @@ import kotlinx.coroutines.*
  */
 class PlaybackIntegrationTest {
     @Test
+    fun restoredAndScrubbedAudioEndAtTheSameClockPosition() = runBlocking<Unit> {
+        val fixture = System.getenv("SPARROW_TRANSITION_FIXTURE") ?: return@runBlocking
+        val file = File(fixture, "out.wav")
+        val engine = NativeAudioEngine()
+        desktopHttpClient().use { http ->
+            val client = OpenSubsonicClient("https://audio.example", http, Credentials.ApiKey("fixture"))
+            val track = Track("song", "Song", duration = 3)
+            suspend fun checkEnd() {
+                withTimeout(5000) { while (!engine.state().ended) delay(20) }
+                val end = engine.state().positionMs
+                assertTrue(end in 2998L..3001L, "Last sample was reported at $end ms")
+            }
+            try {
+                engine.volume(0)
+                engine.load(client, track, 1537, file.path)
+                checkEnd()
+                engine.load(client, track, 0, file.path)
+                engine.pause(true)
+                engine.seek(2173)
+                engine.seek(1011)
+                assertTrue(engine.state().paused)
+                assertEquals(1011L, engine.state().positionMs)
+                engine.pause(false)
+                checkEnd()
+            } finally {
+                engine.close()
+            }
+        }
+    }
+
+    @Test
     fun droppedOriginalStreamResumesAtTheMissingByte() = runBlocking<Unit> {
         val fixture = System.getenv("SPARROW_TRANSITION_FIXTURE") ?: return@runBlocking
         val audio = File(fixture, "out.wav").readBytes()
@@ -89,6 +120,12 @@ class PlaybackIntegrationTest {
             awaitSnapshot { c.index == 0 && c.position > 3500 }
             awaitSnapshot { c.index == 1 }
             assertEquals(listOf(0L, 3L), requests.filter { it.first == "first" }.map { it.second })
+            c.togglePlayback().join()
+            c.seek(875).join()
+            assertEquals(875L, c.playbackClock.positionMs)
+            c.togglePlayback().join()
+            awaitSnapshot { !c.playing }
+            assertNull(c.error)
         } finally {
             scope.cancel()
             engine.close()

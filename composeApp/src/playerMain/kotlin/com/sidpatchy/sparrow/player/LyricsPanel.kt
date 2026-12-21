@@ -123,7 +123,8 @@ internal fun LyricsPanel(
     }
     var extra by remember(result) { mutableStateOf<StructuredLyrics?>(null) }
     val timeline = remember(main, extra) { main?.let { lyricTimeline(it, extra) } }
-    var following by remember(main) { mutableStateOf(true) }
+    val seekRevision = controller.seekRevision
+    var following by remember(main, seekRevision) { mutableStateOf(true) }
     val palette = LocalPalette.current
     val backdrop = remember(palette) {
         Brush.verticalGradient(listOf(palette.mini.copy(alpha = .36f), Color.Black.copy(alpha = .19f),
@@ -168,10 +169,7 @@ internal fun LyricsPanel(
             }
             val position = if (timeline.synced) rememberPlaybackPosition(controller) else remember { mutableStateOf(0.0) }
             LyricLines(timeline, position, main.offset + adjustment, following, reducedMotion(), result.sparrowCredits,
-                Modifier.weight(1f), { following = false }, { start ->
-                    following = true
-                    controller.seek(start)
-                }, remote)
+                Modifier.weight(1f), { following = false }, { controller.seek(it) }, remote, seekRevision)
         } else {
             Box(Modifier.fillMaxSize().padding(12.dp), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -206,6 +204,7 @@ internal fun LyricLines(
     browse: () -> Unit,
     seek: (Long) -> Unit,
     remote: Boolean = false,
+    seekRevision: Long = 0,
 ) = key(timeline) {
     val list = rememberLazyListState()
     val active by remember(position, offset) {
@@ -224,11 +223,14 @@ internal fun LyricLines(
         }
     }
     val height by remember { derivedStateOf { list.layoutInfo.viewportSize.height } }
-    LaunchedEffect(target, following, height, reduceMotion) {
+    var alignedSeek by remember { mutableLongStateOf(-1L) }
+    LaunchedEffect(target, following, height, reduceMotion, seekRevision) {
         if (!timeline.synced || !following || height == 0) return@LaunchedEffect
         val item = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == target }
-        if (reduceMotion || item == null || abs(item.offset) > height * .8f) list.scrollToItem(target)
+        if (alignedSeek != seekRevision || reduceMotion || item == null || abs(item.offset) > height * .8f)
+            list.scrollToItem(target)
         else if (item.offset != 0) list.animateScrollBy(item.offset.toFloat(), tween(425))
+        alignedSeek = seekRevision
     }
     BoxWithConstraints(modifier.fillMaxWidth()) {
         val narrow = maxWidth < 310.dp

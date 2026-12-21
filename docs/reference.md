@@ -339,7 +339,7 @@ instrumental breaks. With reduced motion enabled, the active lines stay
 highlighted and the view moves directly to them. Plain lyrics scroll manually.
 
 - Tap a timed line to jump to it. Scroll to browse, then tap **Follow playback**
-  to return to the current line.
+  to return to the current line. Seeking in the song also resumes following.
 - Open **Lyrics options** to show a translation or pronunciation when available.
   **Adjust timing** moves the highlight earlier or later in 100 ms steps.
 - **Automatic** prefers the library copy. Choose another source to compare
