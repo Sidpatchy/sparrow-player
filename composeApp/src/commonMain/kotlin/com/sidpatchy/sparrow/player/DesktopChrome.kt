@@ -101,6 +101,7 @@ internal class ContextSheetRequest(
     val footer: @Composable (() -> Unit)?,
     val expanded: Boolean,
     val centered: Boolean,
+    val scrollState: ScrollState?,
     val content: @Composable ColumnScope.() -> Unit,
 )
 
@@ -122,6 +123,7 @@ internal fun ContextSheet(
     footer: @Composable (() -> Unit)? = null,
     expanded: Boolean = false,
     centered: Boolean = false,
+    scrollState: ScrollState? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val host = LocalContextSheetState.current
@@ -129,7 +131,7 @@ internal fun ContextSheet(
     val latestContent = rememberUpdatedState(content)
     val latestHeader = rememberUpdatedState(header)
     val latestFooter = rememberUpdatedState(footer)
-    DisposableEffect(host, title, header != null, footer != null, expanded, centered) {
+    DisposableEffect(host, title, header != null, footer != null, expanded, centered, scrollState) {
         val request =
             ContextSheetRequest(
                 title,
@@ -138,6 +140,7 @@ internal fun ContextSheet(
                 footer?.let { { latestFooter.value?.invoke() } },
                 expanded,
                 centered,
+                scrollState,
             ) {
                 latestContent.value(this)
             }
@@ -216,7 +219,8 @@ internal fun ContextSheetOverlay(host: ContextSheetState) {
                 Column {
                     if (pinDetails) header()
                     val content = Modifier.weight(1f, fill = false)
-                    val scrollingContent = if (request.centered) content else content.verticalScroll(rememberScrollState())
+                    val scrollingContent = if (request.centered) content
+                        else content.verticalScroll(request.scrollState ?: rememberScrollState())
                     Column(scrollingContent) {
                         if (!pinDetails) header()
                         request.content(this)

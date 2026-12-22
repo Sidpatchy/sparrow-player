@@ -738,6 +738,19 @@ class PlayerController(
     internal var metadataRefreshStarting by mutableStateOf(false)
         private set
 
+    // Only follow a portrait scan started in this session outside Server settings.
+    private var portraitScanStartedAt: Long? = null
+
+    private fun ScanStatus.isPortraitScan() = operation == "metadata" && startedAt == portraitScanStartedAt
+
+    internal val findingArtistPortraits
+        get() = scanStatus?.let { it.scanning && it.isPortraitScan() } == true
+
+    // The server reports only its latest job. Another job can start between
+    // polls, in which case our portrait scan has already finished.
+    private fun ScanStatus.metadataRefreshEnded(next: ScanStatus) =
+        scanning && operation == "metadata" && (!next.scanning || isPortraitScan() && !next.isPortraitScan())
+
     internal var scanSettings by mutableStateOf<com.sidpatchy.sparrow.extensions.ScanSettings?>(null)
         private set
 
@@ -799,10 +812,19 @@ class PlayerController(
 
     internal fun refreshMetadata(editedAlbumId: String? = null) = task { reloadMetadata(editedAlbumId) }
 
-    private suspend fun reloadMetadata(editedAlbumId: String? = null) {
+    private suspend fun reloadMetadata(editedAlbumId: String? = null, portraitsOnly: Boolean = false) {
         val conn = requireNotNull(client)
-        music.invalidateBrowsingArtwork()
+        // Portraits get new artwork IDs. Keep unrelated album images and themes cached.
+        if (!portraitsOnly) music.invalidateBrowsingArtwork()
         artists = conn.artists()
+        val updatedArtists = artists.associateBy { it.id }
+        updatePortraits(updatedArtists)
+        if (portraitsOnly) {
+            scope.launch {
+                if (client === conn && !offline) music.refreshSavedPortraits(conn, updatedArtists)
+            }
+            return
+        }
         if (page !in serverSettingsPages) selectedArtist?.let { showArtist(it) }
         val selectedId = selectedAlbum?.id?.takeIf { page !in serverSettingsPages }
         val updatedAlbums = coroutineScope {
@@ -819,7 +841,6 @@ class PlayerController(
         albums = albums.map(::summary)
         tracks = tracks.map(::track)
         selectedPlaylist = selectedPlaylist?.let { it.copy(entry = it.entry.map(::track)) }
-        val updatedArtists = artists.associateBy { it.id }
         searchResult = searchResult.copy(
             artist = searchResult.artist.map { updatedArtists[it.id] ?: it },
             album = searchResult.album.map(::summary),
@@ -833,6 +854,35 @@ class PlayerController(
             }
         }
         music.refreshSavedAlbums(conn)
+    }
+
+    // Tab stacks hold detailed Artist and Album objects. Keep their tracks, ratings
+    // and navigation intact when only the portrait reference has changed.
+    private fun updatePortraits(byId: Map<String, Artist>) {
+        fun album(old: Album): Album {
+            val artist = byId[old.artistId] ?: return old
+            return if (artist.coverArt == old.sparrowArtistCoverArt) old
+                else old.copy(sparrowArtistCoverArt = artist.coverArt)
+        }
+        fun artist(old: Artist): Artist {
+            val latest = byId[old.id] ?: return old
+            return old.copy(coverArt = latest.coverArt, album = old.album.map(::album))
+        }
+        fun group(old: AlbumGroup) = old.copy(album = old.album?.let(::album), edition = old.edition.map(::album))
+        selectedArtist = selectedArtist?.let(::artist)
+        selectedAlbum = selectedAlbum?.let(::album)
+        selectedGroup = selectedGroup?.let(::group)
+        albums = albums.map(::album)
+        recentlyAdded = recentlyAdded.map(::album)
+        searchResult = searchResult.copy(artist = searchResult.artist.map(::artist), album = searchResult.album.map(::album))
+        updateSavedScreens { screen ->
+            screen.copy(
+                artist = screen.artist?.let(::artist),
+                album = screen.album?.let(::album),
+                group = screen.group?.let(::group),
+                albums = screen.albums.map(::album),
+            )
+        }
     }
 
     private var resumePending = false
@@ -1375,6 +1425,8 @@ class PlayerController(
         try {
             if (activeSession != null && !reconnecting) requireSignIn()
             if (!reconnecting) {
+                scanStatus = null
+                portraitScanStartedAt = null
                 listeningSession = Uuid.random().toString()
                 shuffledQueue = false
                 heardEntries.clear()
@@ -3884,19 +3936,23 @@ class PlayerController(
         scope.launch {
             while (isActive) {
                 delay(1000)
-                if (page in serverSettingsPages && scanStatus?.scanning == true && !busy) {
+                val previous = scanStatus
+                if (previous?.scanning == true && !offline && !busy &&
+                    (page in serverSettingsPages || previous.isPortraitScan())) {
                     try {
                         client?.let {
-                            val previous = scanStatus
                             val next = readScanStatus(it)
+                            // A request can overlap navigation, logout or another refresh.
+                            if (client !== it || busy || offline || scanStatus !== previous) return@let
                             scanStatus = next
-                            if (previous?.operation == "metadata" && !next.scanning)
-                                refreshMetadata()
+                            if (previous.metadataRefreshEnded(next))
+                                task { reloadMetadata(portraitsOnly = previous.isPortraitScan()) }
                         }
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (failure: Exception) {
-                        error = safeError(failure)
+                        if (page in serverSettingsPages && scanStatus === previous) error = safeError(failure)
+                        else delay(4.seconds)
                     }
                 }
                 if (page in serverSettingsPages && sonicStatus?.active == true && !busy) {
@@ -4057,9 +4113,10 @@ class PlayerController(
         val conn = requireNotNull(client)
         users = conn.users()
         val previous = scanStatus
-        scanStatus = readScanStatus(conn)
-        if (previous?.operation == "metadata" && previous.scanning && scanStatus?.scanning == false)
-            reloadMetadata()
+        val next = readScanStatus(conn)
+        scanStatus = next
+        if (previous?.metadataRefreshEnded(next) == true)
+            reloadMetadata(portraitsOnly = previous.isPortraitScan())
         scanSettings = if ("sparrowScanSettings" in capabilities) SparrowClient(conn).scanSettings() else null
         sonicStatus = if ("sparrowSonicManagement" in capabilities)
             SonicClient(conn).analysisStatus() else null
@@ -4074,14 +4131,24 @@ class PlayerController(
 
     fun scan() = task { scanStatus = requireNotNull(client).startScan() }
 
-    internal fun fetchMissingMetadata(artworkOnly: Boolean = false) = task {
+    internal fun fetchMissingMetadata() = startMetadataRefresh { it.refreshMetadata() }
+
+    internal fun findMissingArtwork() = startMetadataRefresh { it.findArtwork() }
+
+    internal fun findMissingArtistPortraits() =
+        startMetadataRefresh(portraitsOnly = true) { it.findMissingArtistPortraits() }
+
+    private fun startMetadataRefresh(
+        portraitsOnly: Boolean = false,
+        start: suspend (SparrowClient) -> ScanStatus,
+    ) = task {
         val conn = requireNotNull(client)
         metadataRefreshStarting = true
         try {
-            val api = SparrowClient(conn)
-            val started = if (artworkOnly) api.findArtwork() else api.refreshMetadata()
+            val started = start(SparrowClient(conn))
+            portraitScanStartedAt = started.startedAt.takeIf { portraitsOnly }
             scanStatus = started.copy(operation = "metadata")
-            if (!started.scanning) reloadMetadata()
+            if (!started.scanning) reloadMetadata(portraitsOnly = portraitsOnly)
         } finally {
             metadataRefreshStarting = false
         }
@@ -4241,6 +4308,7 @@ class PlayerController(
                     users = emptyList()
                     librarySettings = null
                     scanStatus = null
+                    portraitScanStartedAt = null
                     sonicStatus = null
                     sonicFailures = emptyList()
                     capabilities = emptySet()

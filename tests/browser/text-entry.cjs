@@ -301,6 +301,30 @@ async function postLogin(engine = webkit) {
   }
 }
 
+// Playwright's WebKit mobile context has taps but no wheel or swipe API.
+// Feed the Compose surface the same pointer gesture as a touch scroll.
+async function swipe(page, x, top, bottom, up = true) {
+  await page.evaluate(async ([x, top, bottom, up]) => {
+    const start = up ? bottom : top, end = up ? top : bottom;
+    let target = document.elementFromPoint(x, start);
+    while (target?.shadowRoot) {
+      const next = target.shadowRoot.elementFromPoint(x, start);
+      if (!next || next === target) break;
+      target = next;
+    }
+    const send = (type, y, buttons) => target?.dispatchEvent(new PointerEvent(type, {
+      bubbles: true, composed: true, cancelable: true, pointerId: 77, pointerType: 'touch',
+      clientX: x, clientY: y, isPrimary: true, button: type === 'pointermove' ? -1 : 0, buttons,
+    }));
+    send('pointerdown', start, 1);
+    for (let step = 1; step <= 8; step++) {
+      send('pointermove', start + (end - start) * step / 8, 1);
+      await new Promise(resolve => setTimeout(resolve, 16));
+    }
+    send('pointerup', end, 0);
+  }, [x, top, bottom, up]);
+}
+
 async function run(engine, mobile, layoutsOnly = false) {
   const f = await fixture();
   let browser, context, page;
@@ -350,27 +374,7 @@ async function run(engine, mobile, layoutsOnly = false) {
       const top = dialog ? Math.max(dialog.y + 65, 10) : viewport.height * .28;
       const bottom = dialog ? Math.min(dialog.y + dialog.height - 65, viewport.height - 10) : viewport.height * .76;
       if (mobile && engine.name() === 'webkit') {
-        // Playwright's WebKit mobile context has taps but no wheel or swipe API.
-        // Feed the Compose surface the same pointer gesture as a touch scroll.
-        await page.evaluate(async ([x, top, bottom, up]) => {
-          const start = up ? bottom : top, end = up ? top : bottom;
-          let target = document.elementFromPoint(x, start);
-          while (target?.shadowRoot) {
-            const next = target.shadowRoot.elementFromPoint(x, start);
-            if (!next || next === target) break;
-            target = next;
-          }
-          const send = (type, y, buttons) => target?.dispatchEvent(new PointerEvent(type, {
-            bubbles: true, composed: true, cancelable: true, pointerId: 77, pointerType: 'touch',
-            clientX: x, clientY: y, isPrimary: true, button: type === 'pointermove' ? -1 : 0, buttons,
-          }));
-          send('pointerdown', start, 1);
-          for (let step = 1; step <= 8; step++) {
-            send('pointermove', start + (end - start) * step / 8, 1);
-            await new Promise(resolve => setTimeout(resolve, 16));
-          }
-          send('pointerup', end, 0);
-        }, [x, top, bottom, up]);
+        await swipe(page, x, top, bottom, up);
       } else {
         const y = dialog ? (top + bottom) / 2 : await page.evaluate(([x, height]) =>
           [.63, .45, .35, .8, .2].map(fraction => height * fraction).find(y =>
@@ -880,7 +884,9 @@ function assertInventory() {
     'Every server setting must be inventoried alongside its app controls or deployment workflow');
 }
 
-(async () => {
+module.exports = {fixture, paintedPlayer, swipe, username, password};
+
+if (require.main === module) (async () => {
   assertInventory();
   const mode = process.argv[2] || 'all';
   if (mode === 'all' || mode === 'desktop') await run(chromium, false);

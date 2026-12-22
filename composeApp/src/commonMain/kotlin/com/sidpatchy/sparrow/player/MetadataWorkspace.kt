@@ -2,10 +2,13 @@ package com.sidpatchy.sparrow.player
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -16,6 +19,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -29,6 +33,7 @@ import com.sidpatchy.sparrow.opensubsonic.Track
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.jetbrains.compose.resources.decodeToImageBitmap
@@ -59,6 +64,30 @@ private sealed interface ArtworkDraft {
     data class Online(val option: ArtworkOption) : ArtworkDraft
     data object Restore : ArtworkDraft
 }
+
+private fun pixels(width: Int?, height: Int?): String? =
+    if (width != null && width > 0 && height != null && height > 0) "$width × $height px" else null
+
+internal val ArtworkOption.resolution: String?
+    get() = pixels(width, height) ?: pixels(cachedWidth, cachedHeight)
+
+internal val ArtworkOption.resolutionLabel: String
+    get() = if (pixels(width, height) == null && pixels(cachedWidth, cachedHeight) != null) "Cached · $label" else label
+
+internal val CatalogMetadata.currentOnlineArtwork: ArtworkOption?
+    get() = if (uploadedArtwork || overridePortrait) null else
+        artworkOptions.firstOrNull { it.current } ?: artworkOptions.firstOrNull { it.id == selectedArtwork }
+
+internal val ArtworkOption.previewResolution: String?
+    get() {
+        val source = pixels(width, height)
+        val cached = pixels(cachedWidth, cachedHeight)
+        return when {
+            source == null -> cached?.let { "Cached: $it" }
+            cached == null || cached == source -> "Source: $source"
+            else -> "Source: $source · Cached: $cached"
+        }
+    }
 
 @Composable
 internal fun MetadataEditorSheet(c: PlayerController, client: OpenSubsonicClient, target: MetadataTarget) {
@@ -151,9 +180,13 @@ internal fun MetadataEditorSheet(c: PlayerController, client: OpenSubsonicClient
         if (next.fields.isEmpty() && next.revert.isEmpty()) drafts.remove(key) else drafts[key] = next
     }
 
-    LaunchedEffect(target, client, loadAttempt) {
+    val findingPortraits = c.findingArtistPortraits
+    LaunchedEffect(target, client, loadAttempt, artistEditor && findingPortraits) {
+        // A scan can finish with this editor open. Reload its choices without
+        // resetting a draft or interrupting a file chooser or save in progress.
+        if (operation != null) snapshotFlow { operation }.first { it == null }
         operation = "Loading library details…"
-        error = null
+        if (metadata[primaryKey] == null) error = null
         try {
             load()
         } catch (e: CancellationException) {
@@ -204,6 +237,23 @@ internal fun MetadataEditorSheet(c: PlayerController, client: OpenSubsonicClient
     val valid = drafts.values.all { draft -> draft.fields.all { (field, text) -> fieldError(field, text) == null } }
     val version = data?.fields?.get("label")?.effective.orEmpty()
     val scopeLabel = if (data?.versions.orZero() > 1 && version.isNotBlank()) "This version · $version" else null
+    val editorScroll = rememberScrollState()
+    // The header and save bar stay pinned. On a phone in landscape, keep the
+    // title on the tab row so both images and their dimensions still fit.
+    val window = LocalWindowInfo.current.containerDpSize
+    val compactArtwork = page == MetadataPage.Artwork && window.width >= 480.dp && window.height < 500.dp
+
+    fun previewArtwork(draft: ArtworkDraft?) {
+        artwork = draft
+        status = null
+        error = null
+        // A choice can be several screens below the comparison. Return to it
+        // on every tap, including another tap on the same image.
+        if (draft != null) coroutine.launch {
+            withFrameNanos { }
+            editorScroll.scrollTo(0)
+        }
+    }
 
     ContextSheet(
         title,
@@ -216,9 +266,11 @@ internal fun MetadataEditorSheet(c: PlayerController, client: OpenSubsonicClient
             }
         },
         expanded = true,
+        scrollState = editorScroll,
         header = {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = if (compactArtwork) 0.dp else 12.dp)) {
+                if (!compactArtwork) Row(verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Art(client, cover, Modifier.size(58.dp).clip(RoundedCornerShape(6.dp)), person = artistEditor)
                     Column(Modifier.weight(1f)) {
                         Text(
@@ -229,7 +281,10 @@ internal fun MetadataEditorSheet(c: PlayerController, client: OpenSubsonicClient
                         if (subtitle.isNotBlank()) Text(subtitle, fontSize = 13.sp, color = Muted, maxLines = 1)
                     }
                 }
-                Row(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                Row(Modifier.fillMaxWidth().padding(top = if (compactArtwork) 0.dp else 8.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    if (compactArtwork) Text(title, Modifier.weight(1.5f), fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
                     for ((tab, name) in pages)
                         TextButton(
                             { page = tab; if (tab == MetadataPage.Match) matchTrack = null },
@@ -379,9 +434,11 @@ internal fun MetadataEditorSheet(c: PlayerController, client: OpenSubsonicClient
                     val searchLabel = "Looking for online artwork…"
                     MetadataArtwork(
                         client, data, cover, artworkName, scopeLabel, artwork, busy,
+                        compact = compactArtwork,
                         canUpload = modern || artistEditor,
                         canSearch = "sparrowOnlineArtwork" in c.capabilities,
                         canUseBandcamp = expandedSearch && albumEditor,
+                        findingPortraits = findingPortraits,
                         searching = operation == searchLabel,
                         links = artworkLinks,
                         choose = {
@@ -389,7 +446,7 @@ internal fun MetadataEditorSheet(c: PlayerController, client: OpenSubsonicClient
                                 chooseMetadataImage()?.let { bytes ->
                                     if (!modern) require(bytes.size <= 512 * 1024) { "This server supports uploads up to 512 KB" }
                                     val bitmap = withContext(Dispatchers.Default) { bytes.decodeToImageBitmap() }
-                                    artwork = ArtworkDraft.Upload(bytes, bitmap)
+                                    previewArtwork(ArtworkDraft.Upload(bytes, bitmap))
                                 }
                             }
                         },
@@ -415,18 +472,20 @@ internal fun MetadataEditorSheet(c: PlayerController, client: OpenSubsonicClient
                                 val issues = if (sameSearch && expandedSearch) scan.issues.map { it.reason }.distinct()
                                     else emptyList()
                                 val guidance = when {
-                                    loaded.artworkOptions.isNotEmpty() -> "Select an image to preview it."
+                                    loaded.artworkOptions.isNotEmpty() ->
+                                        if (artwork == null) "Select an image to preview it." else null
                                     issues.isNotEmpty() -> "No choices found from the sources that responded."
                                     bandcamp != null -> "This page didn’t provide matching artwork for this release."
                                     else -> "No matching artwork found. You can still choose an image."
                                 }
-                                status = if (issues.isNotEmpty()) "$guidance ${issues.joinToString("; ")}."
-                                    else scan.error ?: guidance
+                                status = if (issues.isNotEmpty()) {
+                                    listOfNotNull(guidance, issues.joinToString("; ", postfix = ".")).joinToString(" ")
+                                } else scan.error ?: guidance
                             }
                         },
-                        select = { artwork = ArtworkDraft.Online(it) },
-                        restore = { artwork = ArtworkDraft.Restore },
-                        clear = { artwork = null },
+                        select = { previewArtwork(ArtworkDraft.Online(it)) },
+                        restore = { previewArtwork(ArtworkDraft.Restore) },
+                        clear = { previewArtwork(null) },
                     )
                 }
                 MetadataPage.Match -> {
@@ -467,13 +526,13 @@ private fun fieldError(field: String, value: String): String? =
     }
 
 @Composable
-internal fun MetadataSection(title: String, subtitle: String? = null, content: @Composable ColumnScope.() -> Unit) {
+internal fun MetadataSection(title: String?, subtitle: String? = null, content: @Composable ColumnScope.() -> Unit) {
     Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
             .background(Color.White.copy(alpha = .055f)).padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Text(title, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+        if (title != null) Text(title, fontSize = 15.sp, fontWeight = FontWeight.Bold)
         subtitle?.let { Text(it, color = Muted, fontSize = 12.sp) }
         content()
     }
@@ -581,54 +640,90 @@ private fun TrackWorkspace(
 @Composable
 private fun MetadataArtwork(
     client: OpenSubsonicClient, data: CatalogMetadata, cover: String?, name: String,
-    scope: String?, draft: ArtworkDraft?, busy: Boolean, canUpload: Boolean, canSearch: Boolean,
-    canUseBandcamp: Boolean, searching: Boolean, links: List<ArtworkSourceLink>,
+    scope: String?, draft: ArtworkDraft?, busy: Boolean, compact: Boolean, canUpload: Boolean, canSearch: Boolean,
+    canUseBandcamp: Boolean, findingPortraits: Boolean, searching: Boolean, links: List<ArtworkSourceLink>,
     choose: () -> Unit, search: (String?) -> Unit, select: (ArtworkOption) -> Unit, restore: () -> Unit, clear: () -> Unit,
 ) {
     var showBandcamp by remember(data.id) { mutableStateOf(false) }
     var bandcampUrl by remember(data.id) { mutableStateOf("") }
     val uriHandler = LocalUriHandler.current
-    MetadataSection("Change $name", scope ?: "Choose an image and preview it before saving") {
-        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            val frame = Modifier.size(116.dp).clip(RoundedCornerShape(7.dp))
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Current", fontSize = 12.sp, color = Muted)
-                Art(client, cover, frame, person = data.scope == "artist")
-            }
-            if (draft != null) Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Preview", fontSize = 12.sp, color = Muted)
-                when (draft) {
-                    is ArtworkDraft.Upload -> Image(draft.image, "New $name", frame, contentScale = ContentScale.Crop)
-                    is ArtworkDraft.Online -> Art(client, draft.option.coverArt, frame, person = data.scope == "artist")
-                    ArtworkDraft.Restore -> Text("Use the original artwork again", Modifier.width(116.dp), fontSize = 13.sp)
+    val preview = (draft as? ArtworkDraft.Online)?.option?.let { selected ->
+        // A search can fill in source dimensions after a cached choice was selected.
+        data.artworkOptions.firstOrNull { it.id == selected.id } ?: selected
+    }
+    val current = data.currentOnlineArtwork
+    val artist = data.scope == "artist"
+    MetadataSection(if (compact) null else "Change $name", scope) {
+        @Composable
+        fun Controls(modifier: Modifier) {
+            Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                (if (draft == null) current else preview)?.previewResolution?.let {
+                    // On narrow screens wrap between sizes, keeping each dimension with its unit.
+                    val sizes = it.split(" · ").joinToString(" · ") { size -> size.replace(' ', '\u00a0') }
+                    Text(sizes, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                 }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (canUpload) FlatButton("Choose image…", choose, enabled = !busy, primary = true)
+                    if (canSearch) FlatButton("Search online", { search(null) }, enabled = !busy && !findingPortraits)
+                    if (canUseBandcamp) FlatButton("Use Bandcamp link", { showBandcamp = !showBandcamp },
+                        enabled = !busy && !findingPortraits)
+                    // The footer becomes the confirmation button while restoring.
+                    if (draft != ArtworkDraft.Restore && (data.uploadedArtwork || data.overridePortrait || data.selectedArtwork != null))
+                        FlatButton("Restore original $name", restore, enabled = !busy)
+                    if (draft != null) TextButton(clear, enabled = !busy) { Text("Cancel preview") }
+                }
+                if (findingPortraits) Text("Finding missing artist portraits…", color = Muted, fontSize = 12.sp)
+                if (canUpload) Text("JPEG, PNG or GIF · up to 12 MB · saved to Sparrow only", color = Muted, fontSize = 12.sp)
+                else Text("Update your Sparrow server to upload an album cover.", color = Muted, fontSize = 13.sp)
             }
         }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (canUpload) FlatButton("Choose image…", choose, enabled = !busy, primary = true)
-            if (canSearch) FlatButton("Search online", { search(null) }, enabled = !busy)
-            if (canUseBandcamp) FlatButton("Use Bandcamp link", { showBandcamp = !showBandcamp }, enabled = !busy)
-            if (data.uploadedArtwork || data.overridePortrait || data.selectedArtwork != null)
-                FlatButton("Restore original $name", restore, enabled = !busy && draft != ArtworkDraft.Restore)
-            if (draft != null) TextButton(clear, enabled = !busy) { Text("Cancel preview") }
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val gap = 14.dp
+            val edge = minOf(if (compact) 88.dp else 116.dp, ((maxWidth - gap) / 2).coerceAtLeast(1.dp))
+            val frames = if (draft == null) 1 else 2
+            val sideBySide = maxWidth >= (edge + gap) * frames + 160.dp
+            // Keep the first resolutions visible on phones. Move the controls below
+            // the comparison when there isn't room for them alongside the images.
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap),
+                    verticalAlignment = if (compact) Alignment.Top else Alignment.CenterVertically) {
+                    val frame = Modifier.size(edge).clip(if (artist) CircleShape else RoundedCornerShape(7.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Current", fontSize = 12.sp, color = Muted)
+                        Art(client, cover, frame, person = artist)
+                    }
+                    if (draft != null) Column(Modifier.width(edge), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Preview", fontSize = 12.sp, color = Muted)
+                        when (draft) {
+                            is ArtworkDraft.Upload -> Image(draft.image, "New $name", frame, contentScale = ContentScale.Crop)
+                            is ArtworkDraft.Online -> Art(client, draft.option.coverArt, frame, person = artist,
+                                description = "New $name")
+                            ArtworkDraft.Restore -> Text("Use the original artwork again", fontSize = 13.sp)
+                        }
+                    }
+                    if (sideBySide) Controls(Modifier.weight(1f))
+                }
+                if (!sideBySide) Controls(Modifier.fillMaxWidth())
+            }
         }
         if (showBandcamp && canUseBandcamp) {
             SparrowTextField("artwork-bandcamp-url", bandcampUrl, { bandcampUrl = it }, "Bandcamp release URL",
                 kind = TextEntryKind.Url, enabled = !busy)
-            FlatButton("Check link", { search(bandcampUrl.trim()) }, enabled = !busy && bandcampUrl.isNotBlank())
+            FlatButton("Check link", { search(bandcampUrl.trim()) },
+                enabled = !busy && !findingPortraits && bandcampUrl.isNotBlank())
         }
-        if (canUpload) Text("JPEG, PNG or GIF · up to 12 MB · saved to Sparrow only", color = Muted, fontSize = 12.sp)
-        if (!canUpload) Text("Update your Sparrow server to upload an album cover.", color = Muted, fontSize = 13.sp)
     }
-    if (data.artworkOptions.isNotEmpty()) MetadataSection("Online choices", "Select an image to see it in the preview") {
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            for (option in data.artworkOptions) {
-                val selected = (draft as? ArtworkDraft.Online)?.option?.id == option.id
-                Column(Modifier.width(118.dp).clip(RoundedCornerShape(7.dp))
-                    .background(Color.White.copy(alpha = if (selected) .15f else .04f))
-                    .clickable(enabled = !busy || searching, role = Role.Button) { select(option) }.padding(7.dp)) {
-                    Art(client, option.coverArt, Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(5.dp)))
-                    Text(option.label, fontSize = 12.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+    if (data.artworkOptions.isNotEmpty()) MetadataSection("Online choices") {
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val gap = 10.dp
+            val columns = ((maxWidth + gap) / (118.dp + gap)).toInt().coerceIn(1, data.artworkOptions.size)
+            val cardWidth = minOf(160.dp, (maxWidth + gap) / columns - gap)
+            Column(verticalArrangement = Arrangement.spacedBy(gap)) {
+                for (row in data.artworkOptions.chunked(columns)) Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                    for (option in row) key(option.id) {
+                        ArtworkChoice(client, option, artist, current?.id == option.id, preview?.id == option.id,
+                            !busy || searching, Modifier.width(cardWidth)) { select(option) }
+                    }
                 }
             }
         }
@@ -637,5 +732,28 @@ private fun MetadataArtwork(
         for (link in links) {
             TextButton({ uriHandler.openUri(link.url) }) { Text(link.label) }
         }
+    }
+}
+
+@Composable
+private fun ArtworkChoice(
+    client: OpenSubsonicClient, option: ArtworkOption, artist: Boolean, current: Boolean,
+    selected: Boolean, enabled: Boolean, modifier: Modifier, select: () -> Unit,
+) {
+    val shape = RoundedCornerShape(7.dp)
+    val outline = if (selected) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, shape) else Modifier
+    Column(modifier.then(outline).clip(shape)
+        .background(Color.White.copy(alpha = if (selected) .15f else .04f))
+        .clickable(enabled = enabled, role = Role.Button, onClick = select).padding(7.dp)) {
+        option.resolution?.let {
+            Text(it, Modifier.padding(bottom = 5.dp), fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.SemiBold)
+        }
+        // Show the whole source here. The preview above uses the library's crop.
+        Art(client, option.coverArt, Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(5.dp)),
+            person = artist, contentScale = ContentScale.Fit)
+        Spacer(Modifier.height(5.dp))
+        if (current) Text("Current", color = MaterialTheme.colorScheme.primary, fontSize = 12.sp, lineHeight = 16.sp)
+        Text(option.resolutionLabel, color = Muted, fontSize = 12.sp, lineHeight = 16.sp,
+            maxLines = 3, overflow = TextOverflow.Ellipsis)
     }
 }

@@ -40,16 +40,20 @@ internal fun MetadataServerSettings(client: OpenSubsonicClient, controller: Play
             if ("sparrowOnlineArtwork" in controller.capabilities) {
                 val status = controller.scanStatus
                 val metadata = status?.takeIf { it.operation == "metadata" }
+                val canStart = !busy && !controller.busy && status?.scanning != true
                 Column(Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     FlatButton(
                         "Fetch missing metadata and artwork",
-                         { controller.fetchMissingMetadata() },
+                        controller::fetchMissingMetadata,
                         Modifier.fillMaxWidth(),
-                        enabled = !busy && !controller.busy && status?.scanning != true,
+                        enabled = canStart,
                     )
                     if ("sparrowArtworkSources" in controller.capabilities)
-                        FlatButton("Find missing artwork", { controller.fetchMissingMetadata(artworkOnly = true) },
-                            Modifier.fillMaxWidth(), enabled = !busy && !controller.busy && status?.scanning != true)
+                        FlatButton("Find missing artwork", controller::findMissingArtwork,
+                            Modifier.fillMaxWidth(), enabled = canStart)
+                    if ("sparrowPortraitScan" in controller.capabilities)
+                        FlatButton("Find missing artist portraits", controller::findMissingArtistPortraits,
+                            Modifier.fillMaxWidth(), enabled = canStart)
                     if (controller.metadataRefreshStarting) {
                         LinearProgressIndicator(Modifier.fillMaxWidth())
                         Text("Starting metadata refresh…", fontSize = 13.sp)

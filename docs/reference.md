@@ -343,6 +343,7 @@ npm test -- webkit-login
 node player-startup.cjs
 node mix-start.cjs
 node lyrics.cjs
+node artwork.cjs
 ```
 
 The default run exercises every field on desktop Chromium and a touch-enabled
@@ -357,6 +358,12 @@ UI behavior still requires testing on devices.
 `lyrics.cjs` checks that translation, tap-to-seek and timing adjustments share
 one enhanced lyrics request, using local TTML and LRC fixtures in Chromium,
 WebKit and Firefox.
+
+`artwork.cjs` checks the artist-only scan, cover choices and portrait choices
+in desktop Chromium and mobile WebKit. It uses local images to test source and
+cached dimensions, older choices and servers, the current image, previews in
+portrait and landscape, saving an online choice, uploading a replacement and
+restoring the original image.
 
 ## Synchronized lyrics
 
@@ -489,6 +496,27 @@ Administrators can edit artist, release, edition and track metadata through
 their detail menus, including artist portrait uploads and per-field reverts.
 Catalog saves do not modify files. Settings → Server enables optional,
 previewed FLAC and MP3 track tag write-back.
+
+Use **Change cover** on an album or **Change portrait** on an artist, then
+**Search online**. Each choice shows width × height in pixels when available.
+**Current** marks the choice in use, including an automatic match. Select an
+image to preview the library crop (circular for artists) and see its source
+dimensions. Sparrow also shows the cached dimensions if it resized the image
+to fit the 1,000-pixel limit on the longest edge. A **Cached** label on a
+choice means only the stored size is known. Older servers may omit sizes.
+The current image stays in place until you save.
+
+**Settings → Server → Metadata → Find missing artist portraits** checks just
+the artists, leaving album covers and release metadata alone. You can keep
+browsing while it runs. The artist list and open artist pages update when the
+scan finishes. **Find missing artwork** checks both covers and portraits.
+Both actions leave your automatic scan settings unchanged.
+
+Sparrow uses artist links, release credits and tracklists to verify matches.
+It can replace a known, automatically assigned stock silhouette when it finds
+a verified image. It keeps local artwork, uploads and manual choices. You can
+review uncertain matches from the artist or album menu.
+
 The same-origin web player stays signed in using a
 revocable 30-day HttpOnly session cookie; passwords and API keys are not saved
 in browser storage. Linux desktop sign-ins use the system Secret Service through

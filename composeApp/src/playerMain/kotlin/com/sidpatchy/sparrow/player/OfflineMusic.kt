@@ -328,6 +328,53 @@ internal class OfflineMusic(
 
     fun pin(set: DownloadSet) = editSets { sets -> sets.filterNot { it.id == set.id } + set }
 
+    // A portrait scan only changes artist image references. Download each new
+    // image once, then update all its saved albums in one catalog transaction.
+    suspend fun refreshSavedPortraits(client: OpenSubsonicClient, artists: Map<String, Artist>) {
+        val identity = owner ?: return
+        val storage = store ?: return
+        val replacements = library.sets.mapNotNull { set ->
+            val album = set.album ?: return@mapNotNull null
+            val portrait = artists[album.artistId]?.coverArt ?: return@mapNotNull null
+            if (album.sparrowArtistCoverArt == portrait) null else album to portrait
+        }.toMap()
+        val saved = mutableSetOf<String>()
+        for (id in replacements.values.toSet()) {
+            if (owner != identity) return
+            try {
+                if (storage.artwork(identity, id) == null) {
+                    if (preferences.pauseTransfers || preferences.unmeteredOnly && MediaFiles.metered()) continue
+                    val bytes = client.coverArt(id, 320)
+                    if (owner != identity) return
+                    storage.saveArtwork(identity, id, bytes)
+                }
+                saved += id
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Keep the previous offline portrait if its replacement is unavailable.
+            }
+        }
+        if (saved.isEmpty() || owner != identity) return
+        val oldCovers = library.pinnedCovers
+        try {
+            update { latest ->
+                latest.copy(sets = latest.sets.map { set ->
+                    // An intervening edit or re-download takes precedence.
+                    val album = set.album ?: return@map set
+                    val id = replacements[album] ?: return@map set
+                    if (id in saved) set.copy(album = album.copy(sparrowArtistCoverArt = id)) else set
+                })
+            }
+            if (owner == identity)
+                for (id in oldCovers - library.pinnedCovers) storage.removeArtwork(identity, id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // A full store should not interrupt playback or the online artist list.
+        }
+    }
+
     suspend fun refreshSavedAlbums(client: OpenSubsonicClient) {
         val identity = owner ?: return
         val existing = library.sets.filter { it.id.startsWith("album:") }
