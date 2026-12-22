@@ -340,6 +340,7 @@ npm test
 npm test -- firefox
 npm test -- webkit
 npm test -- webkit-login
+npm test -- layouts
 node player-startup.cjs
 node mix-start.cjs
 node lyrics.cjs
@@ -355,9 +356,13 @@ can override the server binary path. A field inventory check rejects new
 untested textbox identities. Actual iOS/Android keyboard and password-manager
 UI behavior still requires testing on devices.
 
-`lyrics.cjs` checks that translation, tap-to-seek and timing adjustments share
-one enhanced lyrics request, using local TTML and LRC fixtures in Chromium,
-WebKit and Firefox.
+`npm test -- layouts` checks the three Now Playing layouts, wide-screen control
+styles, volume visibility, saved choices, resizing and swipe gestures on phones.
+`lyrics.cjs` checks that the cover remains visible with lyrics in a wide
+window, opening the queue preserves
+the translation, and switching from FLAC to MP3 updates the quality label.
+It verifies tap-to-seek, timing adjustments and one enhanced lyrics request
+per track using local TTML and LRC fixtures in Chromium, WebKit and Firefox.
 
 `artwork.cjs` checks the artist-only scan, cover choices and portrait choices
 in desktop Chromium and mobile WebKit. It uses local images to test source and
@@ -367,8 +372,13 @@ restoring the original image.
 
 ## Synchronized lyrics
 
-Open Now Playing, tap **More** (•••), then **Show lyrics**. The view follows
-playback. With word or syllable timings, the highlight moves through each
+Open Now Playing and choose **More** (•••) → **Show lyrics**. On wide
+screens, you can also select **Lyrics** in the bottom row. The album cover
+stays on the left, with lyrics above the controls on the right. Instrumentals
+and tracks without lyrics get a short status message there. Leave **Lyrics**
+on to follow the next song automatically.
+
+With word or syllable timings, the highlight moves through each
 phrase. Lines can overlap for duets and backing vocals. Three dots mark longer
 instrumental breaks. With reduced motion enabled, the active lines stay
 highlighted and the view moves directly to them. Plain lyrics scroll manually.
@@ -421,6 +431,18 @@ even when connected. Streaming quality applies on a cache miss; iOS requests
 MP3 instead of Ogg Opus. Other players prefer the requested stream when a
 cached copy does not meet the selected quality.
 
+In Now Playing, lossy tracks such as MP3 and Opus show the bitrate
+(for example, **320 kbps**). Lossless tracks show the sample rate in kHz and
+bit depth when available (**44.1 / 16**). Transcodes show the target bitrate.
+If the server omits the bitrate or the codec is unclear, Sparrow may show
+the available sample information instead.
+
+Select the format or its status dot to open **Playback path** and compare
+the original file with what the player receives. Green means original
+encoding, blue means transcoded, and gray means unknown. Filled dots are
+local copies and outlined dots are streams. The queue shows icons for
+downloads and temporary copies.
+
 Transfers pause when the audio buffer falls low. Native apps resume interrupted
 downloads from the last saved byte when the server supports byte ranges and
 provides a strong file identifier (ETag). A changed file restarts from the
@@ -467,9 +489,24 @@ discography, with optional large covers and release type sections.
 On desktop and iPad, **Settings → Appearance → Now Playing** selects a layout
 for this device: **Large artwork** (default), **Compact player + queue**, or
 **Large artwork + queue**. iPhone and Android always open on large artwork.
-The Queue button opens the list on demand on every device. The
-combined layout places the queue beside the artwork and controls on wide
-screens and below them on smaller screens.
+The **Queue** button opens the list on demand on every device. When there’s
+room, the large artwork layouts can show the cover, lyrics and queue
+together. On smaller screens, **Large artwork + queue** places the queue
+below the player.
+
+In the same section, **Controls on wide screens** sets the button style for
+this device independently of the queue layout. It applies when the cover and
+playback controls fit side by side in the wide player.
+
+- **Classic** (default) keeps shuffle, repeat, queue and lyrics along the bottom.
+- **Centered icons and labels** moves shuffle and repeat beside the playback
+  buttons and labels **Lyrics** and **Queue**.
+- **Centered icons only** keeps the centered arrangement and hides the labels.
+
+Turn off **Show volume slider** to hide the Now Playing volume row on this
+device. In the wide player this includes mute and Cast. The volume level
+stays the same and can be adjusted in **Settings → Playback**. The native
+iPhone and iPad apps use system volume and omit this setting.
 
 ## Accounts and library management
 
@@ -477,8 +514,9 @@ Sign in with a password, an API key, or Authentik device sign-in where supported
 The waveform and library overview require the `sparrowExperience` extension.
 
 **Settings → Account** enables preference sync by default. Appearance and streaming
-preferences follow the listener account; download formats, cache budgets, endpoint
-overrides and window settings remain device-specific. Administrators can set
+preferences follow the listener account; Now Playing layout, control style,
+volume visibility, download formats, cache budgets, endpoint overrides and
+window settings remain device-specific. Administrators can set
 defaults in **Settings → Server → Server defaults**, and edit individual listener
 preferences in **Users & permissions**. Server scanning, Sonic, metadata and
 services each have their own administration page. On wide screens Settings
@@ -487,11 +525,7 @@ one at a time. Administrators can manage library roots and monitor scans at
 **Settings → Server**.
 
 Casting controls indicate their unavailable state. Artist pages use dedicated
-portraits when available, otherwise a neutral artist icon. Now Playing's codec
-dot opens the playback path; green means original encoding, blue means
-transcoded, and gray means unknown. Filled dots are local copies and outlined
-dots are streams. The queue shows saved and temporary-cache availability icons
-without replacing the audio quality display.
+portraits when available, otherwise a neutral artist icon.
 Administrators can edit artist, release, edition and track metadata through
 their detail menus, including artist portrait uploads and per-field reverts.
 Catalog saves do not modify files. Settings → Server enables optional,

@@ -34,6 +34,13 @@ internal enum class NowPlayingLayout(val label: String) {
 }
 
 @Serializable
+internal enum class WidePlayerControls(val label: String) {
+    Classic("Classic"),
+    Labeled("Centered icons and labels"),
+    Icons("Centered icons only"),
+}
+
+@Serializable
 internal enum class RatingStyle(val label: String) {
     Stars("Stars"),
     Thumbs("Thumbs up/down"),
@@ -64,6 +71,8 @@ internal data class DevicePreferences(
     val groupArtistReleases: Boolean = true,
     val romanizedArtists: Boolean = false,
     val nowPlayingLayout: NowPlayingLayout = NowPlayingLayout.Artwork,
+    val widePlayerControls: WidePlayerControls = WidePlayerControls.Classic,
+    val showPlayerVolume: Boolean = true,
     val artworkCacheMiB: Int = 128,
     val ratingStyle: RatingStyle = RatingStyle.Stars,
     val queueEndAction: QueueEndAction = QueueEndAction.Radio,

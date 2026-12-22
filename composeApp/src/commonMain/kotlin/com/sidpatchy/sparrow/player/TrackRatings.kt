@@ -38,7 +38,7 @@ internal fun RatingIndicator(rating: Int, style: RatingStyle) {
 }
 
 @Composable
-internal fun ThumbButton(c: PlayerController, track: Track, up: Boolean) {
+internal fun ThumbButton(c: PlayerController, track: Track, up: Boolean, scale: Float = 1f) {
     val selected = if (up) track.ratingValue >= 4 else track.ratingValue == 1
     val label = if (up) "Thumbs up" else "Thumbs down"
     val icon = when {
@@ -48,7 +48,7 @@ internal fun ThumbButton(c: PlayerController, track: Track, up: Boolean) {
         else -> Res.drawable.ic_thumb_down_outline
     }
     Control(icon, if (selected) "$label, clear rating" else label,
-        enabled = !c.offline && !c.blockingBusy, selected = selected, iconSize = 20.dp, hitSize = 44.dp) {
+        enabled = !c.offline && !c.blockingBusy, selected = selected, iconSize = 20.dp * scale, hitSize = 44.dp * scale) {
         c.rateTrack(track, if (selected) 0 else if (up) 5 else 1)
     }
 }
@@ -59,13 +59,14 @@ internal fun TrackRatingControls(
     track: Track,
     iconSize: Dp = 24.dp,
     hitSize: Dp = 32.dp,
+    thumbScale: Float = 1f,
 ) {
     val rating = track.ratingValue
     val enabled = !c.offline && !c.blockingBusy
     Row(verticalAlignment = Alignment.CenterVertically) {
         if (c.music.preferences.ratingStyle == RatingStyle.Thumbs) {
-            ThumbButton(c, track, up = false)
-            ThumbButton(c, track, up = true)
+            ThumbButton(c, track, up = false, scale = thumbScale)
+            ThumbButton(c, track, up = true, scale = thumbScale)
         } else {
             (1..5).forEach { value ->
                 Control(

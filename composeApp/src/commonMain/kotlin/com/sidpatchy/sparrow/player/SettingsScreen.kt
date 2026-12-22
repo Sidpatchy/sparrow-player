@@ -774,11 +774,25 @@ private fun AppearanceSettings(c: PlayerController) {
             }
         }
     }
-    if (supportsNowPlayingLayouts) {
+    if (supportsNowPlayingLayouts || !LocalIosPlayer.current) {
         AppearanceSection("Now Playing") {
-            val layouts = NowPlayingLayout.entries
-            Choice("Player layout on this device", prefs.nowPlayingLayout.label, layouts.map { it.label }) {
-                c.music.configure(c.music.preferences.copy(nowPlayingLayout = layouts[it]))
+            if (supportsNowPlayingLayouts) {
+                val layouts = NowPlayingLayout.entries
+                Choice("Player layout on this device", prefs.nowPlayingLayout.label, layouts.map { it.label }) {
+                    c.music.configure(c.music.preferences.copy(nowPlayingLayout = layouts[it]))
+                }
+                val controls = WidePlayerControls.entries
+                Choice("Controls on wide screens", prefs.widePlayerControls.label, controls.map { it.label },
+                    detail = "Keep shuffle and repeat at the bottom or move them beside the playback buttons.") {
+                    c.music.configure(c.music.preferences.copy(widePlayerControls = controls[it]))
+                }
+            }
+            if (!LocalIosPlayer.current) AppearanceToggle(
+                "Show volume slider",
+                "You can always adjust volume in Settings → Playback.",
+                prefs.showPlayerVolume,
+            ) {
+                c.music.configure(c.music.preferences.copy(showPlayerVolume = it))
             }
         }
     }

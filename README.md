@@ -37,7 +37,7 @@ An album-first music player for your own collection on **Android, iOS, macOS, Li
 ## Take your library with you
 
 - **Keep a favorite offline.** Download a specific edition, playlist, or track. Saved artwork and available lyrics travel with it.
-- **Follow the vocals.** Open **Now Playing → More → Show lyrics** for [synchronized lyrics](docs/reference.md#synchronized-lyrics), translations and tap-to-seek.
+- **Follow the vocals.** In Now Playing, choose **Lyrics** or open **More → Show lyrics**. Read [synchronized lyrics](docs/reference.md#synchronized-lyrics) and translations, or tap a line to jump to it.
 - **Leave the next few hours to Smart Cache.** By default, Sparrow prepares up to four hours of music within 2 GiB. A mix with a cached opener can start before the server responds.
 - **Start a mix without opening Home.** Use an app shortcut, the Android widget, or <kbd>Ctrl</kbd>/<kbd>⌘</kbd> + <kbd>Shift</kbd> + <kbd>M</kbd> on desktop. Pick your default in **Settings → Appearance → Home**.
 

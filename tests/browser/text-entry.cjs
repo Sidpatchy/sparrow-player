@@ -354,6 +354,12 @@ async function run(engine, mobile, layoutsOnly = false) {
 
   // Canvas navigation uses native pointer/touch input. The editable nodes themselves are real DOM.
   async function reveal(locator) {
+    if (layoutsOnly) {
+      // The layout controls fit in these viewports. Scrolling while Compose is
+      // still placing a new screen can move the settings picker out of sight.
+      await expect(locator).toBeInViewport({ratio: 1, timeout: 15000});
+      return locator.boundingBox();
+    }
     await locator.waitFor({state: 'attached', timeout: 3000}).catch(() => {});
     const viewport = page.viewportSize();
     for (let i = 0; i < 45; i++) {
@@ -495,7 +501,7 @@ async function run(engine, mobile, layoutsOnly = false) {
     assert.equal(await input('login-password').evaluate(node => node.form.method), 'post');
     await edit('login-password', password);
     await click(btn('Create administrator'));
-    await btn('Scan library').waitFor({timeout: 30000});
+    await btn(/^Library & scanning/).waitFor({timeout: 30000});
     assert.equal((await rest('getUser', {username})).user.adminRole, true);
 
     if (layoutsOnly) {
@@ -503,12 +509,19 @@ async function run(engine, mobile, layoutsOnly = false) {
       const album = (await rest('search3', {query: 'Field Album'})).searchResult3.album[0];
       await visit('Library', {page: 'Album', albumId: album.id});
       await click(btn('Play album'));
-      const expand = btn('Field Artist Field Track');
+      const expand = btn('Field Track Field Artist');
       const collapse = btn('Collapse now playing');
       const upNext = btn('UP NEXT');
       await click(expand);
       await collapse.waitFor();
+      // Keep the short fixture from advancing while comparing styles and reloading.
+      await click(btn('Pause'));
+      await reveal(btn('Play'));
       assert.equal(await upNext.count(), 0, 'Large artwork should open without a queue');
+      const mute = btn('Mute or unmute');
+      const classicShuffle = await reveal(btn('Shuffle'));
+      assert(classicShuffle.y > (await reveal(mute)).y, 'Classic should keep shuffle below volume');
+      assert.equal((await reveal(btn('Lyrics'))).y, classicShuffle.y);
       await click(btn('Queue'));
       await upNext.waitFor();
       await click(btn('BACK TO'));
@@ -516,11 +529,32 @@ async function run(engine, mobile, layoutsOnly = false) {
       await btn('RELATED').waitFor();
       await click(collapse);
       await click(expand);
+      await collapse.waitFor();
       assert.equal(await upNext.count(), 0, 'Opening the queue must not change the default');
       await click(collapse);
 
       await click(btn('Settings'));
-      await click(btn(/^Appearance /));
+      await click(btn('Appearance'));
+      await page.setViewportSize({width: 1400, height: 1000});
+      const controls = /^Controls on wide screens /;
+      const chooseControls = async style => {
+        await click(btn(controls));
+        await click(page.getByRole('radio', {name: style, exact: true}).or(btn(style)));
+        await btn(new RegExp(`^Controls on wide screens ${style}`)).waitFor();
+      };
+      await btn(/^Controls on wide screens Classic/).waitFor();
+      await chooseControls('Centered icons and labels');
+      const volume = btn(/^Show volume slider/).or(page.getByRole('switch', {name: /^Show volume slider/}));
+      await click(volume);
+      await click(expand);
+      await reveal(collapse);
+      await expect(mute).toHaveCount(0);
+      assert((await reveal(btn('Shuffle'))).y < (await reveal(btn('Lyrics'))).y);
+      await click(btn('Lyrics'));
+      await expect(page.getByText('No lyrics found for this track.', {exact: true})).toBeInViewport();
+      await click(collapse);
+      await chooseControls('Centered icons only');
+      await page.setViewportSize({width: 1400, height: 850});
       let compactPlayX;
       for (const layout of ['Compact player + queue', 'Large artwork + queue']) {
         await click(btn(/Player layout on this device/));
@@ -531,7 +565,14 @@ async function run(engine, mobile, layoutsOnly = false) {
         const play = await reveal(btn('Previous track'));
         assert(play.x < queue.x, 'Playback controls should be to the left of the queue');
         if (layout === 'Compact player + queue') compactPlayX = play.x;
-        else assert(play.x > compactPlayX + 120, 'Large artwork should occupy its own column');
+        else {
+          assert(play.x > compactPlayX + 120, 'Large artwork should occupy its own column');
+          await click(btn('Lyrics'));
+          await expect(page.getByText('No lyrics found for this track.', {exact: true})).toBeInViewport();
+          await expect(upNext).toBeInViewport();
+          await expect(btn('Next track')).toBeInViewport();
+          await click(btn('Lyrics'));
+        }
         await page.setViewportSize({width: 390, height: 844});
         await expect(upNext).toBeInViewport({ratio: 1});
         if (layout === 'Compact player + queue') await click(btn('Show large artwork'));
@@ -542,29 +583,67 @@ async function run(engine, mobile, layoutsOnly = false) {
       }
       await page.reload();
       await btn('Player layout on this device Large artwork + queue').waitFor();
-      // Keep the saved layout across reloads, as on a phone upgraded from a build
-      // that offered the picker on every device.
+      await btn(/^Controls on wide screens Centered icons only/).waitFor();
+      await expect.poll(() => paintedPlayer(page), {timeout: 15000}).toBe(true);
+      await expect(expand).toBeEnabled();
+      // Start the touch devices from the saved Appearance page, before opening
+      // the player again changes the persisted navigation state.
       const saved = await context.storageState({indexedDB: true});
-      for (const deviceName of ['iPhone 13', 'Pixel 7', 'iPad Mini']) {
+      await click(expand);
+      await reveal(upNext);
+      await expect(mute).toHaveCount(0);
+      await click(collapse);
+      await page.setViewportSize({width: 1400, height: 1000});
+      await click(volume);
+      await click(expand);
+      await reveal(mute);
+      await click(collapse);
+      for (const deviceName of ['iPhone 13', 'Pixel 7', 'iPad Mini landscape']) {
         const device = await browser.newContext({...devices[deviceName], storageState: saved, serviceWorkers: 'block'});
         try {
           const screen = await device.newPage();
+          screen.on('pageerror', error => errors.push(`${deviceName}: ${error.message}`));
           const button = name => screen.getByRole('button', {name, exact: true});
           const tap = async name => {
             const target = button(name);
-            await expect(target).toBeInViewport();
-            const box = await target.boundingBox();
-            await screen.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+            await expect(target).toBeInViewport({ratio: 1});
+            await expect(target).toBeEnabled();
+            // Compose paints the actual button on the canvas underneath the
+            // accessibility node. Let Playwright resolve it again if it moves.
+            await target.tap({force: true});
           };
           await screen.goto(f.origin + '/player/');
           await screen.getByText('Background saturation', {exact: true}).first().waitFor();
-          if (deviceName === 'iPad Mini') {
+          await expect.poll(() => paintedPlayer(screen), {
+            message: `${deviceName} did not finish restoring`, timeout: 15000,
+          }).toBe(true);
+          if (deviceName === 'iPad Mini landscape') {
             await button('Player layout on this device Large artwork + queue').waitFor();
+            await screen.getByRole('button', {name: /^Controls on wide screens Centered icons only/}).waitFor();
+            await tap('Field Track Field Artist');
+            await expect(button('UP NEXT')).toBeInViewport();
+            await tap('Lyrics');
+            await expect(screen.getByText('No lyrics found for this track.', {exact: true})).toBeInViewport();
+            await expect(button('UP NEXT')).toBeInViewport();
+            await expect(button('Collapse now playing')).toBeInViewport({ratio: 1});
+            await tap('Lyrics');
+            await screen.setViewportSize(devices['iPad Mini'].viewport);
+            await expect.poll(async () => (await button('UP NEXT').boundingBox())?.y ?? 0,
+              {timeout: 15000}).toBeGreaterThan(768);
+            await expect(button('UP NEXT')).toBeInViewport({ratio: 1});
           } else {
             await expect(screen.getByRole('button', {name: /Player layout on this device/})).toHaveCount(0);
-            await tap('Field Artist Field Track');
+            await expect(screen.getByRole('button', {name: controls})).toHaveCount(0);
+            await tap('Field Track Field Artist');
+            await expect(button('Collapse now playing')).toBeInViewport();
+            await expect(button('UP NEXT')).toHaveCount(0);
             await tap('Queue');
             await expect(button('Show large artwork')).toBeInViewport();
+            await expect(button('UP NEXT')).toBeInViewport();
+            await tap('Show large artwork');
+            await expect(button('UP NEXT')).toHaveCount(0);
+            const {width, height} = screen.viewportSize();
+            await swipe(screen, width / 2, height * .12, height * .7);
             await expect(button('UP NEXT')).toBeInViewport();
           }
         } finally {
@@ -572,7 +651,7 @@ async function run(engine, mobile, layoutsOnly = false) {
         }
       }
       assert.deepEqual(errors, []);
-      console.log('PASS Now Playing: desktop and iPad layouts, phone artwork default and on-demand queue');
+      console.log('PASS Now Playing: wide control styles, desktop and iPad layouts, phone artwork default and on-demand queue');
       return;
     }
 
@@ -887,10 +966,11 @@ function assertInventory() {
 module.exports = {fixture, paintedPlayer, swipe, username, password};
 
 if (require.main === module) (async () => {
-  assertInventory();
   const mode = process.argv[2] || 'all';
+  // The standalone player layout check uses the server fixture but no field inventory.
+  if (mode === 'layouts') return run(chromium, false, true);
+  assertInventory();
   if (mode === 'all' || mode === 'desktop') await run(chromium, false);
-  if (mode === 'layouts') await run(chromium, false, true);
   if (mode === 'all' || mode === 'mobile') await run(chromium, true);
   if (mode === 'firefox') await run(firefox, false);
   if (mode === 'webkit') await run(webkit, true);

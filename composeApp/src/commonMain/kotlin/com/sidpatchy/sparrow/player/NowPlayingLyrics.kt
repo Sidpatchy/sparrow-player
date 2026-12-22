@@ -20,13 +20,16 @@ internal fun NowPlayingLyrics(
     client: OpenSubsonicClient,
     id: String,
     modifier: Modifier,
-) = LyricsPanel(controller, client, id, modifier) { Menu() }
+    wideScale: Float? = null,
+) = LyricsPanel(controller, client, id, modifier, wideScale = wideScale) { Menu(wideScale ?: 1f) }
 
 @Composable
-private fun LyricOptions.Menu() {
+private fun LyricOptions.Menu(scale: Float) {
     var expanded by remember { mutableStateOf(false) }
     var timing by remember { mutableStateOf(false) }
-    IconButton({ expanded = true }) { Symbol(Res.drawable.ic_tune, "Lyrics options") }
+    IconButton({ expanded = true }, Modifier.size(48.dp * scale)) {
+        Symbol(Res.drawable.ic_tune, "Lyrics options", Modifier.size(24.dp * scale))
+    }
     if (!expanded) return
     fun dismiss() {
         timing = false

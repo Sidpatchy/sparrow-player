@@ -26,7 +26,7 @@ internal fun PlayingTrackMenu(
     track: Track,
     dismiss: () -> Unit,
     lyricsVisible: Boolean,
-    toggleLyrics: () -> Unit,
+    toggleLyrics: (() -> Unit)?,
     showQueue: () -> Unit,
 ) {
     var page by remember { mutableStateOf("track") }
@@ -123,10 +123,10 @@ internal fun PlayingTrackMenu(
         }
         when (page) {
             "track" -> {
-                if (lyricsVisible || c.offline || "songLyrics" in c.capabilities)
+                if (toggleLyrics != null)
                     MenuAction(
                         if (lyricsVisible) "Hide lyrics" else "Show lyrics",
-                        Res.drawable.ic_library_music,
+                        Res.drawable.ic_subtitles,
                     ) {
                         toggleLyrics()
                         dismiss()

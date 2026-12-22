@@ -1749,7 +1749,7 @@ private fun NowPlaying(
     val inlineWaveform = c.cachedWaveform(track)
     val fetched by
         key(track.id, client) {
-            produceState<com.sidpatchy.sparrow.extensions.Waveform?>(
+            produceState<Waveform?>(
                 null,
                 client,
                 track.id,
@@ -1775,14 +1775,16 @@ private fun NowPlaying(
         val height = maxHeight
         val landscape =
             width.value / height.value.coerceAtLeast(1f) > if (width <= 500.dp) 1.4f else 1f
-        val largeWithQueue = preferred == NowPlayingLayout.ArtworkAndQueue
-        // The horizontal player needs room for both its artwork and its transport controls.
+        // Opening Queue can keep both artwork and lyrics when the player still fits.
+        val largeQueueWidth = (width * .30f).coerceIn(290.dp, 440.dp)
+        val largeWithQueue = preferred == NowPlayingLayout.ArtworkAndQueue ||
+            preferred == NowPlayingLayout.Artwork && landscape && widePlayerFits(width - largeQueueWidth, height)
         val queueFitsBeside = landscape && when {
             largeWithQueue -> width >= 1000.dp && height >= 360.dp
             else -> width >= 700.dp && height >= 600.dp
         }
-        val showQueueAlongside = queueVisible && (largeWithQueue || !lyricsVisible)
-        val stackedQueue = showQueueAlongside && largeWithQueue && !queueFitsBeside
+        val showQueue = queueVisible && (largeWithQueue || !lyricsVisible)
+        val stackedQueue = showQueue && largeWithQueue && !queueFitsBeside
         val scroll = remember { ScrollState(0) }
         val dismiss = if (!lyricsVisible) swipeDownToCollapse(scroll, displacement, collapse) else Modifier
         val scope = rememberCoroutineScope()
@@ -1796,59 +1798,60 @@ private fun NowPlaying(
                 queueVisible = !queueVisible
             }
         }
-        val panel: @Composable (Boolean, Boolean) -> Unit =
-            { horizontal, compactCover ->
-                PlayerPanel(c, client, track, waveform, coverMotion, horizontal, compactCover,
-                    lyricsVisible, collapse, toggleQueue) {
-                    menuOpen = true
+        val toggleLyrics: (() -> Unit)? =
+            if (lyricsVisible || c.offline || "songLyrics" in c.capabilities) {
+                {
+                    lyricsVisible = !lyricsVisible
+                    if (lyricsVisible) scope.launch { scroll.scrollTo(0) }
                 }
+            } else null
+        if (showQueue && !largeWithQueue && !queueFitsBeside) {
+            Column(Modifier.fillMaxSize()) {
+                Row(Modifier.fillMaxWidth().then(dismiss), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f)) { MiniPlayer(c, client, coverMotion, toggleQueue) }
+                    Control(Res.drawable.ic_more_horiz, "Track menu", onClick = { menuOpen = true })
+                    Control(Res.drawable.ic_album, "Show large artwork", onClick = toggleQueue)
+                    Control(Res.drawable.ic_keyboard_arrow_down, "Collapse now playing", onClick = collapse)
+                }
+                QueuePanel(c, client, track, Modifier.fillMaxWidth().weight(1f))
             }
-        when {
-            showQueueAlongside && queueFitsBeside -> {
-                Row(Modifier.fillMaxSize()) {
-                    Box(Modifier.weight(1f).fillMaxHeight().then(dismiss)) {
-                        panel(largeWithQueue, !largeWithQueue)
+        } else {
+            val beside = showQueue && queueFitsBeside
+            val compactCover = beside && !largeWithQueue
+            val panelHeight = when {
+                lyricsVisible -> height
+                stackedQueue -> (height - 140.dp).coerceAtLeast(if (landscape) 180.dp else 420.dp)
+                landscape -> height
+                else -> height.coerceAtLeast(440.dp)
+            }
+            // Keep the player in the same composition while the queue opens and closes.
+            // In particular, keep the selected translation and scrolling position.
+            Row(Modifier.fillMaxSize()) {
+                val queueBelow = !beside && (!lyricsVisible || stackedQueue)
+                Column(Modifier.weight(1f).fillMaxHeight().then(dismiss).verticalScroll(scroll, enabled = queueBelow)) {
+                    Box(Modifier.fillMaxWidth().height(panelHeight)) {
+                        PlayerPanel(c, client, track, waveform, coverMotion, landscape && !compactCover, compactCover,
+                            lyricsVisible, toggleLyrics, showQueue, collapse, toggleQueue) { menuOpen = true }
                     }
-                    val queueWidth =
-                        if (largeWithQueue) (width * .30f).coerceIn(290.dp, 440.dp) else width / 2
+                    if (queueBelow) {
+                        // Reserve room to swipe up, without exposing an offscreen queue
+                        // to keyboard or screen reader navigation.
+                        val hidden = with(LocalDensity.current) { (panelHeight - height).roundToPx() }
+                        val inView by remember(scroll, hidden) { derivedStateOf { scroll.value > hidden } }
+                        val space = Modifier.fillMaxWidth().height(height)
+                        if (inView) QueuePanel(c, client, track, space, scrollTracks = !scroll.canScrollForward)
+                        else Spacer(space)
+                    }
+                }
+                if (beside) {
+                    val queueWidth = if (largeWithQueue) largeQueueWidth else width / 2
                     QueuePanel(
                         c, client, track, Modifier.width(queueWidth).fillMaxHeight().padding(start = 12.dp)
                     )
                 }
             }
-            showQueueAlongside && !largeWithQueue -> {
-                Column(Modifier.fillMaxSize()) {
-                    Row(Modifier.fillMaxWidth().then(dismiss), verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.weight(1f)) { MiniPlayer(c, client, coverMotion, toggleQueue) }
-                        Control(Res.drawable.ic_more_horiz, "Track menu", onClick = { menuOpen = true })
-                        Control(Res.drawable.ic_album, "Show large artwork", onClick = toggleQueue)
-                        Control(Res.drawable.ic_keyboard_arrow_down, "Collapse now playing", onClick = collapse)
-                    }
-                    QueuePanel(c, client, track, Modifier.fillMaxWidth().weight(1f))
-                }
-            }
-            else -> {
-                // On phones keep swipe-up access to the queue. The artwork-only view
-                // starts with a full viewport; the combined view leaves the queue in sight.
-                val panelHeight = when {
-                    lyricsVisible -> height
-                    stackedQueue -> (height - 140.dp).coerceAtLeast(if (landscape) 180.dp else 420.dp)
-                    landscape -> height
-                    else -> height.coerceAtLeast(440.dp)
-                }
-                Column(Modifier.fillMaxSize().then(dismiss).verticalScroll(scroll, enabled = !lyricsVisible)) {
-                    Box(Modifier.fillMaxWidth().height(panelHeight)) { panel(landscape, false) }
-                    QueuePanel(
-                        c, client, track, Modifier.fillMaxWidth().height(height),
-                        scrollTracks = !scroll.canScrollForward,
-                    )
-                }
-            }
         }
-        if (menuOpen) PlayingTrackMenu(c, client, track, { menuOpen = false }, lyricsVisible, {
-            lyricsVisible = !lyricsVisible
-            if (lyricsVisible) scope.launch { scroll.scrollTo(0) }
-        }) {
+        if (menuOpen) PlayingTrackMenu(c, client, track, { menuOpen = false }, lyricsVisible, toggleLyrics) {
             if (!largeWithQueue) lyricsVisible = false
             if (stackedQueue) scope.launch { scroll.animateScrollTo(scroll.maxValue) }
             else queueVisible = true
@@ -1934,11 +1937,13 @@ private fun PlayerPanel(
     c: PlayerController,
     client: OpenSubsonicClient,
     track: Track,
-    waveform: com.sidpatchy.sparrow.extensions.Waveform?,
+    waveform: Waveform?,
     coverMotion: Modifier,
     landscape: Boolean,
     sideBySide: Boolean,
     lyricsVisible: Boolean,
+    toggleLyrics: (() -> Unit)?,
+    queueVisible: Boolean,
     collapse: () -> Unit,
     queue: () -> Unit,
     menu: () -> Unit,
@@ -1947,6 +1952,25 @@ private fun PlayerPanel(
         val width = maxWidth
         val height = maxHeight
         val portrait = !landscape && !sideBySide
+        val artwork: @Composable (Dp) -> Unit = { poster ->
+            Art(
+                client,
+                track.coverArt,
+                coverMotion
+                    .sizeIn(maxWidth = poster, maxHeight = poster).aspectRatio(1f)
+                    .then(swipeArtworkToSkip(c::previous, c::next))
+                    .shadow(14.dp, RoundedCornerShape(8.dp))
+                    .clip(RoundedCornerShape(8.dp)),
+                description = if (track.album.isBlank()) "Album cover" else "Album cover: ${track.album}",
+            )
+        }
+        if (landscape && widePlayerFits(width, height)) {
+            WideNowPlaying(
+                c, client, track, waveform, artwork,
+                lyricsVisible, toggleLyrics, queueVisible, queue, menu, collapse,
+            )
+            return@BoxWithConstraints
+        }
         val poster =
             when {
                 sideBySide -> minOf(height / 2.5f, width - 30.dp)
@@ -1958,15 +1982,7 @@ private fun PlayerPanel(
         val posterContent: @Composable () -> Unit = {
             if (lyricsVisible)
                 NowPlayingLyrics(c, client, track.id, Modifier.width(poster).fillMaxHeight())
-            else Art(
-                client,
-                track.coverArt,
-                coverMotion
-                    .sizeIn(maxWidth = poster, maxHeight = poster).aspectRatio(1f)
-                    .then(swipeArtworkToSkip(c::previous, c::next))
-                    .shadow(14.dp, RoundedCornerShape(8.dp))
-                    .clip(RoundedCornerShape(8.dp)),
-            )
+            else artwork(poster)
         }
         if (landscape && height <= 150.dp) {
             Row(
@@ -1995,7 +2011,7 @@ private fun PlayerPanel(
                 }
                 if (width > 700.dp)
                     Box(Modifier.weight(1.2f)) {
-                        Waveform(c, track, waveform?.loudness?.ifEmpty { waveform.peak }.orEmpty())
+                        PlaybackWaveform(c, track, waveform)
                     }
                 CompactTransport(c, collapse, width > 450.dp)
             }
@@ -2034,7 +2050,7 @@ private fun PlayerPanel(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    Waveform(c, track, waveform?.loudness?.ifEmpty { waveform.peak }.orEmpty())
+                    PlaybackWaveform(c, track, waveform)
                     CompactTransport(c, collapse, true)
                 }
             }
@@ -2286,17 +2302,65 @@ private fun QueuePanel(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun PlaybackControls(
     c: PlayerController,
     track: Track,
-    waveform: com.sidpatchy.sparrow.extensions.Waveform?,
+    waveform: Waveform?,
     narrow: Boolean = false,
     showVolume: Boolean = true,
     compact: Boolean = false,
     sideBySide: Boolean = false,
     menu: () -> Unit,
+) {
+    Column(
+        Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(if (compact) 7.dp else 15.dp),
+    ) {
+        if (narrow) PlaybackWaveform(c, track, waveform)
+        val titleSize = if (sideBySide) 20.sp else 17.sp
+        Column(
+            Modifier.fillMaxWidth()
+                .clickable(role = Role.Button, onClickLabel = "Track menu", onClick = menu),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Text(
+                track.displayArtist,
+                fontSize = titleSize,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                track.title,
+                fontSize = titleSize,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+            )
+            Text(
+                track.album + (track.year?.let { " ($it)" } ?: ""),
+                fontSize = titleSize,
+                color = Muted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (!narrow) PlaybackWaveform(c, track, waveform)
+        PlaybackDetails(c, track, waveform)
+        PlaybackTransport(c, track, showShuffleAndRepeat = sideBySide)
+        if (showVolume) PlaybackVolume(c)
+    }
+}
+
+@Composable
+internal fun PlaybackDetails(
+    c: PlayerController,
+    track: Track,
+    waveform: Waveform?,
+    wideScale: Float? = null,
 ) {
     val quality = (c.localQuality ?: c.streamQuality).takeIf { c.playbackPathTrack == track.id }
     val local = quality != null && c.localQuality != null
@@ -2357,156 +2421,129 @@ private fun PlaybackControls(
                 if (quality != null) c.playbackOutput?.let { Text(it, color = Muted) }
             }
         }
-    Column(
-        Modifier.fillMaxWidth(),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(if (compact) 7.dp else 15.dp),
+    val scale = wideScale ?: 1f
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp * scale),
     ) {
-        if (narrow) Waveform(c, track, waveform?.loudness?.ifEmpty { waveform.peak }.orEmpty())
-        val titleSize = if (sideBySide) 20.sp else 17.sp
-        Column(
-            Modifier.fillMaxWidth()
-                .clickable(role = Role.Button, onClickLabel = "Track menu", onClick = menu),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(3.dp),
-        ) {
-            Text(
-                track.displayArtist,
-                fontSize = titleSize,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                track.title,
-                fontSize = titleSize,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-            )
-            Text(
-                track.album + (track.year?.let { " ($it)" } ?: ""),
-                fontSize = titleSize,
-                color = Muted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        if (!narrow) Waveform(c, track, waveform?.loudness?.ifEmpty { waveform.peak }.orEmpty())
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
-                StatusTooltip(
-                    summary,
-                    accessibleLabel = "Playback path: $summary",
-                    onClick = { pathOpen = true },
-                ) {
-                    Row(
-                        Modifier.padding(vertical = 5.dp),
-                        horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.End),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(codec, fontSize = 13.sp, color = Muted)
-                        val dotColor =
-                            when {
-                                quality == null || !local && "sparrowEditions" !in c.capabilities ->
-                                    Muted
-                                quality.format == "original" -> Color(0xFF72D69B)
-                                else -> Color(0xFF78BFFF)
-                            }
-                        Box(
-                            if (local) Modifier.size(8.dp).background(dotColor, CircleShape)
-                            else Modifier.size(8.dp).border(1.5.dp, dotColor, CircleShape)
-                        )
-                    }
-                }
-            }
-            if (c.music.preferences.ratingStyle == RatingStyle.Stars)
-                TrackRatingControls(c, track, iconSize = 19.dp, hitSize = 22.dp)
-            Box(Modifier.weight(1f)) {
-                if (quality != null && quality.format != "original")
-                    Text("${quality.kbps} kbps", fontSize = 13.sp, color = Muted)
-                else
-                    (waveform?.samplingRate ?: track.samplingRate)?.let {
-                        Text(
-                            "${it/1000.0}${(waveform?.bitDepth ?: track.bitDepth)?.let{b->" / $b"}?:""}",
-                            fontSize = 13.sp,
-                            color = Muted,
-                        )
-                    }
-            }
-        }
-        val thumbs = c.music.preferences.ratingStyle == RatingStyle.Thumbs
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(if (thumbs) 4.dp else 10.dp),
-        ) {
-            if (thumbs)
-                ThumbButton(c, track, up = false)
-            else if (sideBySide)
-                Control(
-                    Res.drawable.ic_shuffle,
-                    "Shuffle",
-                    selected = c.shuffle,
-                    iconSize = 28.dp,
-                    onClick = c::toggleShuffle,
-                )
-            Control(
-                Res.drawable.ic_skip_previous,
-                "Previous track",
-                iconSize = 34.dp,
-                hitSize = if (thumbs) 44.dp else 54.dp,
-                onClick = c::previous,
-            )
-            PlayPauseButton(c.playing, hitSize = 60.dp, onClick = c::togglePlayback)
-            Control(
-                Res.drawable.ic_skip_next,
-                "Next track",
-                iconSize = 34.dp,
-                hitSize = if (thumbs) 44.dp else 54.dp,
-                onClick = c::next,
-            )
-            if (thumbs)
-                ThumbButton(c, track, up = true)
-            else if (sideBySide)
-                Control(
-                    if (c.repeatMode == 2) Res.drawable.ic_repeat_one else Res.drawable.ic_repeat,
-                    "Repeat",
-                    selected = c.repeatMode != 0,
-                    iconSize = 28.dp,
-                    onClick = c::cycleRepeat,
-                )
-        }
-        if (showVolume && !LocalIosPlayer.current)
-            Row(
-                Modifier.fillMaxWidth(.85f).padding(horizontal = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
+        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+            StatusTooltip(
+                summary,
+                accessibleLabel = "Playback path: $summary",
+                onClick = { pathOpen = true },
             ) {
-                Control(
-                    if (c.volume == 0) Res.drawable.ic_volume_off else Res.drawable.ic_volume_up,
-                    "Mute or unmute",
+                Row(
+                    Modifier.padding(vertical = 5.dp * scale),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp * scale, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    c.changeVolume(if (c.volume == 0) 80 else 0)
+                    Text(codec, fontSize = 13.sp * scale, lineHeight = 22.sp * scale, color = Muted)
+                    val dotColor = when {
+                        quality == null || !local && "sparrowEditions" !in c.capabilities -> Muted
+                        quality.format == "original" -> Color(0xFF72D69B)
+                        else -> Color(0xFF78BFFF)
+                    }
+                    val dot = Modifier.size(8.dp * scale)
+                    Box(
+                        if (local) dot.background(dotColor, CircleShape)
+                        else dot.border(1.5.dp * scale, dotColor, CircleShape)
+                    )
                 }
-                VolumeSlider(c, Modifier.weight(1f))
             }
+        }
+        if (wideScale != null)
+            TrackRatingControls(c, track, iconSize = 21.dp * scale, hitSize = 28.dp * scale, thumbScale = scale)
+        else if (c.music.preferences.ratingStyle == RatingStyle.Stars)
+            TrackRatingControls(c, track, iconSize = 19.dp, hitSize = 22.dp)
+        Box(Modifier.weight(1f)) {
+            playbackQualityLabel(track, quality, waveform)?.let {
+                Text(it, fontSize = 13.sp * scale, lineHeight = 22.sp * scale, color = Muted)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun PlaybackTransport(
+    c: PlayerController,
+    track: Track,
+    showShuffleAndRepeat: Boolean,
+    wideScale: Float? = null,
+) {
+    val scale = wideScale ?: 1f
+    val wide = wideScale != null
+    val thumbs = !wide && c.music.preferences.ratingStyle == RatingStyle.Thumbs
+    val skipIcon = if (wide) 40.dp * scale else 34.dp
+    val skipHit = if (thumbs) 44.dp else 54.dp * scale
+    val spacing = if (thumbs) 4.dp else if (wide) 11.dp * scale else 10.dp
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(spacing),
+    ) {
+        if (thumbs)
+            ThumbButton(c, track, up = false)
+        else if (showShuffleAndRepeat)
+            Control(
+                Res.drawable.ic_shuffle,
+                "Shuffle",
+                selected = c.shuffle,
+                iconSize = 28.dp * scale,
+                hitSize = 48.dp * scale,
+                onClick = c::toggleShuffle,
+            )
+        Control(Res.drawable.ic_skip_previous, "Previous track",
+            iconSize = skipIcon, hitSize = skipHit, onClick = c::previous)
+        PlayPauseButton(c.playing, hitSize = if (wide) 72.dp * scale else 60.dp, onClick = c::togglePlayback)
+        Control(Res.drawable.ic_skip_next, "Next track",
+            iconSize = skipIcon, hitSize = skipHit, onClick = c::next)
+        if (thumbs)
+            ThumbButton(c, track, up = true)
+        else if (showShuffleAndRepeat)
+            Control(
+                if (c.repeatMode == 2) Res.drawable.ic_repeat_one else Res.drawable.ic_repeat,
+                "Repeat",
+                selected = c.repeatMode != 0,
+                iconSize = 28.dp * scale,
+                hitSize = 48.dp * scale,
+                onClick = c::cycleRepeat,
+            )
+    }
+}
+
+@Composable
+internal fun PlaybackVolume(c: PlayerController, wideScale: Float? = null) {
+    if (LocalIosPlayer.current || !c.music.preferences.showPlayerVolume) return
+    val scale = wideScale ?: 1f
+    Row(
+        Modifier.fillMaxWidth(if (wideScale != null) .76f else .85f).padding(horizontal = 6.dp * scale),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Control(
+            if (c.volume == 0) Res.drawable.ic_volume_off else Res.drawable.ic_volume_up,
+            "Mute or unmute",
+            iconSize = 24.dp * scale,
+            hitSize = 48.dp * scale,
+        ) {
+            c.changeVolume(if (c.volume == 0) 80 else 0)
+        }
+        VolumeSlider(c, Modifier.weight(1f), scale)
+        if (wideScale != null) Control(Res.drawable.ic_cast, "Casting unavailable", enabled = false,
+            hitSize = 48.dp * scale, iconSize = 24.dp * scale) {}
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun VolumeSlider(c: PlayerController, modifier: Modifier = Modifier) {
+internal fun VolumeSlider(c: PlayerController, modifier: Modifier = Modifier, scale: Float = 1f) {
     Slider(
         c.volume.toFloat(),
         { c.changeVolume(it.toInt()) },
         valueRange = 0f..100f,
-        modifier = modifier.height(36.dp),
-        thumb = { Box(Modifier.size(14.dp).background(TextPrimary, CircleShape)) },
+        modifier = modifier.height(36.dp * scale),
+        thumb = { Box(Modifier.size(14.dp * scale).background(TextPrimary, CircleShape)) },
         track = {
             val accent = LocalPalette.current.accent
-            Canvas(Modifier.fillMaxWidth().height(4.dp)) {
+            Canvas(Modifier.fillMaxWidth().height(4.dp * scale)) {
                 val y = size.height / 2
                 drawLine(
                     Muted.copy(alpha = .32f),
@@ -2529,7 +2566,8 @@ internal fun VolumeSlider(c: PlayerController, modifier: Modifier = Modifier) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun Waveform(c: PlayerController, t: Track, peaks: List<Float>) {
+internal fun PlaybackWaveform(c: PlayerController, t: Track, waveform: Waveform?, scale: Float = 1f) {
+    val peaks = waveform?.loudness?.ifEmpty { waveform.peak }.orEmpty()
     val length = (t.duration * 1000L).coerceAtLeast(1)
     val displayPosition = rememberPlaybackPosition(c)
     val drag = remember(t.id, c.index) { mutableStateOf<Float?>(null) }
@@ -2561,21 +2599,22 @@ private fun Waveform(c: PlayerController, t: Track, peaks: List<Float>) {
         }
     val scope = rememberCoroutineScope()
     var finishSeek by remember(t.id, c.index) { mutableStateOf<Job?>(null) }
-    val timeTextStyle = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
-    val timeWidth = with(LocalDensity.current) { 13.sp.toDp() * .65f * duration(length).length } + 4.dp
+    val timeTextStyle = LocalTextStyle.current.copy(
+        fontFeatureSettings = "tnum", fontSize = 13.sp * scale, lineHeight = 22.sp * scale,
+        fontWeight = FontWeight.SemiBold,
+    )
+    val timeWidth = with(LocalDensity.current) { timeTextStyle.fontSize.toDp() * .65f * duration(length).length } + 4.dp * scale
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = 5.dp),
+        Modifier.fillMaxWidth().padding(horizontal = 5.dp * scale),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(7.dp),
+        horizontalArrangement = Arrangement.spacedBy(7.dp * scale),
     ) {
         Text(
             duration(elapsedSeconds * 1000),
             Modifier.width(timeWidth),
             maxLines = 1,
             style = timeTextStyle,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold,
-            textAlign = androidx.compose.ui.text.style.TextAlign.End,
+            textAlign = TextAlign.End,
         )
         Slider(
             sliderPosition,
@@ -2594,21 +2633,21 @@ private fun Waveform(c: PlayerController, t: Track, peaks: List<Float>) {
                 }
             },
             modifier =
-                Modifier.weight(1f).height(48.dp).semantics {
+                Modifier.weight(1f).height(48.dp * scale).semantics {
                     contentDescription = "Playback position"
                 },
             thumb = {
                 // Keep Material's touch/keyboard slider geometry, but draw the thumb
                 // in the track so its x-coordinate is not rounded to a layout pixel.
-                Spacer(Modifier.size(12.dp, 48.dp))
+                Spacer(Modifier.size(12.dp * scale, 48.dp * scale))
             },
             track = {
-                WaveformTrack(peaks, progress)
+                WaveformTrack(peaks, progress, scale)
             },
         )
         Text(
             duration(if (remaining) remainingSeconds * 1000 else length),
-            Modifier.width(timeWidth + 8.dp).clickable(
+            Modifier.width(timeWidth + 8.dp * scale).clickable(
                 role = Role.Button,
                 onClickLabel = if (remaining) "Show total duration" else "Show time remaining",
             ) {
@@ -2616,28 +2655,26 @@ private fun Waveform(c: PlayerController, t: Track, peaks: List<Float>) {
             },
             maxLines = 1,
             style = timeTextStyle,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold,
         )
     }
 }
 
 @Composable
-internal fun WaveformTrack(peaks: List<Float>, progress: State<Float>) {
+internal fun WaveformTrack(peaks: List<Float>, progress: State<Float>, scale: Float = 1f) {
     // Let the album accent animate without rebuilding the waveform path each frame.
     val accent by rememberUpdatedState(LocalPalette.current.accent)
     val drawing =
-        remember(peaks, progress) {
+        remember(peaks, progress, scale) {
             Modifier.drawWithCache {
                 val center = size.height / 2
-                val waveformHalfHeight = 17.5.dp.toPx()
+                val waveformHalfHeight = 17.5.dp.toPx() * scale
                 val path = Path()
                 // Match the amount of detail to the actual drawing width. Average neighboring
                 // loudness samples when shrinking, without inventing detail on older servers.
                 val count = minOf(peaks.size, (size.width / 3.dp.toPx()).toInt().coerceAtLeast(2))
                 val amplitudes =
                     if (count < 2) {
-                        floatArrayOf(1.5.dp.toPx(), 1.5.dp.toPx())
+                        floatArrayOf(1.5.dp.toPx() * scale, 1.5.dp.toPx() * scale)
                     } else {
                         FloatArray(count) { i ->
                             val start = i * peaks.size / count
@@ -2693,32 +2730,44 @@ internal fun WaveformTrack(peaks: List<Float>, progress: State<Float>) {
                     }
                     drawLine(
                         accent,
-                        Offset(x, center - 3.dp.toPx()),
-                        Offset(x, center + 3.dp.toPx()),
-                        strokeWidth = 2.dp.toPx(),
+                        Offset(x, center - 3.dp.toPx() * scale),
+                        Offset(x, center + 3.dp.toPx() * scale),
+                        strokeWidth = 2.dp.toPx() * scale,
                         cap = StrokeCap.Round,
                     )
                 }
             }
         }
-    Spacer(Modifier.fillMaxWidth().height(48.dp).then(drawing))
+    Spacer(Modifier.fillMaxWidth().height(48.dp * scale).then(drawing))
 }
 
 @Composable
-private fun PlayerFooter(
+internal fun PlayerFooter(
     c: PlayerController,
     collapse: () -> Unit,
     queue: () -> Unit,
     more: () -> Unit,
     sideBySide: Boolean = false,
+    wideScale: Float? = null,
+    queueVisible: Boolean = false,
+    lyricsVisible: Boolean = false,
+    toggleLyrics: (() -> Unit)? = null,
 ) {
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        // Drop the inactive cast indicator before shrinking the five usable controls.
-        val showCast = maxWidth >= 48.dp * 6
-        val hit = minOf(maxWidth / (if (showCast) 6 else 5), 48.dp)
-        val centerCollapse = maxWidth >= hit * (if (sideBySide) 5 else 7)
+    val scale = wideScale ?: 1f
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(bottom = if (wideScale == null) 0.dp else 3.dp * scale)) {
+        // On wide screens Cast lives by the volume slider, leaving the last slot for Lyrics.
+        val target = 48.dp * scale
+        val showCast = wideScale == null && maxWidth >= target * 6
+        val slots = when {
+            wideScale != null -> 7 // Keep collapse centered between two groups of three.
+            showCast -> 6
+            else -> 5
+        }
+        val hit = minOf(maxWidth / slots, target)
+        val icon = 28.dp * scale
+        val centerCollapse = wideScale != null || maxWidth >= hit * (if (sideBySide) 5 else 7)
         Row(
-            Modifier.fillMaxWidth().height(54.dp),
+            Modifier.fillMaxWidth().height(54.dp * scale),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -2728,23 +2777,19 @@ private fun PlayerFooter(
                     Res.drawable.ic_more_horiz,
                     "More",
                     hitSize = hit,
-                    iconSize = 28.dp,
+                    iconSize = icon,
                     onClick = more,
                 )
-                Control(
-                    Res.drawable.ic_queue_music,
-                    "Queue",
-                    hitSize = hit,
-                    iconSize = 28.dp,
-                    onClick = queue,
-                )
+                if (wideScale != null)
+                    PlayerIconAction("Queue", Res.drawable.ic_queue_music, queueVisible, hit, icon, queue)
+                else Control(Res.drawable.ic_queue_music, "Queue", hitSize = hit, iconSize = icon, onClick = queue)
                 if (!sideBySide)
                     Control(
                         Res.drawable.ic_shuffle,
                         "Shuffle",
                         selected = c.shuffle,
                         hitSize = hit,
-                        iconSize = 28.dp,
+                        iconSize = icon,
                         onClick = c::toggleShuffle,
                     )
             }
@@ -2752,7 +2797,7 @@ private fun PlayerFooter(
                 Res.drawable.ic_keyboard_arrow_down,
                 "Collapse now playing",
                 hitSize = hit,
-                iconSize = 32.dp,
+                iconSize = 32.dp * scale,
                 onClick = collapse,
             )
             Row(side, horizontalArrangement = Arrangement.End) {
@@ -2763,15 +2808,17 @@ private fun PlayerFooter(
                         "Repeat",
                         selected = c.repeatMode != 0,
                         hitSize = hit,
-                        iconSize = 28.dp,
+                        iconSize = icon,
                         onClick = c::cycleRepeat,
                     )
-                if (showCast) Control(
+                if (toggleLyrics != null)
+                    PlayerIconAction("Lyrics", Res.drawable.ic_subtitles, lyricsVisible, hit, icon, toggleLyrics)
+                else if (showCast) Control(
                     Res.drawable.ic_cast,
                     "Casting unavailable",
                     enabled = false,
                     hitSize = hit,
-                    iconSize = 28.dp,
+                    iconSize = icon,
                 ) {}
             }
         }

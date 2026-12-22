@@ -193,11 +193,12 @@ internal fun RadioTuning(c: PlayerController, station: RadioStation, dismiss: ()
 }
 
 @Composable
-internal fun StationLabel(c: PlayerController, modifier: Modifier = Modifier) {
+internal fun StationLabel(c: PlayerController, modifier: Modifier = Modifier, scale: Float = 1f) {
     val station = c.currentStation ?: return
     var open by remember(station.key) { mutableStateOf(false) }
     TextButton(onClick = { open = true }, modifier = modifier) {
-        Text("${station.name}  ›", maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text("${station.name}  ›", fontSize = 14.sp * scale, lineHeight = 20.sp * scale,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
     if (open) RadioTuning(c, station) { open = false }
 }

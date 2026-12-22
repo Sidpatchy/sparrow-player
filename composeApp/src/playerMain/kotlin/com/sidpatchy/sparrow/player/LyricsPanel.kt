@@ -57,6 +57,7 @@ internal fun LyricsPanel(
     id: String,
     modifier: Modifier,
     remote: Boolean = false,
+    wideScale: Float? = null,
     options: (@Composable LyricOptions.() -> Unit)? = null,
 ) = key(client, id) {
     val online = !controller.offline && "songLyrics" in controller.capabilities
@@ -130,20 +131,43 @@ internal fun LyricsPanel(
         Brush.verticalGradient(listOf(palette.mini.copy(alpha = .36f), Color.Black.copy(alpha = .19f),
             palette.mini.copy(alpha = .45f)))
     }
-    Column(modifier.clip(RoundedCornerShape(18.dp)).background(backdrop)) {
+    val scale = wideScale ?: 1f
+    val brief = wideScale != null && timeline == null
+    val status = when {
+        loading -> "Finding lyrics…"
+        error != null -> error.orEmpty()
+        result?.sparrowInstrumental == true -> "Instrumental"
+        result != null || online -> "No lyrics found for this track."
+        else -> "Lyrics aren’t available offline for this track."
+    }
+    Column(modifier.clip(RoundedCornerShape(18.dp * scale)).background(backdrop)) {
         Row(
-            Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp).height(44.dp),
+            Modifier.fillMaxWidth().padding(start = 16.dp * scale, end = 4.dp * scale)
+                .heightIn(min = (if (brief) 60.dp else 44.dp) * scale),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                result?.sparrowSource?.let { "Lyrics · $it" } ?: "Lyrics",
-                Modifier.weight(1f), color = TextPrimary.copy(alpha = .76f), fontSize = 13.sp,
-                fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            )
-            if (loading && main != null) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+            if (brief) {
+                Symbol(Res.drawable.ic_library_music, null,
+                    Modifier.padding(end = 12.dp * scale).size(24.dp * scale), tint = Muted)
+                Column(Modifier.weight(1f).padding(vertical = 8.dp * scale)) {
+                    Text(status, fontWeight = FontWeight.SemiBold, fontSize = 16.sp * scale, lineHeight = 22.sp * scale)
+                    result?.sparrowSource?.let {
+                        Text("Lyrics · $it", color = Muted, fontSize = 13.sp * scale, lineHeight = 22.sp * scale)
+                    }
+                }
+                if (error != null && online) TextButton(onClick = { load(provider) }) { Text("Retry") }
+            } else {
+                Text(
+                    result?.sparrowSource?.let { "Lyrics · $it" } ?: "Lyrics",
+                    Modifier.weight(1f), color = TextPrimary.copy(alpha = .76f), fontSize = 13.sp * scale,
+                    lineHeight = 22.sp * scale,
+                    fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (loading && (main != null || brief)) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
             if (timeline?.synced == true && !following) {
                 TextButton(onClick = { following = true }, contentPadding = PaddingValues(horizontal = 8.dp)) {
-                    Text("Follow playback", fontSize = 12.sp, color = TextPrimary)
+                    Text("Follow playback", fontSize = 12.sp * scale, lineHeight = 18.sp * scale, color = TextPrimary)
                 }
             }
             if (options != null && result != null && (timeline?.synced == true || alternatives.isNotEmpty() ||
@@ -169,22 +193,21 @@ internal fun LyricsPanel(
             }
             val position = if (timeline.synced) rememberPlaybackPosition(controller) else remember { mutableStateOf(0.0) }
             LyricLines(timeline, position, main.offset + adjustment, following, reducedMotion(), result.sparrowCredits,
-                Modifier.weight(1f), { following = false }, { controller.seek(it) }, remote, seekRevision)
-        } else {
+                Modifier.weight(1f), { following = false }, { controller.seek(it) }, remote, seekRevision, wideScale)
+        } else if (!brief) {
             Box(Modifier.fillMaxSize().padding(12.dp), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     when {
                         loading -> CircularProgressIndicator(Modifier.size(22.dp))
                         error != null -> {
-                            Text(error.orEmpty(), color = Muted, textAlign = TextAlign.Center)
+                            Text(status, color = Muted, textAlign = TextAlign.Center)
                             if (online) TextButton(onClick = { load(provider) }) { Text("Retry") }
                         }
                         result?.sparrowInstrumental == true -> {
                             Symbol(Res.drawable.ic_library_music, null, Modifier.size(30.dp), tint = Muted)
-                            Text("Instrumental", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 20.sp)
+                            Text(status, color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 20.sp)
                         }
-                        result != null || online -> Text("No lyrics found for this track.", color = Muted, textAlign = TextAlign.Center)
-                        else -> Text("Lyrics aren’t available offline for this track.", color = Muted, textAlign = TextAlign.Center)
+                        else -> Text(status, color = Muted, textAlign = TextAlign.Center)
                     }
                 }
             }
@@ -205,6 +228,7 @@ internal fun LyricLines(
     seek: (Long) -> Unit,
     remote: Boolean = false,
     seekRevision: Long = 0,
+    wideScale: Float? = null,
 ) = key(timeline) {
     val list = rememberLazyListState()
     val active by remember(position, offset) {
@@ -235,16 +259,21 @@ internal fun LyricLines(
     BoxWithConstraints(modifier.fillMaxWidth()) {
         val narrow = maxWidth < 310.dp
         val large = maxWidth >= 450.dp
+        val scale = wideScale ?: 1f
         val size = when {
-            !timeline.synced -> 18
-            narrow -> 21
-            large -> 31
-            else -> 26
+            !timeline.synced -> 18f * scale
+            wideScale != null -> minOf(maxWidth / 19.dp, maxHeight / 7.dp).coerceIn(18f, 31f * scale)
+            narrow -> 21f
+            large -> 31f
+            else -> 26f
         }
-        val inset = if (narrow) 12.dp else 20.dp
-        val top = if (timeline.synced) maxHeight * .32f else 6.dp
+        val inset = if (narrow) 12.dp else 20.dp * scale
+        // In a short player keep enough room below the active line for a translation.
+        val short = wideScale != null && maxHeight < 150.dp * scale
+        val timedPadding = if (short) 5.dp else 9.dp * scale
+        val top = if (!timeline.synced) 6.dp else if (short) 4.dp else maxHeight * .32f
         val bottom = if (timeline.synced) maxHeight * .60f else 18.dp
-        val edges = if (!timeline.synced || reduceMotion) Modifier else Modifier
+        val edges = if (!timeline.synced || reduceMotion || short) Modifier else Modifier
             .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
             .drawWithCache {
                 val mask = Brush.verticalGradient(
@@ -284,7 +313,7 @@ internal fun LyricLines(
                     }
                     val opacity by animateFloatAsState(alpha, tween(if (reduceMotion) 0 else 340))
                     val emphasis by animateFloatAsState(if (singing) 1f else 0f, tween(if (reduceMotion) 0 else 410))
-                    val font = if (background) size * .74f else size.toFloat()
+                    val font = if (background) size * .74f else size
                     val style = TextStyle(
                         fontSize = font.sp, lineHeight = (font * 1.20f).sp,
                         fontWeight = if (timed) FontWeight.Bold else FontWeight.Medium,
@@ -304,7 +333,7 @@ internal fun LyricLines(
                             selected = singing
                             row.agent?.name?.let { stateDescription = it }
                         }
-                            .padding(vertical = if (timed) 9.dp else 2.dp)
+                            .padding(vertical = if (timed) timedPadding else 2.dp * scale)
                             .padding(start = if (background) 16.dp else 0.dp)
                             .graphicsLayer {
                                 this.alpha = opacity
@@ -324,7 +353,8 @@ internal fun LyricLines(
                             KaraokeText(row, position, offset, style, Modifier.fillMaxWidth())
                         else Text(row.line.value, Modifier.fillMaxWidth(), style = style, color = TextPrimary)
                         row.companion?.let {
-                            Text(it, fontSize = (font * .66f).sp, color = TextPrimary.copy(alpha = .77f))
+                            Text(it, fontSize = (font * .66f).sp, lineHeight = (font * .85f).sp,
+                                color = TextPrimary.copy(alpha = .77f))
                         }
                     }
                 }
