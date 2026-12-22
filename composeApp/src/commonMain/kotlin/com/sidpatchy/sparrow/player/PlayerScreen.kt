@@ -142,12 +142,28 @@ internal fun Control(
 }
 
 @Composable
-internal fun PlayButton(
-    playing: Boolean = false,
-    label: String = if (playing) "Pause" else "Play",
+internal fun PlayPauseButton(
+    playing: Boolean,
     enabled: Boolean = true,
     hitSize: Dp,
     diameter: Dp = hitSize,
+    onClick: () -> Unit,
+) {
+    PlayButton(
+        label = if (playing) "Pause" else "Play",
+        playing = playing, enabled = enabled, hitSize = hitSize, diameter = diameter,
+        color = LocalPalette.current.accent, onClick = onClick,
+    )
+}
+
+@Composable
+internal fun PlayButton(
+    label: String,
+    playing: Boolean = false,
+    enabled: Boolean = true,
+    hitSize: Dp,
+    diameter: Dp = hitSize,
+    color: Color = SparrowOrange,
     onClick: () -> Unit,
 ) {
     Box(
@@ -155,7 +171,7 @@ internal fun PlayButton(
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        PlayBadge(diameter, playing = playing, label = label, enabled = enabled)
+        PlayBadge(diameter, playing = playing, label = label, enabled = enabled, color = color)
     }
 }
 
@@ -1655,7 +1671,7 @@ private fun MiniPlayer(
                         .coerceIn(0f, 1f)
                 },
                 modifier = Modifier.fillMaxWidth().height(3.dp),
-                color = SparrowOrange,
+                color = LocalPalette.current.accent,
                 trackColor = Color.Transparent,
             )
             Row(
@@ -1708,7 +1724,7 @@ private fun MiniPlayer(
                             iconSize = 30.dp,
                             onClick = c::previous,
                         )
-                    PlayButton(c.playing, hitSize = 48.dp, diameter = 38.dp, onClick = c::togglePlayback)
+                    PlayPauseButton(c.playing, hitSize = 48.dp, diameter = 38.dp, onClick = c::togglePlayback)
                     Control(Res.drawable.ic_skip_next, "Next", iconSize = 30.dp, onClick = c::next)
                     Spacer(Modifier.width(8.dp))
                 }
@@ -2098,7 +2114,7 @@ private fun CompactTransport(c: PlayerController, collapse: () -> Unit, showSkip
                 hitSize = 36.dp,
                 onClick = c::previous,
             )
-        PlayButton(c.playing, hitSize = 36.dp, diameter = 32.dp, onClick = c::togglePlayback)
+        PlayPauseButton(c.playing, hitSize = 36.dp, diameter = 32.dp, onClick = c::togglePlayback)
         if (showSkip)
             Control(Res.drawable.ic_skip_next, "Next track", hitSize = 36.dp, onClick = c::next)
         Control(
@@ -2444,7 +2460,7 @@ private fun PlaybackControls(
                 hitSize = if (thumbs) 44.dp else 54.dp,
                 onClick = c::previous,
             )
-            PlayButton(c.playing, hitSize = 60.dp, onClick = c::togglePlayback)
+            PlayPauseButton(c.playing, hitSize = 60.dp, onClick = c::togglePlayback)
             Control(
                 Res.drawable.ic_skip_next,
                 "Next track",
@@ -2607,7 +2623,9 @@ private fun Waveform(c: PlayerController, t: Track, peaks: List<Float>) {
 }
 
 @Composable
-private fun WaveformTrack(peaks: List<Float>, progress: State<Float>) {
+internal fun WaveformTrack(peaks: List<Float>, progress: State<Float>) {
+    // Let the album accent animate without rebuilding the waveform path each frame.
+    val accent by rememberUpdatedState(LocalPalette.current.accent)
     val drawing =
         remember(peaks, progress) {
             Modifier.drawWithCache {
@@ -2671,10 +2689,10 @@ private fun WaveformTrack(peaks: List<Float>, progress: State<Float>) {
                     )
                     drawPath(path, TextPrimary.copy(alpha = .24f))
                     clipRect(right = x) {
-                        drawPath(path, SparrowOrange)
+                        drawPath(path, accent)
                     }
                     drawLine(
-                        SparrowOrange,
+                        accent,
                         Offset(x, center - 3.dp.toPx()),
                         Offset(x, center + 3.dp.toPx()),
                         strokeWidth = 2.dp.toPx(),

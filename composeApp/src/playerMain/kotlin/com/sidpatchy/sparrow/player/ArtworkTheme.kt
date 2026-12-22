@@ -200,7 +200,7 @@ internal fun ultrablur(
             val u = x / (side - 1f)
             val ink = left.blend(right, ease(u + bend))
             val radius = hypot((u - .5f) * aspect.coerceAtMost(1f), (v - .46f) / aspect.coerceAtLeast(1f))
-            // Limit bright covers before shading so the orange controls retain contrast
+            // Limit bright covers before shading so playback controls retain contrast
             // even at the center of the field, without dimming the darker inks.
             val light = ink.light.coerceAtMost(.42f) * (1.04f - .38f * ease(radius * 1.65f))
             // Restore muted inks such as aged gold without overdriving already vivid colors.

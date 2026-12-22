@@ -103,7 +103,6 @@ private class GlassMiniPlayer(private val c: PlayerController, effect: UIVisualE
         progress.apply {
             isAccessibilityElement = false
             userInteractionEnabled = false
-            backgroundColor = SparrowOrange.uiColor()
             layer.cornerRadius = 1.0
             contentView.addSubview(this)
         }
@@ -125,7 +124,6 @@ private class GlassMiniPlayer(private val c: PlayerController, effect: UIVisualE
         artist.textColor = Muted.uiColor()
         title.font = UIFont.fontWithName("Inter-Bold", 15.0) ?: UIFont.boldSystemFontOfSize(15.0)
         title.textColor = TextPrimary.uiColor()
-        playPause.tintColor = SparrowOrange.uiColor()
         for (label in listOf(artist, title)) {
             label.lineBreakMode = NSLineBreakByTruncatingTail
             label.setContentCompressionResistancePriority(UILayoutPriorityDefaultLow, UILayoutConstraintAxisHorizontal)
@@ -178,7 +176,15 @@ private class GlassMiniPlayer(private val c: PlayerController, effect: UIVisualE
         }
     }
 
-    fun update(content: MiniContent, position: Double, appearance: DockAppearance) {
+    private var accent = Color.Unspecified
+
+    fun update(content: MiniContent, position: Double, appearance: DockAppearance, accent: Color) {
+        if (this.accent != accent) {
+            this.accent = accent
+            val tint = accent.uiColor()
+            playPause.tintColor = tint
+            progress.backgroundColor = tint
+        }
         alpha = appearance.opacity.toDouble()
         cover.hidden = !appearance.showCover
         userInteractionEnabled = appearance.interactive
@@ -216,13 +222,14 @@ internal fun IosDock(
                     .preferredFrameRate(if (running) FrameRateCategory.High else FrameRateCategory.Default)
             ) {
                 val content = MiniContent(track, track.displayArtist, cover, c.playing)
+                val accent = LocalPalette.current.accent
                 UIKitView(
                     factory = { GlassMiniPlayer(c, material()) },
                     modifier = Modifier.fillMaxSize(),
                     properties = properties,
                     update = {
                         it.openTrackActions = openTrackActions
-                        it.update(content, position.value, appearance)
+                        it.update(content, position.value, appearance, accent)
                     },
                 )
             }

@@ -55,9 +55,10 @@ internal fun PlayBadge(
     playing: Boolean = false,
     label: String? = null,
     enabled: Boolean = true,
+    color: Color = SparrowOrange,
 ) {
     Box(
-        modifier.size(size).background(if (enabled) SparrowOrange else TextPrimary.copy(alpha = .12f), CircleShape),
+        modifier.size(size).background(if (enabled) color else TextPrimary.copy(alpha = .12f), CircleShape),
         contentAlignment = Alignment.Center,
     ) {
         Symbol(

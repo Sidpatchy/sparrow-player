@@ -2,12 +2,15 @@ package com.sidpatchy.sparrow.player
 
 import androidx.compose.foundation.layout.Row
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.use
 import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
@@ -15,24 +18,43 @@ import kotlinx.coroutines.channels.Channel
 class ArtworkThemeTest {
     @OptIn(ExperimentalComposeUiApi::class)
     @Test
-    fun artworkAccentDoesNotRecolorTheLogoOrTransport() {
-        ImageComposeScene(280, 60) {
-            CompositionLocalProvider(LocalPalette provides ArtworkTheme(accent = Color.Green)) {
+    fun albumChangesRecolorPlaybackAndWaveformWhileKeepingBrandColors() {
+        fun theme(ink: Color): ArtworkTheme {
+            val cover = ImageBitmap(64, 64)
+            Canvas(cover).drawRect(0f, 0f, 64f, 64f, Paint().apply { color = ink })
+            return artworkTheme(cover)
+        }
+        val palette = mutableStateOf(ArtworkTheme())
+        val playing = mutableStateOf(false)
+        val progress = mutableStateOf(.5f)
+        val peaks = listOf(.6f, 1f, .6f)
+        ImageComposeScene(480, 60) {
+            CompositionLocalProvider(LocalPalette provides palette.value) {
                 Row {
                     SparrowHeader(52.dp)
-                    PlayButton(hitSize = 60.dp) {}
+                    PlayButton(label = "Play all", hitSize = 60.dp) {}
+                    PlayPauseButton(playing.value, hitSize = 60.dp) {}
+                    WaveformTrack(peaks, progress)
                 }
             }
         }.use { scene ->
-            scene.render().use { frame ->
-                val pixels = frame.toComposeImageBitmap().toPixelMap()
-                fun contains(xs: IntRange, ink: Color) = xs.any { x ->
-                    (0 until pixels.height).any { y -> pixels[x, y] == ink }
+            for (album in listOf(ArtworkTheme(), theme(Color.Green), theme(Color.Blue))) {
+                palette.value = album
+                playing.value = !playing.value
+                scene.render().use { frame ->
+                    val pixels = frame.toComposeImageBitmap().toPixelMap()
+                    fun contains(xs: IntRange, ink: Color) = xs.any { x ->
+                        (0 until pixels.height).any { y -> pixels[x, y] == ink }
+                    }
+                    assertTrue(contains(0..52, SparrowPeach))
+                    assertTrue(contains(53..219, TextPrimary))
+                    assertTrue(contains(220..279, SparrowOrange))
+                    assertTrue(contains(280..339, SparrowIndigo))
+                    assertEquals(album.accent, pixels[290, 30], "Play/pause fill")
+                    assertEquals(album.accent, pixels[375, 24], "Played waveform")
+                    assertEquals(album.accent, pixels[410, 24], "Seek marker")
+                    assertNotEquals(album.accent, pixels[445, 24], "Unplayed waveform")
                 }
-                assertTrue(contains(0..52, SparrowPeach))
-                assertTrue(contains(53..219, TextPrimary))
-                assertTrue(contains(220..279, SparrowOrange))
-                assertTrue(contains(220..279, SparrowIndigo))
             }
         }
     }
@@ -156,16 +178,17 @@ class ArtworkThemeTest {
         for (ink in listOf(Color.White, Color.Black, Color.Yellow, Color.Green, Color.Cyan, Color.Blue, Color.Red)) {
             paint.color = ink
             canvas.drawRect(0f, 0f, 64f, 64f, paint)
-            val corners = artworkTheme(cover).corners
+            val theme = artworkTheme(cover)
             for (saturation in listOf(0, DefaultBackgroundSaturation, 100)) {
-                val pixels = ultrablur(corners, 1.5f, saturation).toPixelMap()
+                val pixels = ultrablur(theme.corners, 1.5f, saturation).toPixelMap()
                 val brightest = (0 until pixels.width).maxOf { x ->
                     (0 until pixels.height).maxOf { y ->
                         pixels[x, y].copy(alpha = BackdropOpacity).compositeOver(PlayerBackground).luminance()
                     }
                 }
                 fun contrast(color: Color) = (color.luminance() + .05f) / (brightest + .05f)
-                assertTrue(contrast(SparrowOrange) >= 3f, "Playback controls on $ink at $saturation%: ${contrast(SparrowOrange)}")
+                assertTrue(contrast(theme.accent) >= 3f, "Playback controls on $ink at $saturation%: ${contrast(theme.accent)}")
+                assertTrue(contrast(SparrowOrange) >= 3f)
                 assertTrue(contrast(TextPrimary) >= 4.5f)
                 assertTrue(contrast(SparrowPeach) >= 4.5f)
             }
