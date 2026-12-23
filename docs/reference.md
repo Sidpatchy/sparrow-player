@@ -499,6 +499,10 @@ room, the large artwork layouts can show the cover, lyrics and queue
 together. On smaller screens, **Large artwork + queue** places the queue
 below the player.
 
+Tap the station name to tune radio. It appears above the track details on
+wide screens and below the cover in portrait when there’s room. You can
+also tune the station from **More** or **Queue → Up Next**.
+
 In the same section, **Controls on wide screens** sets the button style for
 this device independently of the queue layout. It applies when the cover and
 playback controls fit side by side in the wide player.

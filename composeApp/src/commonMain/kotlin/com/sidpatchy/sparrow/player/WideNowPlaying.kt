@@ -36,6 +36,7 @@ internal fun BoxWithConstraintsScope.WideNowPlaying(
     artwork: @Composable (Dp) -> Unit,
     lyricsVisible: Boolean,
     toggleLyrics: (() -> Unit)?,
+    stationLabel: (@Composable (Modifier, Float) -> Unit)?,
     queueVisible: Boolean,
     queue: () -> Unit,
     menu: () -> Unit,
@@ -46,7 +47,7 @@ internal fun BoxWithConstraintsScope.WideNowPlaying(
     val controls = minOf(width * .415f, height * .94f, 1480.dp).coerceAtLeast(320.dp)
     val margin = minOf(30.dp, height * .04f)
     val gap = minOf(width * .05f, height * .12f, 280.dp)
-    // Give the cover the remaining space without letting lyric length resize it.
+    // Only the player dimensions determine the cover size. All text belongs beside it.
     val poster = minOf(height, width - controls - gap) - margin * 2
     // Scale actual sizes, leaving the device density intact. On the web the accessibility
     // nodes use device pixels to position their hit targets over the canvas.
@@ -54,13 +55,20 @@ internal fun BoxWithConstraintsScope.WideNowPlaying(
     val fontScale = LocalDensity.current.fontScale
     val compact = height / scale < 640.dp * fontScale || controls / scale < 400.dp * fontScale
     val short = height / scale < 600.dp * fontScale
+    val tight = short && (lyricsVisible || stationLabel != null)
+    // Leave room for a full lyric line even when the track title wraps to two lines.
+    val compactLyrics = lyricsVisible && stationLabel != null && height / scale < 720.dp * fontScale
     val spacing = when {
-        short && lyricsVisible -> 2.dp
-        compact -> 6.dp
+        tight -> 2.dp
+        compact || compactLyrics -> 6.dp
         lyricsVisible -> 12.dp
         else -> 20.dp
     } * scale
-    val padding = if (short && lyricsVisible) 6.dp * scale else height * .04f
+    val padding = when {
+        tight -> 6.dp * scale
+        compactLyrics -> 12.dp * scale
+        else -> height * .04f
+    }
     val style = if (supportsNowPlayingLayouts) c.music.preferences.widePlayerControls else WidePlayerControls.Classic
     val classic = style == WidePlayerControls.Classic
     // Reserve both outer buttons and drop decorative icons before truncating labels.
@@ -70,20 +78,19 @@ internal fun BoxWithConstraintsScope.WideNowPlaying(
         horizontalArrangement = Arrangement.spacedBy(gap, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(
-            Modifier.width(poster).padding(vertical = margin),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp * scale),
-        ) {
-            StationLabel(c, scale = scale)
-            Box(Modifier.weight(1f, fill = false)) { artwork(poster) }
-        }
+        artwork(poster)
         Column(Modifier.width(controls).fillMaxHeight()) {
             Column(
                 Modifier.weight(1f).fillMaxWidth().padding(top = padding, bottom = if (classic) 0.dp else padding),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(spacing, Alignment.CenterVertically),
             ) {
+                // On short screens keep the lyric viewport usable. The station is
+                // also available in the track menu and the queue.
+                if (stationLabel != null && !(short && lyricsVisible)) {
+                    val station = if (lyricsVisible) Modifier else Modifier.weight(1f, fill = false)
+                    stationLabel(station, scale)
+                }
                 WideTrackHeading(track, compact, short, scale, menu)
                 if (lyricsVisible) {
                     NowPlayingLyrics(c, client, track.id, Modifier.weight(1f, fill = false).fillMaxWidth(),

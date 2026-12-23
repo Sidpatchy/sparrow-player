@@ -25,6 +25,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
@@ -182,9 +183,17 @@ private fun RadioFeature(
             .border(1.dp, Color.White.copy(alpha = .11f), shape),
     ) {
         val artworkSize = minOf(maxWidth * (if (wide) .31f else .34f), if (wide) 194.dp else 138.dp)
-        val copyWidth = minOf(maxWidth * (if (wide) .55f else .60f), if (wide) 320.dp else 250.dp)
+        val inset = if (wide) 28.dp else 18.dp
+        val padding = if (wide) 24.dp else 16.dp
+        // The front cover is inset by 14% and its rotation extends the corner another 6%.
+        val artworkWidth = if (covers.isEmpty()) artworkSize else artworkSize * 1.20f
+        val copyWidth = minOf(
+            maxWidth * (if (wide) .55f else .60f),
+            if (wide) 320.dp else 250.dp,
+            (maxWidth - inset - artworkWidth - 8.dp + padding).coerceAtLeast(0.dp),
+        )
         Box(Modifier.matchParentSize().clearAndSetSemantics {}) {
-            RadioArtwork(client, covers, artworkSize, if (wide) 28.dp else 18.dp, accent)
+            RadioArtwork(client, covers, artworkSize, inset, accent)
             if (covers.isNotEmpty()) Box(Modifier.matchParentSize().background(Brush.horizontalGradient(
                 0f to panel.copy(alpha = .20f),
                 .38f to panel.copy(alpha = .18f),
@@ -192,15 +201,13 @@ private fun RadioFeature(
                 .86f to Color.Transparent,
             )))
         }
-        Column(
-            Modifier.align(Alignment.CenterStart).width(copyWidth).padding(if (wide) 24.dp else 16.dp),
-        ) {
+        Column(Modifier.align(Alignment.CenterStart).width(copyWidth).padding(padding)) {
             Text(station.name, fontSize = if (wide) 36.sp else if (copyWidth < 190.dp) 24.sp else 28.sp, lineHeight = if (wide) 40.sp else 32.sp,
                 fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text(if (ready > 0) "${offlineTime(ready)} ready offline" else station.subtitle,
                 Modifier.padding(top = 6.dp), fontSize = 14.sp, color = Color.White.copy(alpha = .84f))
             Spacer(Modifier.height(12.dp))
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), itemVerticalAlignment = Alignment.CenterVertically) {
                 Button(
                     onClick = {
                         when {
@@ -208,12 +215,11 @@ private fun RadioFeature(
                             else -> c.instantPlay(station.key)
                         }
                     },
-                    modifier = Modifier.weight(1f, fill = false),
                     enabled = !loading && (c.queueRadioAvailable || ready > 0 || isCurrent && !c.queueFinished),
                     colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = Color.Black),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                    contentPadding = PaddingValues(horizontal = if (copyWidth < 190.dp) 8.dp else 14.dp, vertical = 8.dp),
                 ) {
-                    if (action == "Play" || action == "Resume") {
+                    if ((action == "Play" || action == "Resume") && copyWidth >= 180.dp * LocalDensity.current.fontScale) {
                         Symbol(Res.drawable.ic_play_arrow, null, Modifier.size(20.dp), tint = Color.Black)
                         Spacer(Modifier.width(4.dp))
                     }

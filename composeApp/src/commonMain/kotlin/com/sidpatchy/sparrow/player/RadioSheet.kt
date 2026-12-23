@@ -5,6 +5,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -193,12 +194,19 @@ internal fun RadioTuning(c: PlayerController, station: RadioStation, dismiss: ()
 }
 
 @Composable
-internal fun StationLabel(c: PlayerController, modifier: Modifier = Modifier, scale: Float = 1f) {
+internal fun StationLabel(c: PlayerController, modifier: Modifier = Modifier, scale: Float = 1f, visible: Boolean = true) {
     val station = c.currentStation ?: return
     var open by remember(station.key) { mutableStateOf(false) }
-    TextButton(onClick = { open = true }, modifier = modifier) {
-        Text("${station.name}  ›", fontSize = 14.sp * scale, lineHeight = 20.sp * scale,
-            maxLines = 1, overflow = TextOverflow.Ellipsis)
+    val lineHeight = 20.sp * scale
+    BoxWithConstraints(modifier) {
+        // If a full touch target won't fit, tuning is still available in More and Up Next.
+        val buttonHeight = maxOf(48.dp, with(LocalDensity.current) { lineHeight.toDp() } + 16.dp)
+        if (maxHeight < buttonHeight) return@BoxWithConstraints
+        if (!visible) Spacer(Modifier.height(buttonHeight))
+        else TextButton(onClick = { open = true }, modifier = Modifier.height(buttonHeight)) {
+            Text("${station.name}  ›", fontSize = 14.sp * scale, lineHeight = lineHeight,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
     }
     if (open) RadioTuning(c, station) { open = false }
 }

@@ -1830,16 +1830,24 @@ private fun NowPlaying(
             // In particular, keep the selected translation and scrolling position.
             Row(Modifier.fillMaxSize()) {
                 val queueBelow = !beside && (!lyricsVisible || stackedQueue)
+                val hidden = with(LocalDensity.current) { (panelHeight - height).roundToPx() }
+                val inView by remember(scroll, hidden) { derivedStateOf { scroll.value > hidden } }
+                // Up Next has its own tuning button. During a swipe keep the player's
+                // space reserved so the controls don't jump as the queue comes into view.
+                val upNext = c.queueTab == 1
+                val stationLabel: (@Composable (Modifier, Float) -> Unit)? =
+                    if (c.currentStation == null || showQueue && upNext) null
+                    else { modifier, scale ->
+                        StationLabel(c, modifier, scale, visible = !(upNext && queueBelow && inView))
+                    }
                 Column(Modifier.weight(1f).fillMaxHeight().then(dismiss).verticalScroll(scroll, enabled = queueBelow)) {
                     Box(Modifier.fillMaxWidth().height(panelHeight)) {
                         PlayerPanel(c, client, track, waveform, coverMotion, landscape && !compactCover, compactCover,
-                            lyricsVisible, toggleLyrics, showQueue, collapse, toggleQueue) { menuOpen = true }
+                            lyricsVisible, toggleLyrics, stationLabel, showQueue, collapse, toggleQueue) { menuOpen = true }
                     }
                     if (queueBelow) {
                         // Reserve room to swipe up, without exposing an offscreen queue
                         // to keyboard or screen reader navigation.
-                        val hidden = with(LocalDensity.current) { (panelHeight - height).roundToPx() }
-                        val inView by remember(scroll, hidden) { derivedStateOf { scroll.value > hidden } }
                         val space = Modifier.fillMaxWidth().height(height)
                         if (inView) QueuePanel(c, client, track, space, scrollTracks = !scroll.canScrollForward)
                         else Spacer(space)
@@ -1945,6 +1953,7 @@ private fun PlayerPanel(
     sideBySide: Boolean,
     lyricsVisible: Boolean,
     toggleLyrics: (() -> Unit)?,
+    stationLabel: (@Composable (Modifier, Float) -> Unit)?,
     queueVisible: Boolean,
     collapse: () -> Unit,
     queue: () -> Unit,
@@ -1969,7 +1978,7 @@ private fun PlayerPanel(
         if (landscape && widePlayerFits(width, height)) {
             WideNowPlaying(
                 c, client, track, waveform, artwork,
-                lyricsVisible, toggleLyrics, queueVisible, queue, menu, collapse,
+                lyricsVisible, toggleLyrics, stationLabel, queueVisible, queue, menu, collapse,
             )
             return@BoxWithConstraints
         }
@@ -2057,24 +2066,26 @@ private fun PlayerPanel(
                 }
             }
         } else if (landscape) {
+            val gap = 15.dp
             Row(
-                Modifier.fillMaxSize().padding(horizontal = 15.dp, vertical = 15.dp),
-                horizontalArrangement = Arrangement.spacedBy(15.dp),
+                Modifier.fillMaxSize().padding(gap),
+                horizontalArrangement = Arrangement.spacedBy(gap),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 posterContent()
-                Column(
-                    Modifier.weight(1f).fillMaxHeight(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    if (c.currentStation != null) StationLabel(c)
-                    else Spacer(Modifier.height(1.dp))
-                    Box(Modifier.widthIn(max = 500.dp).fillMaxWidth()) {
+                Column(Modifier.weight(1f).fillMaxHeight()) {
+                    // Reserve More and Queue first: both can tune radio if the label won't fit.
+                    Column(
+                        Modifier.weight(1f).fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        stationLabel?.invoke(Modifier.weight(1f, fill = false), 1f)
                         PlaybackControls(
                             c,
                             track,
                             waveform,
+                            landscapeWidth = width - poster - gap * 3,
                             showVolume = height > 420.dp,
                             compact = height < 440.dp,
                             menu = menu,
@@ -2096,26 +2107,24 @@ private fun PlayerPanel(
                     NowPlayingLyrics(c, client, track.id,
                         Modifier.weight(1f).widthIn(max = 560.dp).fillMaxWidth().padding(vertical = 6.dp))
                 } else {
-                    // Measure the controls and footer first so the artwork can shrink to fit.
-                    Column(Modifier.weight(1f, fill = false), horizontalAlignment = Alignment.CenterHorizontally) {
+                    // Center against the panel and measure the cover before the station.
+                    // Even a label wider than the cover must not change its alignment.
+                    Column(Modifier.weight(1f, fill = false).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                         Box(Modifier.size(28.dp, 4.dp).background(Muted.copy(alpha = .48f), CircleShape))
-                        if (c.currentStation != null) StationLabel(c)
-                        else Spacer(Modifier.height(12.dp))
+                        Spacer(Modifier.height(12.dp))
                         posterContent()
+                        stationLabel?.invoke(Modifier, 1f)
                     }
                 }
-                Box(Modifier.widthIn(max = 500.dp).fillMaxWidth()) {
-                    PlaybackControls(
-                        c,
-                        track,
-                        waveform,
-                        narrow = true,
-                        showVolume = height >= 675.dp,
-                        compact = height < 600.dp,
-                        sideBySide = sideBySide,
-                        menu = menu,
-                    )
-                }
+                PlaybackControls(
+                    c,
+                    track,
+                    waveform,
+                    showVolume = height >= 675.dp,
+                    compact = height < 600.dp,
+                    sideBySide = sideBySide,
+                    menu = menu,
+                )
                 PlayerFooter(c, collapse, queue, menu, sideBySide && c.music.preferences.ratingStyle != RatingStyle.Thumbs)
             }
         }
@@ -2304,54 +2313,57 @@ private fun QueuePanel(
     }
 }
 
+private val PlaybackDetailTextSize = 13.sp
+
 @Composable
 private fun PlaybackControls(
     c: PlayerController,
     track: Track,
     waveform: Waveform?,
-    narrow: Boolean = false,
+    landscapeWidth: Dp? = null,
     showVolume: Boolean = true,
     compact: Boolean = false,
     sideBySide: Boolean = false,
     menu: () -> Unit,
 ) {
+    val narrow = landscapeWidth == null
+    // Five stars and two gaps take 130 dp. Reserve five em on each side for the
+    // codec and quality (e.g. "320 kbps") so wrapping won't crowd out the station or title.
+    val stackStars = landscapeWidth != null && c.music.preferences.ratingStyle == RatingStyle.Stars &&
+        landscapeWidth < 130.dp + with(LocalDensity.current) { PlaybackDetailTextSize.toDp() * 10 }
     Column(
-        Modifier.fillMaxWidth(),
+        Modifier.widthIn(max = 500.dp).fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(if (compact) 7.dp else 15.dp),
+        verticalArrangement = Arrangement.spacedBy(if (!compact) 15.dp else if (stackStars) 4.dp else 7.dp),
     ) {
         if (narrow) PlaybackWaveform(c, track, waveform)
         val titleSize = if (sideBySide) 20.sp else 17.sp
-        Column(
-            Modifier.fillMaxWidth()
-                .clickable(role = Role.Button, onClickLabel = "Track menu", onClick = menu),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(3.dp),
+        // On short landscape screens measure transport and quality first, then show
+        // the title and as many complete lines of metadata as the text size allows.
+        val heading = if (narrow) Modifier else Modifier.weight(1f, fill = false)
+        BoxWithConstraints(
+            heading.fillMaxWidth().clickable(role = Role.Button, onClickLabel = "Track menu", onClick = menu),
+            contentAlignment = Alignment.Center,
         ) {
-            Text(
-                track.displayArtist,
-                fontSize = titleSize,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                track.title,
-                fontSize = titleSize,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center,
-            )
-            Text(
-                track.album + (track.year?.let { " ($it)" } ?: ""),
-                fontSize = titleSize,
-                color = Muted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            val line = with(LocalDensity.current) { LocalTextStyle.current.lineHeight.toDp() }
+            val gap = 3.dp
+            val showArtist = narrow || maxHeight >= line * 2 + gap
+            val showAlbum = narrow || maxHeight >= line * 3 + gap * 2
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(gap),
+            ) {
+                if (showArtist)
+                    Text(track.displayArtist, fontSize = titleSize, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(track.title, fontSize = titleSize, fontWeight = FontWeight.Bold,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+                if (showAlbum)
+                    Text(track.album + (track.year?.let { " ($it)" } ?: ""), fontSize = titleSize,
+                        color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
         }
         if (!narrow) PlaybackWaveform(c, track, waveform)
-        PlaybackDetails(c, track, waveform)
+        PlaybackDetails(c, track, waveform, stackStars = stackStars)
         PlaybackTransport(c, track, showShuffleAndRepeat = sideBySide)
         if (showVolume) PlaybackVolume(c)
     }
@@ -2363,6 +2375,7 @@ internal fun PlaybackDetails(
     track: Track,
     waveform: Waveform?,
     wideScale: Float? = null,
+    stackStars: Boolean = false,
 ) {
     val quality = (c.localQuality ?: c.streamQuality).takeIf { c.playbackPathTrack == track.id }
     val local = quality != null && c.localQuality != null
@@ -2424,22 +2437,24 @@ internal fun PlaybackDetails(
             }
         }
     val scale = wideScale ?: 1f
+    val lineHeight = if (stackStars) 20.sp else 22.sp * scale
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp * scale),
     ) {
-        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+        val side = if (stackStars) Modifier else Modifier.weight(1f)
+        Box(side, contentAlignment = Alignment.CenterEnd) {
             StatusTooltip(
                 summary,
                 accessibleLabel = "Playback path: $summary",
                 onClick = { pathOpen = true },
             ) {
                 Row(
-                    Modifier.padding(vertical = 5.dp * scale),
+                    Modifier.padding(vertical = if (stackStars) 0.dp else 5.dp * scale),
                     horizontalArrangement = Arrangement.spacedBy(5.dp * scale, Alignment.End),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(codec, fontSize = 13.sp * scale, lineHeight = 22.sp * scale, color = Muted)
+                    Text(codec, fontSize = PlaybackDetailTextSize * scale, lineHeight = lineHeight, color = Muted)
                     val dotColor = when {
                         quality == null || !local && "sparrowEditions" !in c.capabilities -> Muted
                         quality.format == "original" -> Color(0xFF72D69B)
@@ -2455,14 +2470,15 @@ internal fun PlaybackDetails(
         }
         if (wideScale != null)
             TrackRatingControls(c, track, iconSize = 21.dp * scale, hitSize = 28.dp * scale, thumbScale = scale)
-        else if (c.music.preferences.ratingStyle == RatingStyle.Stars)
+        else if (!stackStars && c.music.preferences.ratingStyle == RatingStyle.Stars)
             TrackRatingControls(c, track, iconSize = 19.dp, hitSize = 22.dp)
-        Box(Modifier.weight(1f)) {
+        Box(side) {
             playbackQualityLabel(track, quality, waveform)?.let {
-                Text(it, fontSize = 13.sp * scale, lineHeight = 22.sp * scale, color = Muted)
+                Text(it, fontSize = PlaybackDetailTextSize * scale, lineHeight = lineHeight, color = Muted)
             }
         }
     }
+    if (stackStars) TrackRatingControls(c, track, iconSize = 19.dp, hitSize = 22.dp)
 }
 
 @Composable

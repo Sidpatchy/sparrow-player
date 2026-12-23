@@ -4,6 +4,11 @@ package com.sidpatchy.sparrow.player
 
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.ImageComposeScene
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
@@ -16,6 +21,7 @@ import java.io.ByteArrayOutputStream
 import javax.imageio.ImageIO
 import kotlin.test.*
 import kotlinx.coroutines.*
+import org.jetbrains.skiko.MainUIDispatcher
 
 class WideNowPlayingTest {
     private var time = 0L
@@ -49,14 +55,21 @@ class WideNowPlayingTest {
         frame()
     }
 
+    private suspend fun startRadio(c: PlayerController) {
+        val songs = (1..6).map { track.copy(id = "radio-$it") }
+        c.playStation(requireNotNull(c.client), SonicRadioBatch("station", 1, songs), c.current?.id).join()
+    }
+
     private fun withPlayer(
         width: Int = 1920,
         height: Int = 1000,
         density: Density = Density(1f),
         check: suspend ImageComposeScene.(PlayerController) -> Unit,
-    ) = runBlocking {
+    ) = runBlocking(MainUIDispatcher) {
         val cover = ByteArrayOutputStream().also {
-            ImageIO.write(BufferedImage(32, 32, BufferedImage.TYPE_INT_RGB), "png", it)
+            val image = BufferedImage(32, 32, BufferedImage.TYPE_INT_RGB)
+            image.setRGB(0, 0, 32, 32, IntArray(32 * 32) { 0x00FF00 }, 0, 32)
+            ImageIO.write(image, "png", it)
         }.toByteArray()
         var retry = false
         val http = playerServer { call, method ->
@@ -257,6 +270,184 @@ class WideNowPlayingTest {
     }
 
     @Test
+    fun stationStaysWithTrackDetailsAndNeverChangesTheWideCover() = withPlayer(1088, 603) { c ->
+        val art = waitFor("Album cover: Record").boundsInRoot
+        assertTrue(art.width > 530f && art.height == art.width)
+        assertEquals(301.5f, art.center.y, .5f)
+        startRadio(c)
+        for (style in WidePlayerControls.entries) {
+            c.music.configure(c.music.preferences.copy(widePlayerControls = style))
+            repeat(2) { frame() }
+            for (lyrics in listOf(false, true)) {
+                if (lyrics) {
+                    click("Lyrics")
+                    waitFor("Instrumental")
+                }
+                val label = waitFor("Your Radio  ›").boundsInRoot
+                assertEquals(art, waitFor("Album cover: Record").boundsInRoot, "$style, lyrics=$lyrics")
+                assertTrue(label.left > art.right && label.bottom <= waitFor("Artist").boundsInRoot.top, "$style: $label")
+            }
+            click("Lyrics")
+        }
+        click("Queue")
+        val tabs = waitFor("UP NEXT").boundsInRoot
+        val station = waitFor("Your Radio  ›").boundsInRoot
+        assertTrue(station.left > waitFor("Pause").boundsInRoot.right && station.bottom <= tabs.top)
+        click("Queue")
+        click("Your Radio  ›")
+        click("End radio")
+        awaitSnapshot { c.currentStation == null }
+        repeat(3) { frame() }
+        assertNull(node("Your Radio  ›"))
+        assertEquals(art, waitFor("Album cover: Record").boundsInRoot)
+    }
+
+    @Test
+    fun swipingUpMovesTheStationToTheQueueWithoutShiftingPlaybackControls() = withPlayer(390, 844) { c ->
+        startRadio(c)
+        val cover = waitFor("Album cover: Record").boundsInRoot
+        val play = waitFor("Pause").boundsInRoot
+        val label = "Your Radio  ›"
+        assertTrue(waitFor(label).boundsInRoot.top >= cover.bottom)
+
+        val start = cover.center
+        val end = start - Offset(0f, 174f)
+        sendPointerEvent(PointerEventType.Press, start, type = PointerType.Touch)
+        sendPointerEvent(PointerEventType.Move, (start + end) / 2f, type = PointerType.Touch)
+        sendPointerEvent(PointerEventType.Move, end, type = PointerType.Touch)
+        val tabs = waitFor("UP NEXT").boundsInRoot
+        val station = assertNotNull(node(label), "Only one station button should be present").boundsInRoot
+        val shiftedPlay = waitFor("Pause").boundsInRoot
+        val shiftedCover = waitFor("Album cover: Record").boundsInRoot
+        assertTrue(station.top > shiftedPlay.bottom && station.bottom <= tabs.top && station.height >= 48f)
+        assertEquals(cover.bottom - shiftedCover.bottom, play.top - shiftedPlay.top)
+        sendPointerEvent(PointerEventType.Release, end, type = PointerType.Touch)
+    }
+
+    @Test
+    fun compactQueueKeepsTheCoverCenteredWhenTheStationChangesColumns() = withPlayer(1133, 700) { c ->
+        c.music.configure(c.music.preferences.copy(nowPlayingLayout = NowPlayingLayout.CompactQueue, showPlayerVolume = false))
+        waitFor("UP NEXT")
+        val cover = waitFor("Album cover: Record").boundsInRoot
+        startRadio(c)
+        val name = "Evenings on the road with music from around the world"
+        c.saveStation(requireNotNull(c.currentStation), name)
+        assertTrue(waitFor("$name  ›").boundsInRoot.left > cover.right)
+        click("BACK TO")
+        // Exercise both odd and even label widths in a column wider than the cover.
+        for (title in listOf(name, "$name!", "$name (live)", "$name vol. 2")) {
+            c.saveStation(requireNotNull(c.currentStation), title)
+            val station = waitFor("$title  ›").boundsInRoot
+            assertTrue(station.top >= cover.bottom && station.width > cover.width)
+            assertEquals(cover, waitFor("Album cover: Record").boundsInRoot, "$station")
+        }
+        click("UP NEXT")
+        assertTrue(waitFor("$name vol. 2  ›").boundsInRoot.left > cover.right)
+        assertEquals(cover, waitFor("Album cover: Record").boundsInRoot)
+    }
+
+    @Test
+    fun stationAndWrappedTitleLeaveTheCurrentLyricReadable() = withPlayer(1040, 640) { c ->
+        val song = track.copy(id = "two", title = "The first movement, performed live with the full orchestra and choir")
+        c.play(listOf(song)).join()
+        c.music.configure(c.music.preferences.copy(ratingStyle = RatingStyle.Thumbs))
+        val cover = waitFor("Album cover: Record").boundsInRoot
+        startRadio(c)
+        click("Lyrics")
+        waitFor("First line")
+        for (style in WidePlayerControls.entries) {
+            c.music.configure(c.music.preferences.copy(widePlayerControls = style))
+            repeat(3) { frame() }
+            val line = waitFor("First line").boundsInRoot
+            assertEquals(cover, waitFor("Album cover: Record").boundsInRoot)
+            assertTrue(waitFor("Your Radio  ›").boundsInRoot.left > cover.right)
+            assertTrue(line.height >= 30f && line.top >= waitFor("Lyrics options").boundsInRoot.bottom, "$style: $line")
+            assertTrue(line.bottom < waitFor("Playback position").boundsInRoot.top)
+        }
+    }
+
+    @Test
+    fun longStationNamesUseOnlySpaceLeftByTheCoverAndTransport() = withPlayer(390, 704) { c ->
+        val name = "Evening listening with an orchestra, soloists, guest performers and a choir"
+        for ((width, height) in listOf(390 to 704, 390 to 900, 650 to 422, 812 to 375, 700 to 500)) {
+            constraints = Constraints.fixed(width, height)
+            repeat(3) { frame() }
+            val cover = waitFor("Album cover: Record").boundsInRoot
+            val footer = waitFor("Collapse now playing").boundsInRoot
+            startRadio(c)
+            c.saveStation(requireNotNull(c.currentStation), name)
+            repeat(3) { frame() }
+            assertEquals(cover, waitFor("Album cover: Record").boundsInRoot, "$width × $height")
+            assertEquals(footer.height, waitFor("Collapse now playing").boundsInRoot.height)
+            val quality = waitFor("320 kbps").boundsInRoot
+            assertTrue(quality.height in 20f..22f, "$width × $height: $quality")
+            if (height == 704) {
+                assertNull(node("$name  ›"))
+                click("More")
+                click("Tune radio")
+                click("End radio")
+                awaitSnapshot { c.currentStation == null }
+            } else {
+                val station = waitFor("$name  ›").boundsInRoot
+                assertTrue(station.height >= 48f && station.right <= width, "$width × $height: $station")
+                if (width > height) assertTrue(station.left > cover.right)
+                else assertTrue(station.top >= cover.bottom && station.bottom <= waitFor("Playback position").boundsInRoot.top)
+                c.endRadio().join()
+            }
+        }
+    }
+
+    @Test
+    fun compactLandscapeKeepsRadioTuningReachableAtDoubleTextSize() = withPlayer(667, 375, Density(1f, 2f)) { c ->
+        for ((width, height) in listOf(667 to 375, 568 to 320)) {
+            constraints = Constraints.fixed(width, height)
+            repeat(3) { frame() }
+            val cover = waitFor("Album cover: Record").boundsInRoot
+            startRadio(c)
+            repeat(3) { frame() }
+            assertEquals(cover, waitFor("Album cover: Record").boundsInRoot)
+            assertNull(node("Your Radio  ›"))
+            assertTrue(waitFor("Opening").boundsInRoot.height >= 40f)
+            val quality = waitFor("320 kbps").boundsInRoot
+            assertTrue(quality.height in 40f..44f, "$width × $height: $quality")
+            assertTrue(waitFor("Rate 5 stars").boundsInRoot.bottom <= waitFor("Pause").boundsInRoot.top)
+            for (control in listOf("Pause", "More", "Queue", "Collapse now playing")) {
+                val button = waitFor(control).boundsInRoot
+                assertTrue(button.left > cover.right && button.height >= 48f && button.bottom <= height, "$control: $button")
+            }
+            click("More")
+            click("Tune radio")
+            click("End radio")
+            awaitSnapshot { c.currentStation == null }
+        }
+    }
+
+    @Test
+    fun homeStationTextClearsTheRotatedArtworkAtLargeTextSizes() = withPlayer(360, 780, Density(1f, 1.6f)) { c ->
+        waitFor("Album cover: Record")
+        startRadio(c)
+        val name = "Welcome to the long version of your favourite station"
+        c.saveStation(requireNotNull(c.currentStation).copy(cover = track.coverArt), name)
+        c.togglePlayback().join()
+        click("Collapse now playing")
+        waitFor(name)
+        repeat(5) { frame() }
+        val labels = listOf(name, c.personalStation.subtitle, "Resume", "Find or tune a station")
+        val bounds = labels.map { waitFor(it).boundsInRoot }
+        // The decorative cover has no accessibility node. Locate its leftmost green pixel.
+        render(time).use { image ->
+            val pixels = image.toComposeImageBitmap().toPixelMap()
+            val left = (pixels.width / 2 until pixels.width).first { x ->
+                (bounds.first().top.toInt() until bounds.last().bottom.toInt()).any { y ->
+                    val pixel = pixels[x, y]
+                    pixel.green > .6f && pixel.red < .2f && pixel.blue < .2f
+                }
+            }
+            for (box in bounds) assertTrue(box.right + 6 <= left, "$box, artwork starts at $left")
+        }
+    }
+
+    @Test
     fun queueAndThumbsLeaveRoomForStationAndWrappedTitle() = withPlayer { c ->
         c.music.configure(c.music.preferences.copy(
             nowPlayingLayout = NowPlayingLayout.ArtworkAndQueue, ratingStyle = RatingStyle.Thumbs,
@@ -278,23 +469,25 @@ class WideNowPlayingTest {
         val station = waitFor("Your Radio  ›").boundsInRoot
         val cover = waitFor("Album cover: Record").boundsInRoot
         val heading = waitFor(songs.first().title).boundsInRoot
-        assertTrue(station.bottom <= cover.top && cover.right < heading.left)
+        assertTrue(station.left > cover.right && station.bottom <= heading.top && cover.right < heading.left)
         assertTrue(heading.bottom <= 650f && heading.height > 50f)
         assertTrue(waitFor("Collapse now playing").boundsInRoot.height >= 44f)
     }
 
     @Test
-    fun largeTextKeepsAllActionsReachableAtMinimumSize() = withPlayer(1400, 1000, Density(2f, 1.6f)) {
-        waitFor("Album cover: Record")
+    fun largeTextKeepsAllActionsReachableAtMinimumSize() = withPlayer(1400, 1000, Density(2f, 1.6f)) { c ->
+        val cover = waitFor("Album cover: Record").boundsInRoot
+        startRadio(c)
         for (style in WidePlayerControls.entries) {
-            it.music.configure(it.music.preferences.copy(widePlayerControls = style))
+            c.music.configure(c.music.preferences.copy(widePlayerControls = style))
             repeat(2) { frame() }
             for (lyrics in listOf(false, true)) {
                 if (lyrics) {
                     click("Lyrics")
-                    waitFor("Instrumental")
+                    assertTrue(waitFor("Instrumental").boundsInRoot.height > 0f)
                 }
-                for (label in listOf("More", "Lyrics", "Queue", "Collapse now playing", "Pause")) {
+                assertEquals(cover, waitFor("Album cover: Record").boundsInRoot)
+                for (label in listOf("More", "Lyrics", "Queue", "Collapse now playing", "Pause", "Mute or unmute")) {
                     val button = waitFor(label).boundsInRoot
                     assertTrue(button.width >= 88f && button.height >= 88f && button.bottom <= 1000f && button.right <= 1400f,
                         "$style $label: $button")
