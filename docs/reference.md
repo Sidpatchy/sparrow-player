@@ -2,7 +2,7 @@
 
 [Back to the README](../README.md)
 
-- **Listening:** [Radio and history](#listening-and-radio) · [Instant playback and shortcuts](#instant-playback) · [Synchronized lyrics](#synchronized-lyrics) · [Downloads and caching](#downloads-and-caching)
+- **Listening:** [Radio and history](#listening-and-radio) · [Listener profile](#listener-profile) · [Instant playback and shortcuts](#instant-playback) · [Synchronized lyrics](#synchronized-lyrics) · [Downloads and caching](#downloads-and-caching)
 - **Settings:** [Diagnostics](#diagnostics) · [Connection and appearance](#connection-and-appearance) · [Accounts and library management](#accounts-and-library-management)
 - **Development:** [Prerequisites](#project-layout) · [Sparrow Theater](#sparrow-theater) · [Apple TV](#apple-tv) · [Android and iOS](#android-and-ios) · [macOS](#macos) · [Linux](#linux) · [Web](#web) · [Browser tests](#browser-regression-tests) · [Playback tests](#verification)
 
@@ -27,10 +27,44 @@ are dropped if that limit is reached. Clearing local player data removes
 unsent events. A force-quit can lose the still-playing track’s unfinished
 measurement. Browsers checkpoint it on page exit for the next connection.
 
-Open **Settings → Account → Listener profile** to see which recordings and genres
-are shaping radio. Track bars show the strength of positive listening evidence;
-genre bars show its distribution across tagged recordings. Both use the server’s
-recent evidence, while the listening-time totals cover all reports since reset.
+### Listener profile
+
+Open **Settings → Account → Listener profile** to see which tracks and genres
+shape your radio. **How it works** explains the charts using your own music.
+Select the featured record or a track in the list to play that song. Select
+a genre to browse songs from your library. If your server offers personal
+radio, the featured track also has a button to start or resume **Your Radio**.
+
+- **Track influence** compares up to six tracks from the last 180 days. A
+  full bar marks the strongest track. A half-length bar means the song has
+  half as much influence on recommendations. Listening past 40% of a track
+  counts in its favour. Replays and deliberate choices count more than
+  shuffle, and early skips can reduce a track’s influence. The same play
+  45 days ago has half the weight of a play today. These bars are independent
+  of your star ratings.
+- **Genre mix** adds up positive influence across all available tracks with
+  genre tags, including those outside the top six. **Other genres** combines
+  tags outside the six shown. Each percentage is a share of that influence.
+  The mix of songs you hear on a station can differ from these percentages.
+- **Listening since reset** measures time actually heard, including partial
+  plays. It separates radio from other listening. These totals cover all
+  player reports since the last reset. Dated plays from listening history,
+  including Plex imports, can shape radio without adding time to these totals.
+
+For example, if you skip a three-minute song after ten seconds, those ten
+seconds still count toward your listening time. The early skip can reduce
+that song’s influence on your radio. To hear more of a genre, select it in
+**Genre mix** and play some favourites through.
+
+The profile shows what the server has received when you open the page.
+After a song ends or you skip it, reopen the profile to see the latest report.
+
+Older servers may provide only listening totals. If you’re offline, reconnect
+to see your profile.
+
+**Reset listener profile** clears the server’s learned preferences and the
+totals on this page after confirmation. Your ratings and listening history are kept.
+Only listening after the reset contributes to the new profile.
 
 ### Instant playback
 
@@ -348,6 +382,7 @@ npm test -- webkit-login
 npm test -- layouts
 node player-startup.cjs
 node mix-start.cjs
+node listener-profile.cjs
 node lyrics.cjs
 node artwork.cjs
 ```
@@ -363,6 +398,11 @@ UI behavior still requires testing on devices.
 
 `npm test -- layouts` checks the three Now Playing layouts, wide-screen control
 styles, volume visibility, saved choices, resizing and swipe gestures on phones.
+`listener-profile.cjs` checks that track comparisons match the server’s
+rankings and that listening totals include skips and older plays in desktop
+Chromium and mobile WebKit. It verifies that cancelling returns to the
+profile, resetting keeps ratings and history, and late reports from before
+the reset leave the profile empty.
 `lyrics.cjs` checks that the cover remains visible with lyrics in a wide
 window, opening the queue preserves
 the translation, and switching from FLAC to MP3 updates the quality label.

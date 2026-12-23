@@ -22,13 +22,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.sidpatchy.sparrow.extensions.SonicClient
-import com.sidpatchy.sparrow.extensions.SonicTasteProfile
-import com.sidpatchy.sparrow.opensubsonic.OpenSubsonicClient
 import com.sidpatchy.sparrow.sparrow_player.generated.resources.*
 import kotlin.math.roundToInt
-import kotlin.time.Duration.Companion.milliseconds
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.DrawableResource
 
@@ -70,8 +65,8 @@ internal fun SettingsLayout(c: PlayerController, content: @Composable () -> Unit
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= 900.dp
         CompositionLocalProvider(LocalWideSettings provides wide) {
-            if (!wide) content()
-            else Row(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+            // Keep the page (including pending requests and dialogs) mounted when the sidebar appears.
+            Row(Modifier.fillMaxSize().padding(horizontal = if (wide) 16.dp else 0.dp)) {
                 val section = when (c.page) {
                     "Listener profile" -> "Account"
                     "About", "Debug log", "Automatic diagnostics" -> "Support"
@@ -79,7 +74,7 @@ internal fun SettingsLayout(c: PlayerController, content: @Composable () -> Unit
                     in chartPages -> "Account"
                     else -> c.page
                 }
-                Column(
+                if (wide) Column(
                     Modifier.width(236.dp).fillMaxHeight()
                         .verticalScroll(remember { ScrollState(0) })
                         .selectableGroup()
@@ -108,7 +103,7 @@ internal fun SettingsLayout(c: PlayerController, content: @Composable () -> Unit
                         }
                     }
                 }
-                VerticalDivider(color = Color.White.copy(alpha = .09f))
+                if (wide) VerticalDivider(color = Color.White.copy(alpha = .09f))
                 Box(Modifier.weight(1f).fillMaxHeight()) { content() }
             }
         }
@@ -255,7 +250,7 @@ internal fun Settings(c: PlayerController) {
                     SettingsGroup("PERSONAL RADIO") {
                         SettingsRow(
                             "Listener profile",
-                            "See and reset what your server has learned",
+                            "See which songs and genres shape your radio",
                             Res.drawable.ic_person,
                             { c.navigate("Listener profile") },
                         )
@@ -277,12 +272,11 @@ internal fun Settings(c: PlayerController) {
                 SignOutRow { disconnect = true }
             }
             "Listener profile" -> {
-                SettingsHeading("Your listener profile", "See how your listening shapes personal radio.")
-                SettingsGroup("PROFILE") {
-                    SettingsDescription("Your player sends listening observations to this Sparrow server. Radio learns from your account’s listening without a third-party recommendation service.")
-                    val client = c.client
-                    if (client == null || c.offline) SettingsDescription("Reconnect to view your listener profile.")
-                    else key(client, c.profile?.username) { ListenerProfileSettings(c, client) }
+                val client = c.client
+                when {
+                    client == null || c.offline -> SettingsDescription("Reconnect to view your listener profile.")
+                    "sparrowTasteProfile" !in c.capabilities -> SettingsDescription("This server doesn’t support listener profiles.")
+                    else -> key(client, c.profile?.username) { ListenerProfileSettings(c, client) }
                 }
             }
             "Source" -> SourcePage(c)
@@ -557,145 +551,6 @@ private fun AutomaticDiagnosticsSettings(c: PlayerController) {
         }
     } else if (diagnostics.message.isNotBlank()) {
         SettingsDescription(diagnostics.message)
-    }
-}
-
-private enum class ProfileRequest { Load, Reset }
-
-@Composable
-private fun ListenerProfileSettings(c: PlayerController, client: OpenSubsonicClient) {
-    var profile by remember { mutableStateOf<SonicTasteProfile?>(null) }
-    var request by remember { mutableStateOf<ProfileRequest?>(ProfileRequest.Load) }
-    var issue by remember { mutableStateOf<String?>(null) }
-    var confirmReset by remember { mutableStateOf(false) }
-    LaunchedEffect(request) {
-        val action = request ?: return@LaunchedEffect
-        if (c.client !== client || c.offline || "sparrowTasteProfile" !in c.capabilities) return@LaunchedEffect
-        val api = SonicClient(client)
-        try {
-            profile = when (action) {
-                ProfileRequest.Load -> api.tasteProfileWithVisualization()
-                ProfileRequest.Reset -> api.resetTasteProfile().copy(
-                    visualization = profile?.visualization?.copy(tracks = emptyList(), genres = emptyList())
-                )
-            }
-            issue = null
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            profile = null
-            issue = when (action) {
-                ProfileRequest.Load -> "Couldn’t load your listener profile."
-                ProfileRequest.Reset -> "Couldn’t confirm the reset."
-            }
-        }
-        request = null
-    }
-
-    val summary = profile
-    val error = issue
-    when {
-        request != null -> Text(
-            if (request == ProfileRequest.Reset) "Resetting listener profile…" else "Loading listener profile…",
-            Modifier.padding(15.dp),
-            color = Muted,
-        )
-        error != null -> SettingsRow(
-            error,
-            "Tap to load the current profile from this server.",
-            Res.drawable.ic_person,
-            { request = ProfileRequest.Load },
-        )
-        summary != null -> {
-            ListenerProfileCharts(summary)
-            SettingsRow(
-                "Listening in your profile",
-                "Events: ${summary.events} · Tracks: ${summary.tracks} · Sessions: ${summary.sessions}",
-                Res.drawable.ic_library_music,
-                detail = "Listening time: ${summary.listenedMs.milliseconds}\nRadio time: ${summary.radioMs.milliseconds}",
-            )
-            SettingsDivider()
-            SettingsRow(
-                "Reset listener profile",
-                "Clear what this server has learned. Your ratings and listening history are kept.",
-                Res.drawable.ic_person,
-                { confirmReset = true },
-                destructive = true,
-            )
-        }
-    }
-    if (confirmReset) {
-        DisposableEffect(c) {
-            c.dialogOpen = true
-            onDispose { c.dialogOpen = false }
-        }
-        SparrowAlertDialog(
-            onDismissRequest = { confirmReset = false },
-            title = { Text("Reset your listener profile?") },
-            text = {
-                Text(
-                    "This clears what this server has learned from your listening. " +
-                        "It can’t be undone. Your ratings and listening history will be kept."
-                )
-            },
-            confirmButton = {
-                TextButton({
-                    confirmReset = false
-                    request = ProfileRequest.Reset
-                }) { Text("Reset profile", color = MaterialTheme.colorScheme.error) }
-            },
-            dismissButton = { TextButton({ confirmReset = false }) { Text("Cancel") } },
-        )
-    }
-}
-
-@Composable
-private fun ListenerProfileCharts(profile: SonicTasteProfile) {
-    Column(
-        Modifier.fillMaxWidth().padding(horizontal = 15.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        val view = profile.visualization
-        if (view != null) {
-            Text("Music shaping your radio", fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
-            if (view.tracks.isEmpty()) {
-                Text("No positive listening signals yet. As you listen and revisit music, recordings will appear here.",
-                    fontSize = 14.sp, color = Muted)
-            } else {
-                Text("The strongest positive signals from the last 180 days. Longer bars mean stronger evidence from listening, replays, and time spent with a station.",
-                    fontSize = 14.sp, color = Muted)
-                view.tracks.forEach { track ->
-                    ProfileBar("${track.title} · ${track.artist}", track.strength, "${(track.strength * 100).roundToInt()}/100")
-                }
-            }
-            if (view.genres.isNotEmpty()) {
-                Text("Genre mix", Modifier.padding(top = 8.dp), fontWeight = FontWeight.SemiBold)
-                Text("Up to six genres, by share of positive listening evidence from genre-tagged recordings.",
-                    fontSize = 14.sp, color = Muted)
-                view.genres.forEach { genre ->
-                    ProfileBar(genre.name, genre.share, "${(genre.share * 100).roundToInt()}%")
-                }
-            }
-        }
-        if (profile.listenedMs > 0) {
-            val share = profile.radioMs.toDouble() / profile.listenedMs
-            ProfileBar("Radio’s share of reported listening time", share, "${(share * 100).roundToInt()}%")
-        }
-    }
-}
-
-@Composable
-private fun ProfileBar(label: String, fraction: Double, value: String) {
-    Column(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}) {
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(label, Modifier.weight(1f), fontSize = 14.sp)
-            Text(value, color = Muted, fontSize = 13.sp)
-        }
-        Box(Modifier.fillMaxWidth().padding(top = 3.dp).height(6.dp)
-            .clip(RoundedCornerShape(3.dp)).background(Color.White.copy(alpha = .10f))) {
-            Spacer(Modifier.fillMaxHeight().fillMaxWidth(fraction.toFloat().coerceIn(0f, 1f))
-                .background(MaterialTheme.colorScheme.primary))
-        }
     }
 }
 

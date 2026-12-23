@@ -1,6 +1,7 @@
 package com.sidpatchy.sparrow.player
 
 import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
@@ -11,7 +12,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
@@ -21,8 +24,10 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.node.DelegatableNode
 import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.node.invalidateDraw
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -97,6 +102,7 @@ internal fun FlatButton(
 internal class ContextSheetRequest(
     val title: String,
     val dismiss: () -> Unit,
+    val dismissLabel: String,
     val header: @Composable (() -> Unit)?,
     val footer: @Composable (() -> Unit)?,
     val expanded: Boolean,
@@ -124,6 +130,7 @@ internal fun ContextSheet(
     expanded: Boolean = false,
     centered: Boolean = false,
     scrollState: ScrollState? = null,
+    dismissLabel: String = "Close",
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val host = LocalContextSheetState.current
@@ -131,11 +138,12 @@ internal fun ContextSheet(
     val latestContent = rememberUpdatedState(content)
     val latestHeader = rememberUpdatedState(header)
     val latestFooter = rememberUpdatedState(footer)
-    DisposableEffect(host, title, header != null, footer != null, expanded, centered, scrollState) {
+    DisposableEffect(host, title, dismissLabel, header != null, footer != null, expanded, centered, scrollState) {
         val request =
             ContextSheetRequest(
                 title,
                 { latestDismiss.value() },
+                dismissLabel,
                 header?.let { { latestHeader.value?.invoke() } },
                 footer?.let { { latestFooter.value?.invoke() } },
                 expanded,
@@ -158,19 +166,18 @@ internal expect fun sheetBackdrop(shape: RoundedCornerShape, tint: Color? = null
 @Composable
 internal fun ContextSheetOverlay(host: ContextSheetState) {
     val request = host.request ?: return
-    val focus = remember(request) { FocusRequester() }
-    LaunchedEffect(request) { focus.requestFocus() }
     key(request) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
+            // BoxWithConstraints composes its content at measure time. Wait for the dismiss action to be attached.
+            val dismissFocus = remember { FocusRequester() }
+            val first = remember { FocusRequester() }
+            val focusManager = LocalFocusManager.current
+            LaunchedEffect(dismissFocus) { dismissFocus.requestFocus() }
             Box(
                 Modifier.matchParentSize()
                     .background(Color.Black.copy(alpha = if (request.centered) .62f else .18f))
-                    .clickable(
-                        interactionSource = null,
-                        indication = null,
-                        onClick = request.dismiss,
-                    )
-                    .clearAndSetSemantics {}
+                    // Dismiss on an outside tap without adding an unnamed button to the focus order.
+                    .pointerInput(request) { detectTapGestures { request.dismiss() } }
             )
             val floating = request.centered || request.expanded && maxWidth >= 720.dp && maxHeight >= 420.dp
             val panelWidth = when {
@@ -190,12 +197,23 @@ internal fun ContextSheetOverlay(host: ContextSheetState) {
                     .then(sheetBackdrop(shape))
                     .clip(shape)
                     .onPreviewKeyEvent {
-                        if (it.key == Key.Escape && it.type == KeyEventType.KeyDown) {
-                            request.dismiss()
-                            true
-                        } else false
+                        if (it.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                        when {
+                            it.key == Key.Escape -> request.dismiss()
+                            // Consume Tab at both ends, even when the next target would be outside the browser canvas.
+                            request.centered && it.key == Key.Tab && !it.isAltPressed && !it.isCtrlPressed && !it.isMetaPressed -> {
+                                val direction = if (it.isShiftPressed) FocusDirection.Previous else FocusDirection.Next
+                                if (!focusManager.moveFocus(direction)) {
+                                    if (it.isShiftPressed) dismissFocus.requestFocus() else first.requestFocus()
+                                }
+                            }
+                            else -> return@onPreviewKeyEvent false
+                        }
+                        true
                     }
-                    .focusGroup()
+                    .focusProperties {
+                        if (request.centered) onExit = { cancelFocusChange() }
+                    }.focusGroup()
                     .pointerInput(Unit) {
                         awaitPointerEventScope { while (true) awaitPointerEvent() }
                     }
@@ -206,6 +224,7 @@ internal fun ContextSheetOverlay(host: ContextSheetState) {
                         Text(
                             request.title,
                             Modifier.fillMaxWidth()
+                                .semantics { heading() }
                                 .padding(horizontal = 15.dp)
                                 .padding(vertical = 15.dp),
                             fontSize = 16.sp,
@@ -216,7 +235,7 @@ internal fun ContextSheetOverlay(host: ContextSheetState) {
                         )
                     HorizontalDivider(color = Color.White.copy(alpha = .13f))
                 }
-                Column {
+                Column(Modifier.focusRequester(first)) {
                     if (pinDetails) header()
                     val content = Modifier.weight(1f, fill = false)
                     val scrollingContent = if (request.centered) content
@@ -231,11 +250,11 @@ internal fun ContextSheetOverlay(host: ContextSheetState) {
                     Box(
                         Modifier.fillMaxWidth()
                             .height(50.dp)
-                            .focusRequester(focus)
+                            .focusRequester(dismissFocus)
                             .clickable(role = Role.Button, onClick = request.dismiss),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text("Close", fontSize = 15.sp)
+                        Text(request.dismissLabel, fontSize = 15.sp)
                     }
                 }
             }
