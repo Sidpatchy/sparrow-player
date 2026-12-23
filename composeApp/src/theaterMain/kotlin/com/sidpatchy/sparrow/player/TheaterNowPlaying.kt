@@ -153,12 +153,12 @@ private fun Transport(
     TheaterAction(id, Modifier.size(if (primary) 60.dp else 45.dp), initial = primary, shape = CircleShape,
         background = when {
             primary -> LocalPalette.current.accent
-            active -> SparrowOrange
+            active -> TheaterGold
             else -> TheaterSurface
         }, outlineFocus = primary,
         label = label, click = click) { focused ->
         Symbol(icon, null, Modifier.size(if (primary) 36.dp else 25.dp),
-            tint = if (focused || active || primary) SparrowIndigo else TextPrimary)
+            tint = if (focused || active || primary) Color.Black else TextPrimary)
     }
 }
 

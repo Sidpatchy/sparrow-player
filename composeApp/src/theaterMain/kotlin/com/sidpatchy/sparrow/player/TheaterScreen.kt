@@ -108,7 +108,7 @@ internal fun TheaterScreen(
                     c.selectedAlbum?.coverArt ?: c.selectedArtist?.coverArt ?: c.current?.coverArt
                 val palette = rememberArtworkTheme(client, cover)
                 MaterialTheme(typography = playerTypography(), colorScheme = darkColorScheme(
-                    primary = SparrowOrange, onPrimary = SparrowIndigo, onSurface = TextPrimary, onSurfaceVariant = TheaterSecondary,
+                    primary = TheaterGold, onPrimary = Color.Black, onSurface = TextPrimary, onSurfaceVariant = TheaterSecondary,
                 )) {
                     CompositionLocalProvider(LocalPalette provides palette, LocalContentColor provides TextPrimary) {
                         ArtworkBackdrop(palette, c.music.preferences.backgroundSaturation)

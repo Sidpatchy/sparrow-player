@@ -12,9 +12,9 @@
 }
 .sparrow-entry, .sparrow-login {
   font-family: SparrowInter, system-ui, sans-serif;
-  color: #fff9f0;
+  color: white;
   color-scheme: dark;
-  --accent: #e1865b;
+  --accent: #e5a00d;
   --muted: rgba(255,255,255,.6);
   --outline: #938f99;
 }

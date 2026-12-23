@@ -152,7 +152,7 @@ internal fun PlayPauseButton(
     PlayButton(
         label = if (playing) "Pause" else "Play",
         playing = playing, enabled = enabled, hitSize = hitSize, diameter = diameter,
-        color = LocalPalette.current.accent, onClick = onClick,
+        color = LocalPalette.current.accent, tint = Color.Black, onClick = onClick,
     )
 }
 
@@ -163,7 +163,8 @@ internal fun PlayButton(
     enabled: Boolean = true,
     hitSize: Dp,
     diameter: Dp = hitSize,
-    color: Color = SparrowOrange,
+    color: Color = Color.Black.copy(alpha = .32f),
+    tint: Color = TextPrimary,
     onClick: () -> Unit,
 ) {
     Box(
@@ -171,7 +172,7 @@ internal fun PlayButton(
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        PlayBadge(diameter, playing = playing, label = label, enabled = enabled, color = color)
+        PlayBadge(diameter, playing = playing, label = label, enabled = enabled, color = color, tint = tint)
     }
 }
 
@@ -758,7 +759,7 @@ private fun Toolbar(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Control(Res.drawable.ic_sort, "Sort", selected = c.descending, onClick = c::toggleSort)
-        PlayButton(label = "Play all", enabled = !c.busy, hitSize = 48.dp, diameter = 34.dp, onClick = play)
+        Control(Res.drawable.ic_play_arrow, "Play all", enabled = !c.busy, onClick = play)
         Control(Res.drawable.ic_shuffle, "Shuffle", enabled = !c.busy, onClick = shuffle)
         Control(Res.drawable.ic_playlist_add, "Add to queue", enabled = !c.busy, onClick = append)
     }
@@ -1328,12 +1329,13 @@ private fun TrackRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        val current = c.current?.id == t.id
         Box(Modifier.size(46.dp).clip(RoundedCornerShape(3.dp)), contentAlignment = Alignment.Center) {
             Art(client, t.coverArt, Modifier.fillMaxSize())
-            if (c.current?.id == t.id) {
+            if (current) {
                 Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = .64f)))
                 Symbol(if (c.playing) Res.drawable.ic_volume_up else Res.drawable.ic_volume_mute,
-                    if (c.playing) "Playing" else "Paused", tint = SparrowOrange)
+                    if (c.playing) "Playing" else "Paused")
             }
         }
         Column(Modifier.weight(1f)) {
@@ -1343,7 +1345,7 @@ private fun TrackRow(
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                color = TextPrimary,
+                color = if (current) LocalPalette.current.accent else TextPrimary,
             )
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -1421,7 +1423,7 @@ private fun AlbumTrackRow(
                     ),
                     null,
                     Modifier.size(16.dp),
-                    tint = SparrowOrange,
+                    tint = TextPrimary,
                 )
         }
         Column(Modifier.weight(1f)) {

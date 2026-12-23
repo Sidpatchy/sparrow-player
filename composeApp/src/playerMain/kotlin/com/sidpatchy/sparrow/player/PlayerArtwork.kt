@@ -55,7 +55,8 @@ internal fun PlayBadge(
     playing: Boolean = false,
     label: String? = null,
     enabled: Boolean = true,
-    color: Color = SparrowOrange,
+    color: Color = LocalPalette.current.accent,
+    tint: Color = Color.Black,
 ) {
     Box(
         modifier.size(size).background(if (enabled) color else TextPrimary.copy(alpha = .12f), CircleShape),
@@ -63,7 +64,7 @@ internal fun PlayBadge(
     ) {
         Symbol(
             if (playing) Res.drawable.ic_pause else Res.drawable.ic_play_arrow,
-            label, Modifier.size(size * .70f), tint = if (enabled) SparrowIndigo else Muted,
+            label, Modifier.size(size * .70f), tint = if (enabled) tint else Muted,
         )
     }
 }

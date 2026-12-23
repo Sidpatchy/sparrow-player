@@ -129,7 +129,7 @@ private fun MixTile(nav: TheaterNavigation, station: RadioStation) {
             .background(Brush.linearGradient(listOf(tint, Color(0xFF211D28))), RoundedCornerShape(7.dp))
             .padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.SpaceBetween) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                if (selected && c.playing) Symbol(Res.drawable.ic_volume_up, null) else PlayBadge(24.dp)
+                Symbol(if (selected && c.playing) Res.drawable.ic_volume_up else Res.drawable.ic_play_arrow, null)
                 if (station in c.pinnedMixes) Symbol(Res.drawable.ic_star, "Pinned", Modifier.size(16.dp))
             }
             Text(station.name, fontWeight = FontWeight.Bold, fontSize = 19.sp, color = TextPrimary,

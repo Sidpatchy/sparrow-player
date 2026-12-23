@@ -121,9 +121,9 @@ private class GlassMiniPlayer(private val c: PlayerController, effect: UIVisualE
             cover.heightAnchor.constraintEqualToConstant(iosMiniCoverSize.value.toDouble()),
         ))
         artist.font = UIFont.fontWithName("Inter-Regular", 12.0) ?: UIFont.systemFontOfSize(12.0)
-        artist.textColor = Muted.uiColor()
+        artist.textColor = UIColor.secondaryLabelColor
         title.font = UIFont.fontWithName("Inter-Bold", 15.0) ?: UIFont.boldSystemFontOfSize(15.0)
-        title.textColor = TextPrimary.uiColor()
+        title.textColor = UIColor.labelColor
         for (label in listOf(artist, title)) {
             label.lineBreakMode = NSLineBreakByTruncatingTail
             label.setContentCompressionResistancePriority(UILayoutPriorityDefaultLow, UILayoutConstraintAxisHorizontal)

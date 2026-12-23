@@ -16,9 +16,17 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 
 class ArtworkThemeTest {
+    @Test
+    fun defaultPaletteUsesWhiteLabelsAndGoldAccents() {
+        assertEquals(Color.White, TextPrimary)
+        assertEquals(Color.White.copy(alpha = .60f), Muted)
+        assertEquals(Color(0xFFE5A00D), ArtworkTheme().accent)
+        assertEquals(Color(0xFFFFBA34), TheaterGold)
+    }
+
     @OptIn(ExperimentalComposeUiApi::class)
     @Test
-    fun albumChangesRecolorPlaybackAndWaveformWhileKeepingBrandColors() {
+    fun albumChangesRecolorPlaybackAndWaveformWhileKeepingLogoAndLibraryControls() {
         fun theme(ink: Color): ArtworkTheme {
             val cover = ImageBitmap(64, 64)
             Canvas(cover).drawRect(0f, 0f, 64f, 64f, Paint().apply { color = ink })
@@ -28,12 +36,13 @@ class ArtworkThemeTest {
         val playing = mutableStateOf(false)
         val progress = mutableStateOf(.5f)
         val peaks = listOf(.6f, 1f, .6f)
-        ImageComposeScene(480, 60) {
+        ImageComposeScene(540, 60) {
             CompositionLocalProvider(LocalPalette provides palette.value) {
                 Row {
                     SparrowHeader(52.dp)
-                    PlayButton(label = "Play all", hitSize = 60.dp) {}
+                    PlayButton(label = "Play album", hitSize = 60.dp) {}
                     PlayPauseButton(playing.value, hitSize = 60.dp) {}
+                    PlayBadge(60.dp)
                     WaveformTrack(peaks, progress)
                 }
             }
@@ -46,14 +55,16 @@ class ArtworkThemeTest {
                     fun contains(xs: IntRange, ink: Color) = xs.any { x ->
                         (0 until pixels.height).any { y -> pixels[x, y] == ink }
                     }
-                    assertTrue(contains(0..52, SparrowPeach))
-                    assertTrue(contains(53..219, TextPrimary))
-                    assertTrue(contains(220..279, SparrowOrange))
-                    assertTrue(contains(280..339, SparrowIndigo))
+                    assertTrue(contains(0..52, Color(0xFFFAD9BD)), "Sparrow bird")
+                    assertTrue(contains(53..219, Color(0xFFFFF9F0)), "Sparrow lettering")
+                    assertTrue(contains(220..279, Color.White), "Library play icon")
+                    assertEquals(Color.Black.copy(alpha = .32f), pixels[230, 30], "Library play fill")
+                    assertTrue(contains(280..339, Color.Black), "Play/pause icon")
                     assertEquals(album.accent, pixels[290, 30], "Play/pause fill")
-                    assertEquals(album.accent, pixels[375, 24], "Played waveform")
-                    assertEquals(album.accent, pixels[410, 24], "Seek marker")
-                    assertNotEquals(album.accent, pixels[445, 24], "Unplayed waveform")
+                    assertEquals(album.accent, pixels[350, 30], "Mix play fill")
+                    assertEquals(album.accent, pixels[435, 24], "Played waveform")
+                    assertEquals(album.accent, pixels[470, 24], "Seek marker")
+                    assertNotEquals(album.accent, pixels[505, 24], "Unplayed waveform")
                 }
             }
         }
@@ -188,9 +199,9 @@ class ArtworkThemeTest {
                 }
                 fun contrast(color: Color) = (color.luminance() + .05f) / (brightest + .05f)
                 assertTrue(contrast(theme.accent) >= 3f, "Playback controls on $ink at $saturation%: ${contrast(theme.accent)}")
-                assertTrue(contrast(SparrowOrange) >= 3f)
+                assertTrue(contrast(ArtworkTheme().accent) >= 3f)
                 assertTrue(contrast(TextPrimary) >= 4.5f)
-                assertTrue(contrast(SparrowPeach) >= 4.5f)
+                assertTrue(contrast(TheaterGold) >= 4.5f)
             }
         }
     }

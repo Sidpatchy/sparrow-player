@@ -5,7 +5,7 @@
   function retryButton() {
     const retry = document.createElement("button");
     retry.textContent = "Retry";
-    retry.style.cssText = "background:#E1865B;color:#191B40;border:0;border-radius:6px;padding:12px;font:600 16px SparrowInter,system-ui";
+    retry.style.cssText = "background:#e5a00d;color:#111;border:0;border-radius:6px;padding:12px;font:600 16px SparrowInter,system-ui";
     retry.onclick = () => location.reload();
     return retry;
   }
@@ -24,7 +24,7 @@
     globalThis.sparrowStartupReady();
     const panel = document.createElement("section");
     panel.setAttribute("role", "alert");
-    panel.style.cssText = "position:fixed;inset:0;z-index:2147483647;background:#191B40;color:#FFF9F0;display:grid;place-content:center;padding:24px;font:16px SparrowInter,system-ui;text-align:center";
+    panel.style.cssText = "position:fixed;inset:0;z-index:2147483647;background:#111;color:white;display:grid;place-content:center;padding:24px;font:16px SparrowInter,system-ui;text-align:center";
     const title = document.createElement("h2");
     title.textContent = "Sparrow couldn't display the player";
     const description = document.createElement("p");

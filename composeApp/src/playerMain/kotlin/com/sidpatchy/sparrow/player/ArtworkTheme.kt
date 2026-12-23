@@ -24,18 +24,15 @@ import kotlin.math.sin
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-internal val SparrowOrange = Color(0xFFE1865B)
-internal val SparrowIndigo = Color(0xFF191B40)
-internal val SparrowPeach = Color(0xFFFAD9BD)
-internal val TextPrimary = Color(0xFFFFF9F0)
-internal val Muted = TextPrimary.copy(alpha = .72f)
+internal val TextPrimary = Color.White
+internal val Muted = TextPrimary.copy(alpha = .60f)
 internal val PlayerBackground = Color(0xFF111111)
 internal const val BackdropOpacity = .78f
 internal const val DefaultBackgroundSaturation = 70
 
 internal data class ArtworkTheme(
     val corners: List<Color> = emptyList(),
-    val accent: Color = SparrowOrange,
+    val accent: Color = Color(0xFFE5A00D),
     val mini: Color = Color(0xFF1B1B1B),
 )
 

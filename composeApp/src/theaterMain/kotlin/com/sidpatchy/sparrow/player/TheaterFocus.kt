@@ -88,8 +88,9 @@ internal fun TheaterDestination(content: @Composable (TheaterFocus) -> Unit) {
     CompositionLocalProvider(LocalTheaterFocus provides focus) { content(focus) }
 }
 
+internal val TheaterGold = Color(0xFFFFBA34)
 internal val TheaterSurface = Color.White.copy(alpha = .095f)
-internal val TheaterSecondary = Muted
+internal val TheaterSecondary = Color.White.copy(alpha = .72f)
 internal val TheaterGutter = 46.dp
 
 // Keep newly focused artwork away from the edge on HTPCs. This matches the
@@ -138,26 +139,15 @@ internal fun TheaterButton(
     icon: DrawableResource? = null,
     initial: Boolean = false,
     active: Boolean = false,
-    primary: Boolean = false,
     click: () -> Unit,
 ) {
-    val fill = when {
-        primary -> SparrowOrange
-        active -> SparrowOrange.copy(alpha = .25f)
-        else -> TheaterSurface
-    }
     TheaterAction(id, modifier.heightIn(min = 42.dp), initial, RoundedCornerShape(50),
-        background = fill, outlineFocus = primary, click = click) { focused ->
-        val foreground = when {
-            primary -> SparrowIndigo
-            active && !focused -> SparrowPeach
-            else -> LocalContentColor.current
-        }
+        background = if (active) TheaterGold.copy(alpha = .25f) else TheaterSurface, click = click) { focused ->
         Row(Modifier.padding(horizontal = 14.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (icon != null) Symbol(icon, null, Modifier.size(20.dp), foreground)
+            if (icon != null) Symbol(icon, null, Modifier.size(20.dp), LocalContentColor.current)
             Text(title, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, maxLines = 1,
-                overflow = TextOverflow.Ellipsis, color = foreground)
+                overflow = TextOverflow.Ellipsis, color = if (active && !focused) TheaterGold else LocalContentColor.current)
         }
     }
 }

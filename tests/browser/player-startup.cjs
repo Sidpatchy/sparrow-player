@@ -36,6 +36,8 @@ async function run(engine) {
     const logo = page.locator('#sparrow-sign-in h1 img[alt="Sparrow"]');
     await logo.evaluate(image => image.decode());
     assert.equal(await logo.evaluate(image => image.currentSrc), `${base}sparrow-header.svg`);
+    assert.equal(await page.locator('.sparrow-login').evaluate(el =>
+      getComputedStyle(el).getPropertyValue('--accent').trim()), '#e5a00d');
     assert(blocked);
     assert.equal(await page.locator('section[role="alert"]').count(), 0);
     assert.deepEqual([...wasm].sort(), fs.readdirSync(root).filter(name => name.endsWith('.wasm')).sort());
@@ -43,7 +45,9 @@ async function run(engine) {
     // Required player scripts still need a visible recovery action.
     await page.route(`${base}sparrow-player.js*`, route => route.abort());
     await page.reload();
-    await page.getByRole('alert').getByRole('button', {name: 'Retry'}).waitFor();
+    const retry = page.getByRole('alert').getByRole('button', {name: 'Retry'});
+    await retry.waitFor();
+    assert.equal(await retry.evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(229, 160, 13)');
     console.log(`PASS ${engine.name()}: relative Wasm URLs, sign-in logo, blocked analytics and startup recovery`);
   } finally {
     await browser.close();

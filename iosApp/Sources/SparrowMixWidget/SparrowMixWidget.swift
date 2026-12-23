@@ -19,24 +19,14 @@ private struct MixProvider: TimelineProvider {
 
 private struct MixControls: View {
     @Environment(\.widgetFamily) private var family
-    @Environment(\.widgetRenderingMode) private var renderingMode
     private let play = URL(string: "sparrow-player://mix/default")!
-    private let indigo = Color(red: 25 / 255, green: 27 / 255, blue: 64 / 255)
-    private let ivory = Color(red: 1, green: 249 / 255, blue: 240 / 255)
-    private let orange = Color(red: 225 / 255, green: 134 / 255, blue: 91 / 255)
-
-    private var playIcon: some View {
-        Image(systemName: "play.circle.fill")
-            .foregroundStyle(renderingMode == .fullColor ? orange : .primary)
-            .widgetAccentable()
-    }
 
     var body: some View {
         Group {
             if family == .systemMedium {
                 VStack(alignment: .leading) {
                     Link(destination: play) {
-                        Label { Text("Play music") } icon: { playIcon }
+                        Label("Play music", systemImage: "play.circle.fill")
                             .font(.title2.bold()).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                     }
                     HStack {
@@ -50,15 +40,12 @@ private struct MixControls: View {
                 }
             } else {
                 VStack {
-                    playIcon.font(.largeTitle)
+                    Image(systemName: "play.circle.fill").font(.largeTitle)
                     if family == .systemSmall { Text("Play music").font(.headline) }
                 }.widgetURL(play)
             }
         }
-        .foregroundStyle(renderingMode == .fullColor ? ivory : .primary)
-        .containerBackground(for: .widget) {
-            if renderingMode == .fullColor { indigo }
-        }
+        .containerBackground(.background, for: .widget)
     }
 }
 

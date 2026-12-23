@@ -3,8 +3,8 @@
   "short_name": "Sparrow",
   "start_url": "./",
   "display": "standalone",
-  "theme_color": "#191B40",
-  "background_color": "#191B40",
+  "theme_color": "#111111",
+  "background_color": "#111111",
   "icons": [
     {"src": "icon192.png", "sizes": "192x192", "type": "image/png"},
     {"src": "icon512.png", "sizes": "512x512", "type": "image/png"},

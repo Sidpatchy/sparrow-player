@@ -103,7 +103,7 @@ internal fun HomeScreen(c: PlayerController, client: OpenSubsonicClient) {
                                                 color = Muted, fontSize = 13.sp)
                                             Box(Modifier.padding(top = 6.dp).fillMaxWidth().height(3.dp).background(Color.White.copy(.15f))) {
                                                 Box(Modifier.fillMaxWidth(resume.index.toFloat() / resume.trackIds.size.coerceAtLeast(1))
-                                                    .fillMaxHeight().background(SparrowOrange))
+                                                    .fillMaxHeight().background(LocalPalette.current.accent))
                                             }
                                         }
                                     }
@@ -210,11 +210,11 @@ private fun RadioFeature(
                     },
                     modifier = Modifier.weight(1f, fill = false),
                     enabled = !loading && (c.queueRadioAvailable || ready > 0 || isCurrent && !c.queueFinished),
-                    colors = ButtonDefaults.buttonColors(containerColor = SparrowOrange, contentColor = SparrowIndigo),
+                    colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = Color.Black),
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                 ) {
                     if (action == "Play" || action == "Resume") {
-                        Symbol(Res.drawable.ic_play_arrow, null, Modifier.size(20.dp), tint = SparrowIndigo)
+                        Symbol(Res.drawable.ic_play_arrow, null, Modifier.size(20.dp), tint = Color.Black)
                         Spacer(Modifier.width(4.dp))
                     }
                     Text(action, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -361,7 +361,8 @@ private fun PlaylistTile(c: PlayerController, client: OpenSubsonicClient, list: 
                 }
             }
             Box(Modifier.align(Alignment.BottomEnd)) {
-                PlayButton(label = "Play ${list.name}", hitSize = 50.dp, diameter = 34.dp) { c.playHomePlaylist(list, false) }
+                PlayButton(label = "Play ${list.name}", hitSize = 50.dp, diameter = 34.dp,
+                    color = Color.Black.copy(alpha = .72f)) { c.playHomePlaylist(list, false) }
             }
             if (pinned) Symbol(Res.drawable.ic_star, "Pinned", Modifier.padding(6.dp).size(21.dp), tint = LocalPalette.current.accent)
         }
