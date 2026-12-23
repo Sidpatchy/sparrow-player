@@ -9,6 +9,7 @@ import platform.AVFAudio.*
 import platform.AVFoundation.*
 import platform.CoreMedia.*
 import platform.Foundation.*
+import platform.darwin.dispatch_async
 import platform.darwin.dispatch_get_main_queue
 
 internal class AppleAudio : QueuedAudioEngine {
@@ -28,7 +29,9 @@ internal class AppleAudio : QueuedAudioEngine {
         val bitrate: Int,
         val offset: Long,
         val token: Long?,
-    )
+    ) {
+        val seek = PendingSeek()
+    }
 
     private class Fade(
         val player: AVQueuePlayer,
@@ -75,12 +78,17 @@ internal class AppleAudio : QueuedAudioEngine {
         localSource: String?,
         format: String,
         bitrate: Int,
+    ) = loadSource(client, track, positionMs, localSource, format, bitrate, play = true)
+
+    private suspend fun loadSource(
+        client: OpenSubsonicClient, track: Track, positionMs: Long, localSource: String?,
+        format: String, bitrate: Int, play: Boolean,
     ) {
         val session = AVAudioSession.sharedInstance()
         if (session.category != AVAudioSessionCategoryPlayback) {
             check(session.setCategory(AVAudioSessionCategoryPlayback, null)) { "Could not configure audio" }
         }
-        if (player.timeControlStatus != AVPlayerTimeControlStatusPlaying) {
+        if (play && player.timeControlStatus != AVPlayerTimeControlStatusPlaying) {
             check(session.setActive(true, null)) { "Could not activate audio" }
         }
         resetPlayer()
@@ -104,8 +112,8 @@ internal class AppleAudio : QueuedAudioEngine {
         current = loaded
         player.automaticallyWaitsToMinimizeStalling = !loaded.local
         player.insertItem(loaded.item, afterItem = null)
-        if (positionMs > 0 && loaded.offset == 0L) player.seekToTime(CMTimeMake(positionMs, 1000))
-        player.play()
+        if (positionMs > 0 && loaded.offset == 0L) seekPlayer(loaded, positionMs)
+        if (play) player.play()
     }
 
     override fun prepareNext(next: PreparedAudio?) {
@@ -258,7 +266,7 @@ internal class AppleAudio : QueuedAudioEngine {
         val item = current
         check(item?.item?.status != AVPlayerItemStatusFailed) { "AVPlayer could not play this track" }
         val seconds = CMTimeGetSeconds(player.currentTime())
-        return AudioState(
+        val state = AudioState(
             (item?.offset ?: 0) + if (seconds.isFinite()) (seconds * 1000).toLong() else 0,
             player.timeControlStatus == AVPlayerTimeControlStatusPaused,
             ended,
@@ -267,6 +275,7 @@ internal class AppleAudio : QueuedAudioEngine {
             item?.token,
             previousEndMs,
         )
+        return item?.seek?.applyTo(state) ?: state
     }
 
     override suspend fun pause(paused: Boolean) {
@@ -279,10 +288,19 @@ internal class AppleAudio : QueuedAudioEngine {
         ended = false
         previousEndMs = null
         if (!item.local && item.format != "raw") {
-            val paused = player.timeControlStatus == AVPlayerTimeControlStatusPaused
-            load(item.client, item.track, positionMs, null, item.format, item.bitrate)
-            if (paused) player.pause()
-        } else player.seekToTime(CMTimeMake(positionMs, 1000))
+            // A transcode needs a new stream. Restarting while paused must not issue Play.
+            loadSource(item.client, item.track, positionMs, null, item.format, item.bitrate,
+                play = player.timeControlStatus != AVPlayerTimeControlStatusPaused)
+        } else seekPlayer(item, positionMs)
+    }
+
+    private fun seekPlayer(source: Source, positionMs: Long) {
+        val complete = source.seek.begin(positionMs)
+        // Always include the opening samples on restart. Keep AVPlayer's fast seeks elsewhere.
+        val tolerance = (if (positionMs == 0L) kCMTimeZero else kCMTimePositiveInfinity).readValue()
+        player.seekToTime(CMTimeMake(positionMs, 1000), toleranceBefore = tolerance, toleranceAfter = tolerance) {
+            dispatch_async(dispatch_get_main_queue(), complete)
+        }
     }
 
     // Hardware buttons and Control Center own the device volume. Fades only set relative gains.

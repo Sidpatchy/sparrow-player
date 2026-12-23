@@ -49,6 +49,25 @@ data class AudioState(
     val streamInterrupted: Boolean = false,
 )
 
+/** One per source. Keep the clock and remote commands at the target until the decoder catches up. */
+internal class PendingSeek {
+    private var target: Long? = null
+    private var revision = 0L
+
+    fun begin(positionMs: Long): () -> Unit {
+        val request = ++revision
+        target = positionMs
+        // A cancelled seek can report completion after its replacement has started.
+        return { if (revision == request) target = null }
+    }
+
+    fun applyTo(state: AudioState): AudioState {
+        val position = target ?: return state
+        // Don't advance the clock or count listening time against the old audio.
+        return state.copy(positionMs = position, buffering = !state.paused, bufferedAheadMs = null)
+    }
+}
+
 internal interface QueuedAudioEngine : AudioEngine {
     val supportsAdaptiveFades: Boolean get() = false
 

@@ -72,6 +72,11 @@ and `#mix=release`; browser autoplay rules can require a Play gesture.
 On desktop and the web, press **Escape** to collapse Now Playing to the
 mini-player. Music keeps playing while you browse.
 
+On iOS, **Previous** on your car controls, headphones or Lock Screen restarts
+the current track once you’re more than three seconds in. During the first
+three seconds, it goes to the previous track if one is available. Press twice
+in quick succession to go back from later in a track. Paused playback stays paused.
+
 When a live station has four minutes of audio left, the player requests more
 tracks based on their typical duration. During an outage, the player retries
 with increasing delays, up to one minute apart. If the current track ends

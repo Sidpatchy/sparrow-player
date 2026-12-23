@@ -42,11 +42,11 @@ private suspend fun coverImage(read: suspend () -> ByteArray?): UIImage? {
 }
 
 @Composable
-internal fun AppleMediaSession(c: PlayerController): UIImage? {
+internal fun AppleMediaSession(c: PlayerController, restartOnPrevious: Boolean): UIImage? {
     var cover by remember(c) { mutableStateOf<AppleCover?>(null) }
     val info = MPNowPlayingInfoCenter.defaultCenter()
     val commands = MPRemoteCommandCenter.sharedCommandCenter()
-    DisposableEffect(c) {
+    DisposableEffect(c, restartOnPrevious) {
         val bindings = mutableListOf<Pair<MPRemoteCommand, Any>>()
         fun bind(command: MPRemoteCommand, action: (Double) -> Unit) {
             val token = command.addTargetWithHandler { event ->
@@ -60,16 +60,22 @@ internal fun AppleMediaSession(c: PlayerController): UIImage? {
         bind(commands.pauseCommand) { mediaAction(c, "pause") }
         bind(commands.togglePlayPauseCommand) { c.togglePlayback() }
         bind(commands.nextTrackCommand) { c.skipFromSystem(forward = true) }
-        bind(commands.previousTrackCommand) { c.skipFromSystem(forward = false) }
+        bind(commands.previousTrackCommand) {
+            c.skipFromSystem(forward = false, restartOnPrevious = restartOnPrevious)
+        }
         bind(commands.changePlaybackPositionCommand) { mediaAction(c, "seekto", it) }
         onDispose {
             for ((command, token) in bindings) command.removeTarget(token)
             info.nowPlayingInfo = null
         }
     }
-    LaunchedEffect(c) {
+    LaunchedEffect(c, restartOnPrevious) {
         launch {
-            snapshotFlow { c.canSkipPrevious to c.canSkipNext }.collect { (previous, next) ->
+            snapshotFlow {
+                // The first track can still be restarted from a car or the Lock Screen.
+                val previous = if (restartOnPrevious) c.current != null else c.canSkipPrevious
+                previous to c.canSkipNext
+            }.collect { (previous, next) ->
                 commands.previousTrackCommand.enabled = previous
                 commands.nextTrackCommand.enabled = next
             }
@@ -102,7 +108,8 @@ internal fun AppleMediaSession(c: PlayerController): UIImage? {
                     put(MPNowPlayingInfoPropertyPlaybackQueueCount, c.queue.size)
                     put(MPMediaItemPropertyPlaybackDuration, track.duration)
                     put(MPNowPlayingInfoPropertyElapsedPlaybackTime, c.position / 1000)
-                    put(MPNowPlayingInfoPropertyPlaybackRate, if (c.playing) 1.0 else 0.0)
+                    // iOS extrapolates elapsed time. Hold it at zero while a restart buffers.
+                    put(MPNowPlayingInfoPropertyPlaybackRate, if (c.playbackClock.running) 1.0 else 0.0)
                     cover?.let {
                         if (it.source == c.coverRequest()) put(MPMediaItemPropertyArtwork, it.artwork)
                     }

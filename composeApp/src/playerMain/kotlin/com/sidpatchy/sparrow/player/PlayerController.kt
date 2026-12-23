@@ -3523,18 +3523,13 @@ class PlayerController(
     internal val canSkipPrevious: Boolean
         get() = current != null && (index > 0 || repeatMode == 1)
 
-    internal fun skipFromSystem(forward: Boolean) = playback {
+    internal fun skipFromSystem(forward: Boolean, restartOnPrevious: Boolean = false) = playback {
         if (forward) {
             if (canSkipNext) advance(false, keepPaused = !playing)
+        } else if (restartOnPrevious && current != null && (!canSkipPrevious || pastTrackStart())) {
+            restartCurrent()
         } else if (canSkipPrevious) {
-            finishTrack("skip")
-            playNextThrough = null
-            waitingForRadio = false
-            val target = if (index == 0) queue.lastIndex else index - 1
-            val source = selectionSource(target)
-            index = target
-            position = 0
-            playSelectedEntry(keepPaused = !playing, source = source)
+            skipPrevious(keepPaused = !playing)
         }
     }
 
@@ -3649,25 +3644,37 @@ class PlayerController(
     fun previous() = playback {
         debugLog.event("Previous requested")
         if (current == null) return@playback
+        if (index == 0 || pastTrackStart()) restartCurrent()
+        else skipPrevious(keepPaused = false)
+    }
+
+    private suspend fun pastTrackStart(): Boolean {
+        // A remote command can arrive between updates of the displayed position.
+        val cursor = if (loaded) audio.state().positionMs else position
+        return cursor > 3_000L
+    }
+
+    private suspend fun restartCurrent() {
         playNextThrough = null
-        if (position > 3000 || index == 0) {
-            waitingForRadio = false
-            sampleListening()
-            finishListening("skip")
-            seekInternal(0)
-            val source = selectionSource(index)
-            if (loaded) beginListening(audio.state(), source)
-            else if (playing) startCurrent(source = source)
-            else pausedSelectionSource = source
-        }
-        else {
-            waitingForRadio = false
-            finishTrack("skip")
-            val source = selectionSource(index - 1)
-            index--
-            position = 0
-            startCurrent(source = source)
-        }
+        waitingForRadio = false
+        sampleListening()
+        finishListening("skip")
+        seekInternal(0)
+        val source = selectionSource(index)
+        if (loaded) beginListening(audio.state(), source)
+        else if (playing) startCurrent(source = source)
+        else pausedSelectionSource = source
+    }
+
+    private suspend fun skipPrevious(keepPaused: Boolean) {
+        finishTrack("skip")
+        playNextThrough = null
+        waitingForRadio = false
+        val target = if (index == 0) queue.lastIndex else index - 1
+        val source = selectionSource(target)
+        index = target
+        position = 0
+        playSelectedEntry(keepPaused, source)
     }
 
     fun seek(ms: Long): Job {

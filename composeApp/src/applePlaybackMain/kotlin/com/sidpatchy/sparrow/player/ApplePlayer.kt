@@ -19,7 +19,7 @@ private var metered = true
 internal fun mobileNetworkMetered() = metered
 
 /** Own a single player for the lifetime of an Apple root view controller. */
-internal class ApplePlayer(storage: AppleStorage, theater: Boolean = false, openBrowser: (String) -> Unit) {
+internal class ApplePlayer(storage: AppleStorage, private val theater: Boolean = false, openBrowser: (String) -> Unit) {
     private val scope = MainScope()
     private val version = NSBundle.mainBundle.objectForInfoDictionaryKey("CFBundleShortVersionString") as? String ?: "0.1.0"
     private val build = NSBundle.mainBundle.objectForInfoDictionaryKey("CFBundleVersion") as? String ?: "unknown"
@@ -62,6 +62,6 @@ internal class ApplePlayer(storage: AppleStorage, theater: Boolean = false, open
                 }
             }
         }
-        return AppleMediaSession(controller)
+        return AppleMediaSession(controller, restartOnPrevious = !theater)
     }
 }
